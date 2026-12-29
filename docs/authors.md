@@ -2,9 +2,8 @@
 
 After this page, server owners can install your mod from GitHub.
 
-You need Git, [uv](https://docs.astral.sh/uv/), a C++ compiler, OpenSSL 3 and the
-[GitHub CLI](https://cli.github.com/). On macOS, run `brew install openssl`: the
-built-in one cannot make the key.
+You need Git, [uv](https://docs.astral.sh/uv/), a C++ compiler and the
+[GitHub CLI](https://cli.github.com/).
 
 ## Make it
 
@@ -47,33 +46,16 @@ built-in one cannot make the key.
 
    This does not check what the mod does in the game.
 
-## Set up publishing, once
+## Put it on GitHub
 
-5. Make a signing key and the public file for it, `keyring.json`. Put your own
-   repository in the first line.
-   ```sh
-   REPO=you/hello-mod
-   openssl genpkey -algorithm ed25519 -out signing-key.pem
-   pub() { openssl pkey -in signing-key.pem -pubout -outform DER | tail -c 32; }
-   cat > keyring.json <<EOF
-   {"revision": 1, "keys": [{
-     "id": "$(pub | openssl dgst -sha256 -r | cut -d' ' -f1)",
-     "publicKey": "$(pub | openssl base64 -A)",
-     "repository": "https://github.com/$REPO",
-     "status": "active", "introducedRevision": 1
-   }]}
-   EOF
-   ```
-
-   Back up `signing-key.pem` and never commit it. The example's `.gitignore`
-   already leaves it out.
-
-6. Put the mod on GitHub and give GitHub the key.
+5. Use the repository that you named in the recipe. It must be public: `mtpm` does
+   not install from private ones.
    ```sh
    git init -b main && git add . && git commit -m "First version"
-   gh repo create "$REPO" --public --source . --push
-   gh secret set MTMOD_SIGNING_KEY_PEM < signing-key.pem
+   gh repo create you/hello-mod --public --source . --push
    ```
+
+There are no signing keys to set up. GitHub [attests](trust.md) each release.
 
 ### Optional: a VirusTotal scan
 
@@ -87,11 +69,11 @@ gh secret set VT_API_KEY
 ```
 
 Every release is then uploaded to VirusTotal, where others can download it. This
-cannot be undone. The result is signed with the release and shown in its notes.
+cannot be undone. The result becomes part of the release and is shown in its notes.
 
 ## Publish
 
-7. Publish a test release.
+6. Publish a test release.
    ```sh
    gh workflow run release.yml -f tag=v0.1.0-rc.1
    ```
@@ -100,13 +82,13 @@ cannot be undone. The result is signed with the release and shown in its notes.
    `mtpm add https://github.com/you/hello-mod@0.1.0-rc.1`
    ([how](operators.md)).
 
-8. Publish the same files as the final release. `@latest` now finds it.
+7. Publish the same files as the final release. `@latest` now finds it.
    ```sh
    gh workflow run release.yml -f tag=v0.1.0 -f promote-from=v0.1.0-rc.1
    ```
 
-For the next version, raise `version` in the recipe, push, and repeat steps 7
-and 8 with the new number.
+For the next version, raise `version` in the recipe, push, and repeat steps 6
+and 7 with the new number.
 
 More: [release workflow](github-actions.md), [mtmod](mtmod.md),
 [error messages](troubleshooting.md).

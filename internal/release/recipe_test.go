@@ -3,7 +3,6 @@ package release
 import (
 	"archive/zip"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,7 +16,6 @@ repository = "example/mods"
 version = "1.0.0"
 tag_prefix = "mods-v"
 [bundle]
-sign = "required"
 vt = "off"
 [defaults]
 license = "MIT"
@@ -96,14 +94,7 @@ func creatorFixture(t *testing.T) (string, string, RecipeOptions) {
 	mustWrite(t, filepath.Join(work, "launcher.txt"), []byte("launch"))
 	recipe := filepath.Join(work, "creator-release.toml")
 	mustWrite(t, recipe, []byte(sampleRecipe))
-	key, ring := testKey(t)
-	ringFile := filepath.Join(work, "trusted.json")
-	data, err := json.Marshal(ring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, ringFile, data)
-	return recipe, input, RecipeOptions{Commit: strings.Repeat("a", 40), Keyring: ringFile, KeyFile: key}
+	return recipe, input, RecipeOptions{Commit: strings.Repeat("a", 40)}
 }
 
 func TestRecipeCreatesAndVerifiesPreviousRelease(t *testing.T) {
@@ -125,7 +116,7 @@ func TestRecipeCreatesAndVerifiesPreviousRelease(t *testing.T) {
 		t.Fatalf("manifest: %+v %v", pkg, err)
 	}
 	out := filepath.Join(t.TempDir(), "release")
-	_, err = Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{KeyFile: opts.KeyFile, OutputDir: out})
+	_, err = Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{OutputDir: out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +143,7 @@ func TestRecipeCreatesAndVerifiesPreviousRelease(t *testing.T) {
 	mustWrite(t, filepath.Join(out, "core.zip"), []byte("mutated"))
 	opts.Version = "1.0.2"
 	if _, _, err = LoadCreatorRecipe(recipe, input, opts); err == nil {
-		t.Fatal("accepted unsigned baseline bytes")
+		t.Fatal("accepted changed baseline bytes")
 	}
 }
 
@@ -183,21 +174,13 @@ func TestRecipeRejectsConflictingAndUnassignedInputs(t *testing.T) {
 	reject("unsafe path")
 }
 
-func TestRecipeDoesNotCopySigningKeysOrFollowExternalLinks(t *testing.T) {
+func TestRecipeDoesNotFollowExternalLinks(t *testing.T) {
 	recipe, input, opts := creatorFixture(t)
-	opts.KeyFile = filepath.Join(filepath.Dir(recipe), "launcher.txt")
-	_, done, err := LoadCreatorRecipe(recipe, input, opts)
-	if done != nil {
-		done()
-	}
-	if err == nil || !strings.Contains(err.Error(), "signing key") {
-		t.Fatalf("key bound as an ordinary input: %v", err)
-	}
 	if runtime.GOOS == "windows" {
 		return
 	}
 	link := filepath.Join(filepath.Dir(recipe), "outside")
-	if err := os.Symlink(filepath.Dir(opts.Keyring)+"/../", link); err != nil {
+	if err := os.Symlink(filepath.Dir(recipe)+"/../", link); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, recipe, []byte(strings.Replace(sampleRecipe, "source = \"launcher.txt\"", "source = \"outside/missing\"", 1)))
@@ -219,7 +202,6 @@ func TestRecipeRawInputExcludesOutputAndRejectsNestedReleases(t *testing.T) {
 repository="example/mods"
 version="1.0.0"
 [bundle]
-sign="off"
 vt="off"
 [[packages]]
 path="pkg"
@@ -241,7 +223,7 @@ target="payload"
 		t.Fatal(err)
 	}
 	defer clean()
-	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{Unsigned: true}); err != nil {
+	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	second, done, err := LoadCreatorRecipe(filename, input, opts)

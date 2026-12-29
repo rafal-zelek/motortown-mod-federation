@@ -60,10 +60,10 @@ func archiveInputs(reader *zip.Reader, pkg manifest.PackageManifest, artifact ma
 			return inputs, err
 		}
 		if artifact.ConfigSchema == nil || int64(len(inputs.Schema)) != artifact.ConfigSchema.Size || pkg.Config.SchemaSHA256 != artifact.ConfigSchema.SHA256 || ownership.Hash(inputs.Schema) != artifact.ConfigSchema.SHA256 {
-			return inputs, fmt.Errorf("signed config schema mismatch for %s", pkg.ID)
+			return inputs, fmt.Errorf("config schema mismatch for %s", pkg.ID)
 		}
 	} else if artifact.ConfigSchema != nil {
-		return inputs, fmt.Errorf("unexpected signed config schema for %s", pkg.ID)
+		return inputs, fmt.Errorf("unexpected config schema for %s", pkg.ID)
 	}
 	if pkg.Config.Defaults != "" {
 		inputs.Defaults, err = archive.ReadEntry(reader, pkg.Config.Defaults)

@@ -3,7 +3,6 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -12,16 +11,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
 // The example mod authors copy must bundle as documented, and install into a
 // server that then starts it.
 func TestHelloModExample(t *testing.T) {
-	for _, name := range []string{"MOTORTOWN_GITHUB_TOKEN", "MOTORTOWN_VT_API_KEY", "MTMOD_TRUSTED_KEYRING", "MTMOD_SIGNING_KEY_FILE", "MTMOD_SIGNING_KEY_PEM"} {
+	for _, name := range []string{"MOTORTOWN_GITHUB_TOKEN", "MOTORTOWN_VT_API_KEY"} {
 		t.Setenv(name, "")
 	}
 	root, err := filepath.Abs("../..")
@@ -37,9 +37,7 @@ func TestHelloModExample(t *testing.T) {
 	bundle := func(args ...string) string {
 		return run(t, dir, mtmod, append([]string{"bundle", "./mod", "--commit", commit, "--vt", "off"}, args...)...)
 	}
-	if output := bundle("--unsigned", "--output", "dist"); !strings.Contains(output, "sign_status=skipped_by_flag") {
-		t.Fatalf("unsigned bundle: %s", output)
-	}
+	bundle("--output", "dist")
 
 	// The loopback GitHub serves one repository, so publish the copy there.
 	recipe := filepath.Join(dir, "creator-release.toml")
@@ -49,20 +47,11 @@ func TestHelloModExample(t *testing.T) {
 		t.Fatal("the example recipe no longer names you/hello-mod")
 	}
 	write(t, recipe, []byte(own))
-	public, private, err := ed25519.GenerateKey(nil)
-	must(t, err)
-	key := filepath.Join(t.TempDir(), "signing.seed")
-	write(t, key, private.Seed())
-	keyring := &signing.Keyring{Revision: 1, Keys: []signing.Key{{
-		ID: signing.KeyID(public), Repository: repo, PublicKey: public, Status: signing.Active, IntroducedRevision: 1,
-	}}}
-	policy, err := json.Marshal(keyring)
-	must(t, err)
-	write(t, filepath.Join(dir, "keyring.json"), policy)
 	output := filepath.Join(t.TempDir(), "release")
-	bundle("--key-file", key, "--output", output)
+	bundle("--output", output)
 
-	registry := &fixture{assets: map[int][]byte{}}
+	sigstore := attesttest.New(t, "sigstore")
+	registry := &fixture{sigstore: sigstore, assets: map[int][]byte{}}
 	registry.publish(t, output)
 	server := httptest.NewServer(registry)
 	defer server.Close()
@@ -71,9 +60,10 @@ func TestHelloModExample(t *testing.T) {
 	profile := filepath.Join(game, "motortown.toml")
 	must(t, commands.Init(profile))
 	var log bytes.Buffer
+	trust := attest.NewVerifier(attest.Roots{Override: sigstore.Root()})
 	service := commands.Service{
-		Source:        &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: keyring, Credentials: noCredentials{}},
-		TrustRevision: 1, Output: &log, Allow: []string{commands.NoScan},
+		Source: &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Trust: trust, Credentials: noCredentials{}},
+		Trust:  trust, Output: &log, Allow: []string{commands.NoScan},
 		RuntimeFiles: func(context.Context, string, string) (map[string][]byte, error) { return map[string][]byte{}, nil },
 	}
 	source, err := resolver.ParseSourceURL(repo + "@latest")

@@ -220,10 +220,10 @@ const (
 	maxScanWait   = 10 * time.Minute
 )
 
-// SignedScan returns the newest conclusive VirusTotal report that a signed
-// release carries for one of its packages, or nil. The caller has verified the
-// signature of root; read returns a release file, or fs.ErrNotExist.
-func SignedScan(root manifest.ReleaseRoot, artifact manifest.ReleaseArtifact, read func(name string, limit int64) ([]byte, error)) (*vt.VTReport, error) {
+// PublishedScan returns the newest conclusive VirusTotal report that a release
+// carries for one of its packages, or nil. The caller has verified the
+// attestation of root; read returns a release file, or fs.ErrNotExist.
+func PublishedScan(root manifest.ReleaseRoot, artifact manifest.ReleaseArtifact, read func(name string, limit int64) ([]byte, error)) (*vt.VTReport, error) {
 	if root.Security == nil {
 		return nil, nil
 	}
@@ -241,7 +241,7 @@ func SignedScan(root manifest.ReleaseRoot, artifact manifest.ReleaseArtifact, re
 			return nil, err
 		}
 		if int64(len(data)) != scan.ReportSize || digest(data) != scan.ReportSHA256 {
-			return nil, fmt.Errorf("scan report %q does not match signed size or SHA-256", scan.ReportAsset)
+			return nil, fmt.Errorf("scan report %q does not match the size or SHA-256 in the release manifest", scan.ReportAsset)
 		}
 		reports, err := scanReports(data)
 		if err != nil {
@@ -395,12 +395,12 @@ func verifyFindings(root manifest.ReleaseRoot, directory string) error {
 		want, ok := expected[wire.ID]
 		want.AuthorDisposition, wire.AuthorDisposition = nil, nil
 		if !ok || !reflect.DeepEqual(want, wire) {
-			return fmt.Errorf("finding %s differs from signed publisher snapshot", wire.ID)
+			return fmt.Errorf("finding %s differs from the published scan report", wire.ID)
 		}
 		delete(expected, wire.ID)
 	}
 	if len(expected) != 0 {
-		return fmt.Errorf("release root omits findings from signed publisher snapshot")
+		return fmt.Errorf("release root omits findings from the published scan report")
 	}
 	return nil
 }
@@ -413,6 +413,16 @@ func scannerFinding(wire manifest.ReleaseFinding) security.Finding {
 	}
 }
 
+// notAttested refuses to change a manifest that GitHub has attested already.
+func notAttested(directory string) error {
+	if _, err := os.Lstat(filepath.Join(directory, AttestationName)); err == nil {
+		return fmt.Errorf("the release already has an attestation, which a change would break")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func Attest(ctx context.Context, directory string) (string, error) {
 	root, err := Inspect(directory)
 	if err != nil {
@@ -421,14 +431,14 @@ func Attest(ctx context.Context, directory string) (string, error) {
 	if _, err := verifyAssets(root, directory); err != nil {
 		return "", err
 	}
-	if root.Signature != nil {
-		return "", fmt.Errorf("release attest requires an unsigned release build")
+	if err := notAttested(directory); err != nil {
+		return "", err
 	}
 	status, err := scanBundle(ctx, &root, directory, "required")
 	if err != nil {
 		return status, err
 	}
-	return status, writeRelease(directory, root, nil)
+	return status, writeRelease(directory, root)
 }
 
 func Ack(directory, id, claim, rationale string, evidence []string) error {
@@ -436,8 +446,8 @@ func Ack(directory, id, claim, rationale string, evidence []string) error {
 	if err != nil {
 		return err
 	}
-	if root.Signature != nil {
-		return fmt.Errorf("release ack requires an unsigned release build")
+	if err := notAttested(directory); err != nil {
+		return err
 	}
 	if _, err := verifyAssets(root, directory); err != nil {
 		return err
@@ -459,7 +469,7 @@ func Ack(directory, id, claim, rationale string, evidence []string) error {
 		root.Security.Findings[i].AuthorDisposition = &manifest.AuthorDisposition{
 			Status: "acknowledged", Claim: d.Claim, Rationale: d.Rationale, Evidence: d.Evidence, ReviewedAt: d.ReviewedAt,
 		}
-		return writeRelease(directory, root, nil)
+		return writeRelease(directory, root)
 	}
 	return fmt.Errorf("finding %s not found", id)
 }

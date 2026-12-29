@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -40,12 +41,14 @@ type Subject struct {
 	// ManifestRepository is the repository named in the release manifest.
 	ManifestRepository string
 	ManifestSHA256     string
-	// PackageSHA256 is the digest of the package ZIP to install.
-	PackageSHA256 string
+	// PackageSHA256 lists the digests of the package ZIPs in the manifest.
+	PackageSHA256 []string
 }
 
 // Signer is the verified origin of a release, for the lock file.
 type Signer struct {
+	// Repository is the URL of the repository that ran the release workflow.
+	Repository string
 	// RepositoryID is GitHub's number of the source repository. It survives a
 	// rename and differs if someone else takes over the old name.
 	RepositoryID string
@@ -61,7 +64,10 @@ func (t *TrustedRoot) Verify(bundleJSON []byte, subject Subject) (Signer, error)
 	if !strings.EqualFold(subject.Repository, subject.ManifestRepository) {
 		return Signer{}, fmt.Errorf("the release manifest names the repository %q, not %q", subject.ManifestRepository, subject.Repository)
 	}
-	result, err := t.verifyBundle(bundleJSON, subject.ManifestSHA256, subject.PackageSHA256)
+	if len(subject.PackageSHA256) == 0 {
+		return Signer{}, errors.New("the release has no package to verify")
+	}
+	result, err := t.verifyBundle(bundleJSON, append([]string{subject.ManifestSHA256}, subject.PackageSHA256...)...)
 	if err != nil {
 		return Signer{}, err
 	}
@@ -84,6 +90,9 @@ func (t *TrustedRoot) verifyBundle(bundleJSON []byte, digests ...string) (*verif
 	// checkPolicy decides on the identity, with errors that name the reason.
 	result, err := verifier.Verify(&b, verify.NewPolicy(verify.WithoutArtifactUnsafe(), verify.WithoutIdentitiesUnsafe()))
 	if err != nil {
+		if fromPrivateRepository(&b) {
+			return nil, errors.New("the attestation was made in a private repository; only releases of public repositories can be installed")
+		}
 		if unknown := t.unknownMaterial(&b); unknown != "" {
 			return nil, t.unknownError(unknown)
 		}
@@ -131,6 +140,7 @@ func checkPolicy(result *verify.VerificationResult, repository string) (Signer, 
 		return Signer{}, fmt.Errorf("the attestation has the type %q, not build provenance", result.Statement.GetPredicateType())
 	}
 	return Signer{
+		Repository:   cert.SourceRepositoryURI,
 		RepositoryID: cert.SourceRepositoryIdentifier,
 		WorkflowRef:  strings.TrimPrefix(cert.SubjectAlternativeName, "https://github.com/"),
 		WorkflowSHA:  cert.BuildSignerDigest,
@@ -150,6 +160,14 @@ func checkSource(cert *certificate.Summary, repository string) error {
 		return errors.New("the attestation lacks the repository ID or the workflow commit")
 	}
 	return nil
+}
+
+// fromPrivateRepository reports whether the Sigstore instance that GitHub runs
+// for private repositories issued the certificate. It serves the error message
+// only.
+func fromPrivateRepository(b *bundle.Bundle) bool {
+	content, err := b.VerificationContent()
+	return err == nil && content.Certificate() != nil && slices.Contains(content.Certificate().Issuer.Organization, "GitHub, Inc.")
 }
 
 // unknownMaterial names the first signing material of the bundle that the root

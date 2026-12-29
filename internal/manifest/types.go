@@ -65,26 +65,30 @@ type LockedRuntime struct {
 	FilesSHA256 string `toml:"files_sha256,omitempty"`
 }
 type Lock struct {
-	TrustPolicyRevision uint64          `toml:"trust_policy_revision,omitempty"`
-	LockfileVersion     int             `toml:"lockfile_version"`
-	Project             string          `toml:"project"`
-	Target              Target          `toml:"target"`
-	Packages            []LockedPackage `toml:"package,omitempty"`
-	Runtime             *LockedRuntime  `toml:"runtime,omitempty"`
+	LockfileVersion int             `toml:"lockfile_version"`
+	Project         string          `toml:"project"`
+	Target          Target          `toml:"target"`
+	Packages        []LockedPackage `toml:"package,omitempty"`
+	Runtime         *LockedRuntime  `toml:"runtime,omitempty"`
 }
 type LockedPackage struct {
-	ID                          string          `toml:"id"`
-	Version                     string          `toml:"version"`
-	Source                      string          `toml:"source"`
-	PackagePath                 string          `toml:"package_path,omitempty"`
-	Release                     string          `toml:"release"`
-	Asset                       string          `toml:"asset"`
-	URL                         string          `toml:"url"`
-	ReleaseManifestSHA256       string          `toml:"release_manifest_sha256"`
-	PackageManifestSHA256       string          `toml:"package_manifest_sha256"`
-	SHA256                      string          `toml:"sha256"`
-	Size                        int64           `toml:"size"`
-	SignatureKey                string          `toml:"signature_key"`
+	ID                    string `toml:"id"`
+	Version               string `toml:"version"`
+	Source                string `toml:"source"`
+	PackagePath           string `toml:"package_path,omitempty"`
+	Release               string `toml:"release"`
+	Asset                 string `toml:"asset"`
+	URL                   string `toml:"url"`
+	ReleaseManifestSHA256 string `toml:"release_manifest_sha256"`
+	PackageManifestSHA256 string `toml:"package_manifest_sha256"`
+	SHA256                string `toml:"sha256"`
+	Size                  int64  `toml:"size"`
+	// SourceRepositoryID is GitHub's number of the repository in Source. The
+	// signer is the release workflow that attested the release, with its tag and
+	// commit.
+	SourceRepositoryID          string          `toml:"source_repository_id"`
+	SignerWorkflow              string          `toml:"signer_workflow"`
+	SignerDigest                string          `toml:"signer_digest"`
 	Features                    []string        `toml:"features,omitempty"`
 	FeatureValues               map[string]bool `toml:"feature_values,omitempty"`
 	ConfigSHA256                string          `toml:"config_sha256,omitempty"`
@@ -175,7 +179,6 @@ type ReleaseRoot struct {
 	Tag        string            `json:"tag"`
 	Commit     string            `json:"commit"`
 	Artifacts  []ReleaseArtifact `json:"artifacts"`
-	Signature  *ReleaseSignature `json:"signature,omitempty"`
 	Security   *ReleaseSecurity  `json:"security,omitempty"`
 }
 type ReleaseArtifact struct {
@@ -189,11 +192,6 @@ type ReleaseArtifact struct {
 	PackageManifestSHA256 string        `json:"packageManifestSha256"`
 	PackageManifestSize   int64         `json:"packageManifestSize"`
 	ConfigSchema          *ReleaseAsset `json:"configSchema,omitempty"`
-}
-type ReleaseSignature struct {
-	Algorithm      string `json:"algorithm"`
-	KeyID          string `json:"keyId"`
-	PolicyRevision uint64 `json:"policyRevision"`
 }
 type ReleaseAsset struct {
 	Asset  string `json:"asset"`

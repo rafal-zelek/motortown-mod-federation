@@ -38,6 +38,10 @@ func ParseSourceURL(raw string) (SourceSelector, error) {
 	if !found || (version != Latest && version != LatestCompatible && !IsExactVersion(version) && !IsCommit(version)) {
 		return source, errors.New("source URL requires an exact SemVer, full 40-character commit SHA, latest or latest-compatible selector")
 	}
+	// The settings file writes sources as github:owner/repository.
+	if short, ok := strings.CutPrefix(repositoryAndPath, "github:"); ok {
+		repositoryAndPath = "https://github.com/" + short
+	}
 	parsed, err := url.Parse(repositoryAndPath)
 	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Host, "github.com") || parsed.User != nil {
 		return source, errors.New("source must be an HTTPS GitHub repository URL")

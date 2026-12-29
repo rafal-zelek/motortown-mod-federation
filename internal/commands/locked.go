@@ -29,7 +29,7 @@ func (s Service) verification() *verification {
 	if err != nil {
 		return nil
 	}
-	return &verification{Installer: digest, TrustRevision: s.TrustRevision, Strict: s.Strict}
+	return &verification{Installer: digest, Strict: s.Strict}
 }
 
 const refreshLock = "run mtpm install without --locked once to refresh the lock"
@@ -87,21 +87,15 @@ func matchesLock(root string, lock manifest.Lock, index ownership.Index) bool {
 }
 
 // current reports whether the target still is what the last successful install
-// verified: same desired file, lock, installer and trust policy revision, every
-// locked signing key still trusted, and the files the lock recorded. Anything
-// that cannot be checked here is left to the full install to report.
+// verified: same desired file, lock and installer, and the files the lock
+// recorded. Anything that cannot be checked here is left to the full install to
+// report.
 func (s Service) current(p *profile, index ownership.Index, state targetState) (bool, error) {
 	now := s.verification()
-	if s.Keyring == nil || now == nil || state.Verified == nil || *state.Verified != *now ||
-		s.Keyring.PolicyRevision() != s.TrustRevision ||
+	if now == nil || state.Verified == nil || *state.Verified != *now ||
 		index.DesiredSHA256 != hash(p.desiredBytes) || index.LockSHA256 != hash(p.lockBytes) ||
 		lockDisagreement(p.project, p.lock) != nil {
 		return false, nil
-	}
-	for _, pin := range p.lock.Packages {
-		if !s.Keyring.Usable("https://github.com/"+resolver.RepositoryName(pin.Source), pin.SignatureKey) {
-			return false, nil
-		}
 	}
 	if !matchesLock(p.target.Root, p.lock, index) {
 		return false, nil

@@ -1,4 +1,4 @@
-// Package github resolves signed package releases through GitHub's REST API, and
+// Package github resolves attested package releases through GitHub's REST API, and
 // locked ones through plain release downloads.
 package github
 
@@ -22,13 +22,12 @@ import (
 
 const (
 	manifestAsset  = "release-manifest.json"
-	signatureAsset = "release-manifest.sig"
 	maxMetadata    = 16 << 20
 	maxAttestation = 1 << 20
 	defaultAPI     = "https://api.github.com"
 )
 
-var errNotFound = errors.New("GitHub release resource not found")
+var errNotFound = errors.New("GitHub release resource not found; private repositories are not supported")
 
 type credentialStore interface {
 	Get(service, account string) ([]byte, error)
@@ -268,7 +267,7 @@ func (c *Client) session(repository string) (session, error) {
 		}
 		token = string(value)
 	} else if c.Credentials == nil && token == "" && c.APIBaseURL == "" {
-		// Public repositories can be read on hosts without a platform keyring.
+		// Public repositories can be read on hosts without a password store.
 		value, _, _ := credentials.Resolve(credentials.ServiceGitHub, "default")
 		token = string(value)
 	}

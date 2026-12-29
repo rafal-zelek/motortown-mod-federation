@@ -1,16 +1,11 @@
 # Fixture for the low-level motortown/release/v1 format, not an example to copy:
-# see examples/hello-mod. prepare.go sets release.commit and signing.key_id in a
-# temporary copy.
+# see examples/hello-mod. prepare.go sets release.commit in a temporary copy.
 schema = "motortown/release/v1"
 
 [release]
 version = "1.0.0"
 tag = "example-v1.0.0"
 repository = "https://github.com/rafal-zelek/motortown-mod-federation"
-
-[signing]
-algorithm = "ed25519"
-policy_revision = 1
 
 [[artifacts]]
 package_manifest = "dist/package/mod.toml"
@@ -20,7 +15,6 @@ asset = "example-inert-1.0.0.zip"
 
 [bundle]
 vt = "off"
-sign = "required"
 publish = "none"
 
 [output]

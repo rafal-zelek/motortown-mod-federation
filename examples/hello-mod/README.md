@@ -20,15 +20,14 @@ hello-mod/
 
 Run these in your copy, next to a clone of `motortown-mod-federation`.
 
-Pack it, without a signature. The folder must be a Git repository with a commit.
+Pack it. The folder must be a Git repository with a commit.
 
 ```sh
-mtmod bundle ./mod --unsigned --output dist
+mtmod bundle ./mod --output dist
 ```
 
 ```text
 vt_status=skipped_no_credentials
-sign_status=skipped_by_flag
 /home/you/hello-mod/dist/release-manifest.json
 ```
 

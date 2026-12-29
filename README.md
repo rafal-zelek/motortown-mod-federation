@@ -4,18 +4,18 @@ Install and publish mods for Motor Town dedicated servers. Mods are written in
 Lua and run on the server only. Players install nothing.
 
 There are two command-line tools: `mtpm` installs mods on a server, and `mtmod`
-packs and signs mods for release.
+packs mods for release.
 
 ```text
 author pushes a mod to GitHub
-  -> GitHub Actions signs it and publishes a release
+  -> GitHub Actions packs it, attests it and publishes a release
     -> server owner runs `mtpm add`
       -> the mod starts with the server
 ```
 
 ## Start here
 
-- **I run a server.** [Install a mod](docs/operators.md): five commands.
+- **I run a server.** [Install a mod](docs/operators.md): four commands.
 - **I write mods.** [Write a mod](docs/authors.md): copy the
   [example mod](examples/hello-mod/README.md), change it, publish it.
 
@@ -33,12 +33,12 @@ For mod authors:
 - [Recipe](docs/recipe.md): every field of `creator-release.toml`
 - [Lua API](docs/lua-api.md): what the host gives your mod
 - [GitHub Actions](docs/github-actions.md): the release workflow
-- [mtmod](docs/mtmod.md): commands, signing keys, versions
+- [mtmod](docs/mtmod.md): commands, versions
 
 For both:
 
 - [Troubleshooting](docs/troubleshooting.md): error messages and what to do
-- [Keys and trust](docs/trust.md): the keyring, changing or revoking a key
+- [Trust](docs/trust.md): how `mtpm` knows where a mod came from
 - [Security model](docs/security-model.md)
 - [Runtime internals](runtime/README.md)
 

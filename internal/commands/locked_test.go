@@ -12,13 +12,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
@@ -188,16 +186,6 @@ func TestLockedInstallUsesNetworkAfterChanges(t *testing.T) {
 		}},
 		{"state of an older mtpm", "", func(t *testing.T, _ *Service, project string) { forgetVerification(t, project) }},
 		{"strict", "compatibility", func(_ *testing.T, svc *Service, _ string) { svc.Strict = true }},
-		{"signing key expired", "expired", func(_ *testing.T, svc *Service, _ string) {
-			past := svc.Keyring.Keys[0]
-			end := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-			past.NotAfter = &end
-			svc.Keyring.Keys[0] = past
-		}},
-		{"signing key revoked in a newer keyring", "revoked", func(_ *testing.T, svc *Service, _ string) {
-			svc.Keyring.Revision, svc.TrustRevision = 2, 2
-			svc.Keyring.Keys[0].Status = signing.Revoked
-		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			svc, net, project := installedFixture(t)
@@ -225,14 +213,14 @@ func TestLockedInspectionNeedsNoAPI(t *testing.T) {
 			t.Fatalf("%+v: %v", mode, err)
 		}
 	}
-	if got := net.requests - before; got != 9 {
-		t.Fatalf("%d requests, want manifest, signature and package for each command", got)
+	if got := net.requests - before; got != 3 {
+		t.Fatalf("%d requests, want one envelope for each command", got)
 	}
 }
 
-// The author can sign other contents under the same tag. The pinned manifest
+// The author can publish other contents under the same tag. The pinned manifest
 // digest refuses them, whatever the tag names now.
-func TestLockedInstallRefusesResignedRelease(t *testing.T) {
+func TestLockedInstallRefusesReplacedRelease(t *testing.T) {
 	svc, registry, project := newFixture(t)
 	net := observe(t, &svc)
 	if err := addLegacyFixture(t, svc, project); err != nil {
@@ -241,25 +229,6 @@ func TestLockedInstallRefusesResignedRelease(t *testing.T) {
 	rewritePackages(t, registry, func(pkg *manifest.PackageManifest) { pkg.License = "MIT" })
 	forgetVerification(t, project)
 	if used, err := lockedInstall(t, svc, net, project); !used || err == nil || !strings.Contains(err.Error(), "differs from lock") {
-		t.Fatalf("network=%v: %v", used, err)
-	}
-}
-
-func TestLockedInstallNewKeyringRevision(t *testing.T) {
-	svc, net, project := installedFixture(t)
-	name := filepath.Join(filepath.Dir(project), "server.lock")
-	lock := mustRead(t, name)
-	svc.Keyring.Revision, svc.TrustRevision = 2, 2
-	if used, err := lockedInstall(t, svc, net, project); !used || err != nil {
-		t.Fatalf("network=%v: %v", used, err)
-	}
-	if !bytes.Equal(lock, mustRead(t, name)) {
-		t.Fatal("locked install rewrote the lock")
-	}
-	expectOffline(t, svc, net, project)
-	// The target remembers the newer policy although the lock does not.
-	svc.Keyring.Revision, svc.TrustRevision = 1, 1
-	if used, err := lockedInstall(t, svc, net, project); used || err == nil || !strings.Contains(err.Error(), "already used on this target") {
 		t.Fatalf("network=%v: %v", used, err)
 	}
 }
@@ -429,8 +398,6 @@ func TestLockedInstallWithReadOnlyProfile(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(profiles, 0700) })
 	lockName := filepath.Join(profiles, "server.lock")
 	lock := mustRead(t, lockName)
-	// A newer policy revision used to rewrite the lock.
-	svc.Keyring.Revision, svc.TrustRevision = 2, 2
 	if used, err := lockedInstall(t, svc, net, project); !used || err != nil {
 		t.Fatalf("network=%v: %v", used, err)
 	}

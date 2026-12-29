@@ -3,6 +3,7 @@ package github
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,16 +13,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 )
 
 func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
-	t.Run("without attestation", func(t *testing.T) { testPublishSharedRelease(t, nil) })
-	t.Run("with attestation", func(t *testing.T) { testPublishSharedRelease(t, []byte(`{"mediaType":"bundle"}`+"\n")) })
-}
-
-func testPublishSharedRelease(t *testing.T, attestation []byte) {
 	f := newFixture(t)
 	t.Setenv("GH_TOKEN", "fixture-token")
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "fixture-token")
@@ -33,33 +30,21 @@ func testPublishSharedRelease(t *testing.T, attestation []byte) {
 	if err := os.WriteFile(filepath.Join(input, "file.txt"), []byte("mod"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ring, _ := json.Marshal(f.keyring)
-	if err := os.WriteFile(filepath.Join(work, "trusted.json"), ring, 0600); err != nil {
-		t.Fatal(err)
-	}
 	recipe := filepath.Join(work, "creator-release.toml")
 	if err := os.WriteFile(recipe, []byte(baselineRecipe), 0600); err != nil {
 		t.Fatal(err)
 	}
 	f.commit = strings.Repeat("a", 40)
-	key := filepath.Join(work, "seed")
-	if err := os.WriteFile(key, f.private.Seed(), 0600); err != nil {
-		t.Fatal(err)
-	}
-	spec, cleanup, err := fedrelease.LoadCreatorRecipe(recipe, input, fedrelease.RecipeOptions{Commit: f.commit, KeyFile: key})
+	spec, cleanup, err := fedrelease.LoadCreatorRecipe(recipe, input, fedrelease.RecipeOptions{Commit: f.commit})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	directory := filepath.Join(work, "release")
-	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory, KeyFile: key}); err != nil {
+	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory}); err != nil {
 		t.Fatal(err)
 	}
-	if attestation != nil {
-		if err := os.WriteFile(filepath.Join(directory, fedrelease.AttestationName), attestation, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	f.sigstore.AttestRelease(directory)
 	var uploaded []byte
 	uploads := 0
 	notes, edits := "Product notes.\r\n", 0
@@ -114,7 +99,7 @@ func testPublishSharedRelease(t *testing.T, attestation []byte) {
 		}
 	}))
 	defer server.Close()
-	client := &Client{APIBaseURL: server.URL, Keyring: f.keyring}
+	client := &Client{APIBaseURL: server.URL, Trust: f.trust()}
 	first, err := client.Publish(t.Context(), directory)
 	if err != nil || first.Status != "published" || uploads != 1 {
 		t.Fatalf("first publish: %+v, %v, uploads %d", first, err, uploads)
@@ -133,16 +118,13 @@ func testPublishSharedRelease(t *testing.T, attestation []byte) {
 	if resolved.Package.ID != "test.core" {
 		t.Fatalf("wrong published package: %s", resolved.Package.ID)
 	}
-	if !bytes.Equal(resolved.Attestation, attestation) || (resolved.Attestation == nil) != (attestation == nil) {
-		t.Fatalf("read the attestation %q, want %q", resolved.Attestation, attestation)
-	}
 	resolved.Close()
 	baseline := filepath.Join(work, "baseline")
 	tag, err := client.FetchBaseline(t.Context(), fixtureRepository, "mods-v", "1.11.0", baseline)
 	if err != nil || tag != spec.Release.Tag {
 		t.Fatalf("fetch envelope baseline: %s, %v", tag, err)
 	}
-	if _, err := fedrelease.Verify(filepath.Join(baseline, fedrelease.RootName), f.keyring); err != nil {
+	if _, err := fedrelease.Verify(filepath.Join(baseline, fedrelease.RootName)); err != nil {
 		t.Fatalf("baseline verification: %v", err)
 	}
 	second, err := client.Publish(t.Context(), directory)
@@ -163,7 +145,7 @@ func testPublishSharedRelease(t *testing.T, attestation []byte) {
 		}
 	}
 	if position < 0 {
-		t.Fatal("missing signed manifest in envelope fixture")
+		t.Fatal("missing release manifest in envelope fixture")
 	}
 	uploaded[position] ^= 0xff
 	if _, err := client.ResolveTag(t.Context(), resolver.SourceSelector{RepositoryURL: fixtureRepository, PackagePath: "core", Selector: spec.Release.Version}, spec.Release.Tag); err == nil {
@@ -179,19 +161,55 @@ func testPublishSharedRelease(t *testing.T, attestation []byte) {
 	if _, err := client.Publish(t.Context(), directory); err == nil || !strings.Contains(err.Error(), "resolves to") {
 		t.Fatalf("expected tag mismatch, got %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, fedrelease.AttestationName), []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.Publish(t.Context(), directory); err == nil || !strings.Contains(err.Error(), "not valid JSON") {
-		t.Fatalf("expected broken attestation rejection, got %v", err)
-	}
-	if err := os.Remove(filepath.Join(directory, fedrelease.AttestationName)); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(filepath.Join(directory, "extra"), []byte("extra"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.Publish(t.Context(), directory); err == nil || !strings.Contains(err.Error(), "undeclared") {
 		t.Fatalf("expected extra file rejection, got %v", err)
+	}
+}
+
+// Nothing reaches GitHub without an attestation that mtpm would accept.
+func TestPublishRequiresGoodAttestation(t *testing.T) {
+	name := fedrelease.AttestationName
+	for _, test := range []struct {
+		name, want string
+		change     func(t *testing.T, sigstore *attesttest.Sigstore, directory string)
+	}{
+		{"missing", "no GitHub attestation", func(t *testing.T, _ *attesttest.Sigstore, directory string) {
+			if err := os.Remove(filepath.Join(directory, name)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"not JSON", "invalid attestation", func(t *testing.T, _ *attesttest.Sigstore, directory string) {
+			if err := os.WriteFile(filepath.Join(directory, name), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"another release", "does not cover the file", func(t *testing.T, s *attesttest.Sigstore, directory string) {
+			s.AttestRelease(directory, func(c *attesttest.Claims) { c.Subjects = []string{strings.Repeat("0", 64)} })
+		}},
+		{"another repository", "belongs to the repository", func(t *testing.T, s *attesttest.Sigstore, directory string) {
+			s.AttestRelease(directory, func(c *attesttest.Claims) { c.Repository = "https://github.com/evil/mod" })
+		}},
+		{"workflow called by commit", "only a release tag of Federation", func(t *testing.T, s *attesttest.Sigstore, directory string) {
+			s.AttestRelease(directory, func(c *attesttest.Claims) { c.Workflow = attesttest.Workflow + "@" + strings.Repeat("a", 40) })
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, client, directory := attestedBundle(t, "1.2.3", "v1.2.3")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("asked GitHub before the check: %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			client.APIBaseURL = server.URL
+			test.change(t, f.sigstore, directory)
+			for _, publish := range []func(context.Context, string) (PublishResult, error){client.Publish, client.PublishCreatingRelease} {
+				if _, err := publish(t.Context(), directory); err == nil || !strings.Contains(err.Error(), test.want) {
+					t.Fatalf("want %q, got %v", test.want, err)
+				}
+			}
+		})
 	}
 }

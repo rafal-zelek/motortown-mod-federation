@@ -1,14 +1,13 @@
 # mtmod reference
 
-`mtmod` packs, signs and publishes mods. The [release workflow](github-actions.md)
+`mtmod` packs and publishes mods. The [release workflow](github-actions.md)
 runs it for you, so you need it only to do these steps yourself.
 
 - [Commands](#commands)
 - [Pack a mod](#pack-a-mod)
-- [Signing key](#signing-key)
 - [Versions and tags](#versions-and-tags)
 - [Compare with the previous release](#compare-with-the-previous-release)
-- [Publish without the workflow](#publish-without-the-workflow)
+- [Publish](#publish-1)
 - [VirusTotal](#virustotal)
 - [Work offline or in a container](#work-offline-or-in-a-container)
 - [Older formats](#older-formats)
@@ -17,16 +16,16 @@ runs it for you, so you need it only to do these steps yourself.
 
 | Command | What it does |
 | --- | --- |
-| [`bundle`](#bundle) | packs and signs a mod |
-| [`publish`](#publish) | uploads a signed bundle to GitHub |
+| [`bundle`](#bundle) | packs a mod |
+| [`publish`](#publish) | uploads an attested bundle to GitHub |
 | [`reload`](#reload) | reloads a mod on a test server |
 | [`release init`](#release-init) | writes a new recipe |
-| [`release verify`](#release-verify) | checks a bundle's signature and files |
+| [`release verify`](#release-verify) | checks the files of a bundle |
 | [`release inspect`](#release-inspect) | shows what is in a bundle |
 | [`release baseline`](#release-baseline) | downloads the previous release |
-| [`release diff`](#release-diff) | compares two signed releases |
+| [`release diff`](#release-diff) | compares two releases |
 | [`compatibility check`](#compatibility-check) | compares `[compatibility]` of two versions |
-| [`release validate`, `build`, `sign`](#single-steps) | the steps of `bundle`, one at a time |
+| [`release validate`, `build`](#single-steps) | the steps of `bundle`, one at a time |
 | [`init`, `validate`, `pack`](#single-packages) | for the [older formats](#older-formats) |
 
 `mtmod COMMAND --help` lists the options.
@@ -34,21 +33,20 @@ runs it for you, so you need it only to do these steps yourself.
 ### `bundle`
 
 ```sh
-mtmod bundle ./mod --key-file signing-key.pem --output dist
+mtmod bundle ./mod --output dist
 ```
 
 ```text
 vt_status=skipped_no_credentials
-sign_status=signed
 /home/you/hello-mod/dist/release-manifest.json
 ```
 
-Without a key, for a try, use `--unsigned`. [More](#pack-a-mod)
+[More](#pack-a-mod)
 
 ### `publish`
 
 Uploads the output of `bundle`. Needs `GH_TOKEN`.
-[More](#publish-without-the-workflow)
+[More](#publish-1)
 
 ```sh
 mtmod publish dist --to github --create-release
@@ -93,8 +91,11 @@ mod_loader = "1.x"
 
 ### `release verify`
 
+Compares the files with `release-manifest.json`. It does not check the attestation;
+[`publish`](#publish-1) does.
+
 ```sh
-mtmod release verify --directory dist --keyring keyring.json
+mtmod release verify --directory dist
 ```
 
 ```text
@@ -103,7 +104,7 @@ PASS https://github.com/you/hello-mod v0.1.0 (1 packages)
 
 ### `release inspect`
 
-Does not check the signature.
+Does not check the files.
 
 ```sh
 mtmod release inspect --directory dist
@@ -120,8 +121,8 @@ mtmod release inspect --directory dist
 
 ### `release baseline`
 
-Downloads and checks the last release before the version in your recipe. The folder
-must not exist yet.
+Downloads the last release before the version in your recipe and
+checks its files and attestation. The folder must not exist yet.
 
 ```sh
 mtmod release baseline --output previous
@@ -136,8 +137,7 @@ For a first release it prints `No earlier published release`.
 ### `release diff`
 
 ```sh
-mtmod release diff --old previous/release-manifest.json --new dist/release-manifest.json \
-  --keyring keyring.json
+mtmod release diff --old previous/release-manifest.json --new dist/release-manifest.json
 ```
 
 ```text
@@ -183,15 +183,15 @@ between.
 ```sh
 mtmod release validate --input mod
 mtmod release build --input mod --output dist
-mtmod release sign --input mod --directory dist --key-file signing-key.pem
 ```
 
 The first prints `v0.1.0 release valid (1 assets)`, the second the path of
-`release-manifest.json`, the third nothing.
+`release-manifest.json`.
 
 `release registry-entry --directory dist` prints the index entry.
 `release attest --virustotal --directory dist` adds a VirusTotal report, and
-`release ack` adds your comment on one of its findings.
+`release ack` adds your comment on one of its findings. Both work only before the
+release is attested.
 
 ### Single packages
 
@@ -212,47 +212,26 @@ you.hello-mod@0.1.0 valid
 ## Pack a mod
 
 ```sh
-mtmod bundle ./mod --unsigned --output dist
+mtmod bundle ./mod --output dist
 ```
 
 - Run it where `creator-release.toml` is, in a Git repository with at least one
   commit.
 - The output folder must be new or empty. The default is `release` inside the
   packed folder.
-- `--unsigned` is for trying it out. `mtpm` does not install unsigned mods.
+- `mtpm` does not install this bundle, because it has no attestation.
 
 The output:
 
 | File | What it is |
 | --- | --- |
 | `dedicated.zip` | the mod |
-| `release-manifest.json` | list of all files with their hashes; this is what gets signed |
-| `release-manifest.sig` | the signature, only in a signed bundle |
+| `release-manifest.json` | list of all files with their hashes; this is what gets attested |
+| `release-manifest.sigstore.json` | the [attestation](trust.md); the release workflow adds it |
 | `sbom.spdx.json`, `provenance.json` | what is inside and which commit it came from |
 | `registry-entry.json`, `SHA256SUMS` | index entry and checksums |
 
 Set `SOURCE_DATE_EPOCH` to a Unix time to choose the timestamps in the ZIP.
-
-## Signing key
-
-`bundle` needs the private key in one of these:
-
-| Where | How |
-| --- | --- |
-| a file | `--key-file PATH` or `MTMOD_SIGNING_KEY_FILE` |
-| a variable | `MTMOD_SIGNING_KEY_PEM`, with the content of the file |
-
-```sh
-export MTMOD_SIGNING_KEY_FILE=signing-key.pem
-mtmod bundle ./mod --output dist
-```
-
-It must be an Ed25519 key: a PEM file without a password, or the 32 raw bytes.
-[How to make one](authors.md#set-up-publishing-once)
-
-The matching public key must be in the keyring. `mtmod` looks for it in this
-order: `--keyring PATH`, `MTMOD_TRUSTED_KEYRING`, `keyring.json` next to the
-recipe. [About keys](trust.md)
 
 ## Versions and tags
 
@@ -295,19 +274,28 @@ mtmod bundle ./mod --previous-release auto --output dist
 - The first release has nothing to compare with, and that is fine.
 
 Give a folder instead of `auto` to compare with a local copy from
-[`release baseline`](#release-baseline). A private repository needs `MOTORTOWN_GITHUB_TOKEN`
-with read access.
+[`release baseline`](#release-baseline). The previous release must have a
+valid [attestation](trust.md). Without access to `tuf-repo-cdn.sigstore.dev`, pass
+`--trusted-root` to `publish` and `release baseline`, or to `bundle`
+([where to get the file](trust.md#when-githubs-signing-keys-change)).
 
-## Publish without the workflow
+## Publish
+
+`mtpm` installs only releases that the [release workflow](github-actions.md) attested,
+so a bundle that you pack yourself is for trying things out. The workflow runs
+`publish` for you. If its last job failed, you can also run it yourself: download
+`mtmod-attested-...` from the run and unpack it to `dist`.
 
 ```sh
-mtmod bundle ./mod --previous-release auto --output dist
 mtmod publish dist --to github --create-release
 ```
 
-Set `MTMOD_SIGNING_KEY_FILE` first, and `GH_TOKEN` with write access to the
-repository's contents. The commit must be on GitHub.
+Set `GH_TOKEN` with write access to the repository's contents. The commit must be on
+GitHub.
 
+- Before it sends anything, `publish` checks the files and the
+  [attestation](trust.md#what-is-checked) as `mtpm` would. If the attestation is
+  missing or wrong, it stops.
 - `--create-release` makes the tag and the release. Without it the release must
   already exist, with its tag on the same commit.
 - If it fails halfway, run `publish` again with the same `dist`.
@@ -332,8 +320,8 @@ mtmod bundle ./mod --vt off --output dist
 | `--vt required` | scan, and fail if there is no key or the scan request fails |
 | `--vt off` | do nothing |
 
-The result is stored in the bundle, in `virustotal.attestation.json`, and signed with
-it: the date, the number of engines and what they found. `mtpm` shows it and stops
+The result is stored in the bundle, in `virustotal.attestation.json`, which the attestation
+covers: the date, the number of engines and what they found. `mtpm` shows it and stops
 if an engine flagged the mod or if there is no result. If the scan did not finish in
 time, `vt_status` is `pending_analysis` and the bundle counts as not scanned: delete
 the output and run `bundle` again later.
@@ -347,8 +335,8 @@ Outside a Git checkout, add `--commit <full SHA>`.
 
 ```sh
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" \
-  ghcr.io/rafal-zelek/motortown-mod-federation/mtmod:v0.0.1-rc.3 \
-  bundle ./mod --unsigned --vt off --output dist
+  ghcr.io/rafal-zelek/motortown-mod-federation/mtmod:v0.0.1-rc.7 \
+  bundle ./mod --vt off --output dist
 ```
 
 For real releases, pin the image by digest. See
@@ -361,8 +349,8 @@ New mods should use a `[mod]` recipe. Two older formats still work.
 **`motortown/creator/v1` with `[release]` and `[[packages]]`.** For several
 packages in one release, packages that depend on each other, or files installed
 elsewhere. `mtmod release init --target DIR --repository OWNER/REPO --package-id ID`
-writes one. It also accepts `[bundle] sign`, `[bundle] vt` and
-`[signing] keyring`, which a `[mod]` recipe does not.
+writes one. It also accepts `[bundle] vt`, which a `[mod]`
+recipe does not.
 
 **`motortown/release/v1`.** Lists finished packages, each with its own `mod.toml`.
 The [test fixture](../tests/e2e/testdata/inert-mod/creator-release.toml) shows its

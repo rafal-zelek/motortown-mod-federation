@@ -201,7 +201,7 @@ returns. [Details](../runtime/README.md)
 Everything in the folder you give to `mtmod bundle`, and nothing else.
 
 ```sh
-mtmod bundle ./mod --unsigned --output dist
+mtmod bundle ./mod --output dist
 ```
 
 The file name `mtmod-runtime.json` is reserved at the top level.

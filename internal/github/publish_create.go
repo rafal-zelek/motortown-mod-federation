@@ -120,10 +120,10 @@ func (a *publishAPI) findOrCreateDraft(ctx context.Context, root manifest.Releas
 			SHA string `json:"sha"`
 		}
 		if err := a.getJSON(ctx, "/commits/"+root.Commit, &commit); err != nil {
-			return match, fmt.Errorf("resolve signed source commit before creating a draft: %w", err)
+			return match, fmt.Errorf("resolve source commit before creating a draft: %w", err)
 		}
 		if !strings.EqualFold(commit.SHA, root.Commit) {
-			return match, errors.New("GitHub did not confirm the signed source commit")
+			return match, errors.New("GitHub did not confirm the source commit")
 		}
 	}
 	params := map[string]any{
@@ -131,7 +131,7 @@ func (a *publishAPI) findOrCreateDraft(ctx context.Context, root manifest.Releas
 		"draft": true, "prerelease": isPrerelease(root), "make_latest": "false",
 	}
 	if err := a.writeJSON(ctx, http.MethodPost, "/releases", params, &match, http.StatusCreated); err != nil {
-		return match, fmt.Errorf("create draft %s; retry with the same signed bundle: %w", root.Tag, err)
+		return match, fmt.Errorf("create draft %s; retry with the same bundle: %w", root.Tag, err)
 	}
 	return match, checkDraft(match, root, sum)
 }
@@ -149,7 +149,7 @@ func (a *publishAPI) checkTag(ctx context.Context, root manifest.ReleaseRoot, al
 		return false, fmt.Errorf("resolve GitHub tag %s: %w", root.Tag, err)
 	}
 	if !strings.EqualFold(commit.SHA, root.Commit) {
-		return true, fmt.Errorf("GitHub tag %s resolves to %s, signed release binds %s; refusing to publish", root.Tag, commit.SHA, root.Commit)
+		return true, fmt.Errorf("GitHub tag %s resolves to %s, the release manifest names %s; refusing to publish", root.Tag, commit.SHA, root.Commit)
 	}
 	return true, nil
 }
@@ -171,7 +171,7 @@ func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, 
 		return err
 	}
 	if !found {
-		return fmt.Errorf("verified envelope is missing from draft %s; retry with the same signed bundle", root.Tag)
+		return fmt.Errorf("verified envelope is missing from draft %s; retry with the same bundle", root.Tag)
 	}
 	tagExists, err := a.checkTag(ctx, root, true)
 	if err != nil {
@@ -180,7 +180,7 @@ func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, 
 	if !tagExists {
 		params := map[string]string{"ref": "refs/tags/" + root.Tag, "sha": root.Commit}
 		if err := a.writeJSON(ctx, http.MethodPost, "/git/refs", params, nil, http.StatusCreated); err != nil {
-			return fmt.Errorf("create tag %s; retry with the same signed bundle: %w", root.Tag, err)
+			return fmt.Errorf("create tag %s; retry with the same bundle: %w", root.Tag, err)
 		}
 	}
 	if _, err := a.checkTag(ctx, root, false); err != nil {
@@ -192,7 +192,7 @@ func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, 
 	}
 	params := map[string]any{"draft": false, "make_latest": latest, "body": current.Body + "\n\n" + notes}
 	if err := a.writeJSON(ctx, http.MethodPatch, endpoint, params, &current, http.StatusOK); err != nil {
-		return fmt.Errorf("publish draft %s; retry with the same signed bundle: %w", root.Tag, err)
+		return fmt.Errorf("publish draft %s; retry with the same bundle: %w", root.Tag, err)
 	}
 	if current.ID != release.ID || current.Tag != root.Tag || current.Draft {
 		return fmt.Errorf("GitHub did not confirm publication of draft %s", root.Tag)
@@ -200,11 +200,11 @@ func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, 
 	return nil
 }
 
-// scanNotes states the signed VirusTotal result of every package.
+// scanNotes states the VirusTotal result of every package.
 func scanNotes(directory string, root manifest.ReleaseRoot) (string, error) {
 	var lines []string
 	for _, artifact := range root.Artifacts {
-		report, err := fedrelease.SignedScan(root, artifact, func(name string, _ int64) ([]byte, error) {
+		report, err := fedrelease.PublishedScan(root, artifact, func(name string, _ int64) ([]byte, error) {
 			return os.ReadFile(filepath.Join(directory, name))
 		})
 		if err != nil {

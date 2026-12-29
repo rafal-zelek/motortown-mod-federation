@@ -58,7 +58,7 @@ func compactRecipeFixture(t *testing.T) (string, string, RecipeOptions) {
 	return filename, input, opts
 }
 
-func TestDeclarativeRecipeSignedBundle(t *testing.T) {
+func TestDeclarativeRecipeBundle(t *testing.T) {
 	recipe, input, opts := compactRecipeFixture(t)
 	mustWrite(t, recipe, []byte(strings.Replace(compactRecipe, "license = \"MIT\"", "license = \"MIT\"\nreplaces = [\"OldMod\", \"OldReload\"]", 1)))
 	spec, done, err := LoadCreatorRecipe(recipe, input, opts)
@@ -67,14 +67,14 @@ func TestDeclarativeRecipeSignedBundle(t *testing.T) {
 	}
 	defer done()
 	out := filepath.Join(input, "release")
-	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{KeyFile: opts.KeyFile, OutputDir: out}); err != nil {
+	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{OutputDir: out}); err != nil {
 		t.Fatal(err)
 	}
-	history, err := LoadRecipeHistory(recipe, "", opts.Keyring)
+	_, err = LoadRecipeHistory(recipe, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified, err := Verify(filepath.Join(out, RootName), history.Keyring)
+	verified, err := Verify(filepath.Join(out, RootName))
 	if err != nil {
 		t.Fatal(err)
 	}

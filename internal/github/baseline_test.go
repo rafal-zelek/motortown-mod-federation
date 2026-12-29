@@ -21,10 +21,7 @@ const baselineRecipe = `schema = "motortown/creator/v1"
 repository = "acme/game-mod"
 version = "1.10.0"
 tag_prefix = "mods-v"
-[signing]
-keyring = "trusted.json"
 [bundle]
-sign = "required"
 vt = "off"
 [[packages]]
 path = "core"
@@ -39,6 +36,23 @@ input = "."
 source = "."
 target = "payload"
 `
+
+// envelope attests a bundled release directory and packs it for GitHub.
+func (f *fixture) envelope(directory string) []byte {
+	f.t.Helper()
+	f.sigstore.AttestRelease(directory)
+	files := map[string][]byte{}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if files[entry.Name()], err = os.ReadFile(filepath.Join(directory, entry.Name())); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return zipped(f.t, files)
+}
 
 func TestFetchBaselineAsVerifiedBundleInput(t *testing.T) {
 	f := newFixture(t)
@@ -62,39 +76,24 @@ func TestFetchBaselineAsVerifiedBundleInput(t *testing.T) {
 		return path
 	}
 	write("dist/file.txt", []byte("example mod"))
-	ring, err := json.Marshal(f.keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write("trusted.json", ring)
 	recipe := write("creator-release.toml", []byte(baselineRecipe))
-	opts := fedrelease.RecipeOptions{Commit: f.commit, KeyFile: write("seed", f.private.Seed())}
+	opts := fedrelease.RecipeOptions{Commit: f.commit}
 	spec, cleanup, err := fedrelease.LoadCreatorRecipe(recipe, input, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	published := filepath.Join(work, "published")
-	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: published, KeyFile: opts.KeyFile}); err != nil {
+	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: published}); err != nil {
 		t.Fatal(err)
 	}
 	r := release{Tag: spec.Release.Tag}
-	files, err := os.ReadDir(published)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, file := range files {
-		id := int64(i + 1)
-		r.Assets = append(r.Assets, asset{id, file.Name()})
-		f.files[id], err = os.ReadFile(filepath.Join(published, file.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	r.Assets = []asset{{ID: 1, Name: EnvelopeName}}
+	f.files[1] = f.envelope(published)
 	f.releases[r.Tag] = r
 	c := f.client()
 	dest := filepath.Join(work, "previous")
-	history, err := fedrelease.LoadRecipeHistory(recipe, "1.11.0", "")
+	history, err := fedrelease.LoadRecipeHistory(recipe, "1.11.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,14 +128,11 @@ func TestFetchBaselineAsVerifiedBundleInput(t *testing.T) {
 	f.commit = strings.Repeat("b", 40)
 	expectFailure("commit")
 	f.commit = opts.Commit
-	for _, name := range []string{"core.zip", "sbom.spdx.json", signatureAsset} {
-		a, err := r.asset(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.files[a.ID][0] ^= 1
+	envelope := f.files[1]
+	for _, name := range []string{"core.zip", "sbom.spdx.json", fedrelease.AttestationName} {
+		f.change(r.Tag, name, flip)
 		expectFailure("baseline")
-		f.files[a.ID][0] ^= 1
+		f.files[1] = envelope
 	}
 	f.releases["mods-v9.0.0"] = release{Tag: "mods-v9.0.0"}
 	expectFailure("predates")
@@ -178,7 +174,7 @@ func TestFetchBaselineReadsWholeHistory(t *testing.T) {
 				_ = json.NewEncoder(w).Encode([]release{{Tag: "v2.0.0"}})
 			}))
 			defer server.Close()
-			c := Client{Keyring: f.keyring, APIBaseURL: server.URL}
+			c := Client{Trust: f.trust(), APIBaseURL: server.URL}
 			_, err := c.FetchBaseline(t.Context(), fixtureRepository, "v", "1.0.0", filepath.Join(t.TempDir(), "output"))
 			if err == nil || !strings.Contains(err.Error(), test.contains) {
 				t.Fatalf("expected %q, got %v", test.contains, err)
@@ -203,12 +199,12 @@ func TestPreviousReleaseForPrerelease(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				releases := make([]release, 0, len(tc.tags))
 				for _, tag := range tc.tags {
-					releases = append(releases, release{Tag: tag, Assets: []asset{{ID: 1, Name: signatureAsset}}})
+					releases = append(releases, release{Tag: tag, Assets: []asset{{ID: 1, Name: EnvelopeName}}})
 				}
 				_ = json.NewEncoder(w).Encode(releases)
 			}))
 			defer server.Close()
-			c := Client{APIBaseURL: server.URL, Keyring: newFixture(t).keyring}
+			c := Client{APIBaseURL: server.URL, Trust: newFixture(t).trust()}
 			s, _, err := c.sourceSession(resolver.SourceSelector{RepositoryURL: fixtureRepository, Selector: tc.candidate})
 			if err != nil {
 				t.Fatal(err)
@@ -229,7 +225,7 @@ func TestPreviousReleaseForPrerelease(t *testing.T) {
 	}
 }
 
-func TestPackageBaselineUsesSignedPackageVersion(t *testing.T) {
+func TestPackageBaselineUsesPackageVersion(t *testing.T) {
 	f := newFixture(t)
 	f.commit = strings.Repeat("a", 40)
 	work := t.TempDir()
@@ -246,35 +242,20 @@ func TestPackageBaselineUsesSignedPackageVersion(t *testing.T) {
 		return p
 	}
 	write("dist/file.txt", []byte("example mod"))
-	ring, err := json.Marshal(f.keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write("trusted.json", ring)
 	recipe := write("creator-release.toml", []byte(baselineRecipe))
-	opts := fedrelease.RecipeOptions{Commit: f.commit, KeyFile: write("seed", f.private.Seed()), Tag: "v9.0.0", ProductVersion: "9.0.0"}
+	opts := fedrelease.RecipeOptions{Commit: f.commit, Tag: "v9.0.0", ProductVersion: "9.0.0"}
 	spec, done, err := fedrelease.LoadCreatorRecipe(recipe, input, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer done()
 	published := filepath.Join(work, "published")
-	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: published, KeyFile: opts.KeyFile}); err != nil {
+	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: published}); err != nil {
 		t.Fatal(err)
 	}
 	r := release{Tag: "v9.0.0"}
-	files, err := os.ReadDir(published)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, file := range files {
-		id := int64(i + 1)
-		r.Assets = append(r.Assets, asset{id, file.Name()})
-		f.files[id], err = os.ReadFile(filepath.Join(published, file.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	r.Assets = []asset{{ID: 1, Name: EnvelopeName}}
+	f.files[1] = f.envelope(published)
 	f.releases[r.Tag] = r
 	c := f.client()
 	dest := filepath.Join(work, "prior")

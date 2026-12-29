@@ -1,46 +1,32 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
 func TestBundleAutoUsesPackageVersionAcrossProductTags(t *testing.T) {
 	t.Chdir(t.TempDir())
-	t.Setenv("MTMOD_TRUSTED_KEYRING", "")
-	t.Setenv("MTMOD_SIGNING_KEY_FILE", "")
 	write := func(name string, data []byte) {
 		t.Helper()
 		if err := os.WriteFile(name, data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write("key", private.Seed())
-	ring := &signing.Keyring{Revision: 1, Keys: []signing.Key{{ID: signing.KeyID(public), PublicKey: public, Repository: "https://github.com/demo/mod", Status: signing.Active, IntroducedRevision: 1}}}
-	data, err := json.Marshal(ring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write("ring.json", data)
 	if err := os.Mkdir("dist", 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -57,33 +43,26 @@ lua = "main.lua"
 	write("creator-release.toml", []byte(recipe))
 	commit := strings.Repeat("a", 40)
 	args := func(output string, extra ...string) []string {
-		return append([]string{"dist", "--commit", commit, "--key-file", "key", "--keyring", "ring.json", "--output", output}, extra...)
+		return append([]string{"dist", "--commit", commit, "--output", output}, extra...)
 	}
-	noFetch := func(context.Context, string, string, string, string) (string, error) {
+	noFetch := func(context.Context, string, string, string, *attest.Verifier) (string, error) {
 		t.Fatal("unexpected fetch")
 		return "", nil
 	}
 	if err := bundleWithBaseline(t.Context(), args("prior", "--tag", "v9.0.0"), io.Discard, io.Discard, noFetch); err != nil {
 		t.Fatal(err)
 	}
-	files, err := os.ReadDir("prior")
-	if err != nil {
+	sigstore := attesttest.New(t, "sigstore")
+	sigstore.AttestRelease("prior")
+	var envelope bytes.Buffer
+	archive := zip.NewWriter(&envelope)
+	if err := archive.AddFS(os.DirFS("prior")); err != nil {
 		t.Fatal(err)
 	}
-	type asset struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
 	}
-	var assets []asset
-	fileData := map[int64][]byte{}
-	for i, f := range files {
-		id := int64(i + 1)
-		assets = append(assets, asset{id, f.Name()})
-		fileData[id], err = os.ReadFile(filepath.Join("prior", f.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	assets := []any{map[string]any{"id": 1, "name": github.EnvelopeName}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/repos/demo/mod")
 		switch {
@@ -91,35 +70,30 @@ lua = "main.lua"
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"tag_name": "v999.0.0", "assets": []any{}}, map[string]any{"tag_name": "v9.0.0", "assets": assets}})
 		case strings.HasPrefix(path, "/commits/refs/tags/"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": commit})
-		case strings.HasPrefix(path, "/releases/assets/"):
-			id, _ := strconv.ParseInt(strings.TrimPrefix(path, "/releases/assets/"), 10, 64)
-			if value, ok := fileData[id]; ok {
-				_, _ = w.Write(value)
-			} else {
-				http.NotFound(w, r)
-			}
+		case path == "/releases/assets/1":
+			_, _ = w.Write(envelope.Bytes())
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
 	calls := 0
-	fetch := func(ctx context.Context, filename, version, keyringPath, output string) (string, error) {
+	fetch := func(ctx context.Context, filename, version, output string, trust *attest.Verifier) (string, error) {
 		calls++
-		h, err := release.LoadRecipeHistory(filename, version, keyringPath)
+		h, err := release.LoadRecipeHistory(filename, version)
 		if err != nil {
 			return "", err
 		}
 		if h.PackageID != "demo.mod" || h.PackagePath != "dedicated" {
 			return "", fmt.Errorf("invalid package history: %+v", h)
 		}
-		c := github.Client{APIBaseURL: server.URL, Keyring: h.Keyring}
+		c := github.Client{APIBaseURL: server.URL, Trust: trust}
 		return c.FetchPackageBaseline(ctx, h.Repository, h.Version, h.PackageID, h.PackagePath, output)
 	}
 	write("creator-release.toml", []byte(strings.Replace(recipe, `version = "1.0.0"`, `version = "1.1.0"`, 1)))
 	for _, tc := range []struct{ name, tag, version string }{{"stable", "v10.0.0", "1.1.0"}, {"rc", "v10.0.0-rc.1", "1.1.0-rc.1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := bundleWithBaseline(t.Context(), args(tc.name, "--tag", tc.tag, "--previous-release", "auto"), io.Discard, io.Discard, fetch); err != nil {
+			if err := bundleWithBaseline(t.Context(), args(tc.name, "--tag", tc.tag, "--previous-release", "auto", "--trusted-root", sigstore.Root()), io.Discard, io.Discard, fetch); err != nil {
 				t.Fatal(err)
 			}
 			root, err := release.Inspect(tc.name)

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
@@ -26,7 +29,6 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
@@ -35,6 +37,7 @@ const repo = "https://github.com/rafal-zelek/motortown-mod-federation"
 type published struct {
 	Tag    string  `json:"tag_name"`
 	Assets []asset `json:"assets"`
+	commit string
 }
 type asset struct {
 	ID   int    `json:"id"`
@@ -44,6 +47,7 @@ type fixture struct {
 	mu       sync.Mutex
 	releases []published
 	assets   map[int][]byte
+	sigstore *attesttest.Sigstore
 	noAPI    func(string) // called for REST API requests when set
 }
 
@@ -77,6 +81,14 @@ func (f *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if tag, ok := strings.CutPrefix(r.URL.Path, "/repos/rafal-zelek/motortown-mod-federation/commits/refs/tags/"); ok {
+		for _, rel := range f.releases {
+			if tag == rel.Tag {
+				json.NewEncoder(w).Encode(map[string]string{"sha": rel.commit})
+				return
+			}
+		}
+	}
 	if p == "" {
 		json.NewEncoder(w).Encode(f.releases)
 		return
@@ -93,19 +105,26 @@ func (f *fixture) publish(t *testing.T, dir string) manifest.ReleaseRoot {
 	t.Helper()
 	root, e := release.Inspect(dir)
 	must(t, e)
+	f.sigstore.AttestRelease(dir)
 	entries, e := os.ReadDir(dir)
 	must(t, e)
-	r := published{Tag: root.Tag}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	var envelope bytes.Buffer
+	z := zip.NewWriter(&envelope)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
-		id := len(f.assets) + 1
-		f.assets[id] = read(t, filepath.Join(dir, entry.Name()))
-		r.Assets = append(r.Assets, asset{id, entry.Name()})
+		w, e := z.Create(entry.Name())
+		must(t, e)
+		_, e = w.Write(read(t, filepath.Join(dir, entry.Name())))
+		must(t, e)
 	}
+	must(t, z.Close())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := len(f.assets) + 1
+	f.assets[id] = envelope.Bytes()
+	r := published{Tag: root.Tag, commit: root.Commit, Assets: []asset{{id, github.EnvelopeName}}}
 	f.releases = append(f.releases, r)
 	return root
 }
@@ -131,7 +150,7 @@ func run(t *testing.T, dir, bin string, args ...string) string {
 	}
 	return string(b)
 }
-func materialize(t *testing.T, root, helper, mtmod, version string, findings bool) (string, *signing.Keyring) {
+func materialize(t *testing.T, root, helper, mtmod, version string, findings bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	run(t, root, helper, filepath.Join(root, "tests/e2e/testdata/inert-mod"), dir)
@@ -156,7 +175,7 @@ func materialize(t *testing.T, root, helper, mtmod, version string, findings boo
 	if version == "1.0.0" {
 		expectFailure := func(want string) {
 			t.Helper()
-			c := exec.Command(mtmod, "bundle", "./dist", "--file", "creator-release.toml", "--key-file", "signing.seed")
+			c := exec.Command(mtmod, "bundle", "./dist", "--file", "creator-release.toml")
 			c.Dir = dir
 			b, e := c.CombinedOutput()
 			if e == nil || !strings.Contains(string(b), want) {
@@ -173,7 +192,7 @@ func materialize(t *testing.T, root, helper, mtmod, version string, findings boo
 		expectFailure("")
 		must(t, os.Rename(saved, packageDir))
 	}
-	run(t, dir, mtmod, "bundle", "./dist", "--file", "creator-release.toml", "--key-file", "signing.seed")
+	run(t, dir, mtmod, "bundle", "./dist", "--file", "creator-release.toml")
 	if findings {
 		initial, e := release.Inspect(filepath.Join(dir, "release"))
 		must(t, e)
@@ -185,19 +204,17 @@ func materialize(t *testing.T, root, helper, mtmod, version string, findings boo
 		spec["security"] = map[string]any{"scan_attestations": []any{map[string]any{"provider": "virustotal", "mode": "advisory", "report": "dist/scan.json", "covers_artifacts": []string{"example-inert-1.0.0.zip"}}}}
 		save()
 		must(t, os.RemoveAll(filepath.Join(dir, "release")))
-		run(t, dir, mtmod, "bundle", "./dist", "--file", "creator-release.toml", "--key-file", "signing.seed")
+		run(t, dir, mtmod, "bundle", "./dist", "--file", "creator-release.toml")
 		// Build is noninteractive and does not gate on publisher detections.
-		run(t, dir, mtmod, "release", "build", "--file", "creator-release.toml", "--output", "unsigned")
-		unsigned, e := release.Inspect(filepath.Join(dir, "unsigned"))
+		run(t, dir, mtmod, "release", "build", "--file", "creator-release.toml", "--output", "again")
+		again, e := release.Inspect(filepath.Join(dir, "again"))
 		must(t, e)
-		if len(unsigned.Security.Findings) != 1 {
+		if len(again.Security.Findings) != 1 {
 			t.Fatal("build lost publisher detection")
 		}
 	}
-	k, e := signing.LoadKeyring(filepath.Join(dir, "trusted-keyring.json"))
-	must(t, e)
-	run(t, dir, mtmod, "release", "verify", "--directory", "release", "--keyring", "trusted-keyring.json")
-	return filepath.Join(dir, "release"), k
+	run(t, dir, mtmod, "release", "verify", "--directory", "release")
+	return filepath.Join(dir, "release")
 }
 func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "")
@@ -213,16 +230,17 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	helper := filepath.Join(bin, "prepare"+suffix)
 	run(t, root, "go", "build", "-o", mtmod, "./cmd/mtmod")
 	run(t, root, "go", "build", "-o", helper, "./tests/e2e/testdata/inert-mod/prepare.go")
-	first, k1 := materialize(t, root, helper, mtmod, "1.0.0", false)
-	second, k2 := materialize(t, root, helper, mtmod, "1.1.0", true)
-	k1.Keys = append(k1.Keys, k2.Keys...)
-	reg := &fixture{assets: map[int][]byte{}}
+	first := materialize(t, root, helper, mtmod, "1.0.0", false)
+	second := materialize(t, root, helper, mtmod, "1.1.0", true)
+	sigstore := attesttest.New(t, "sigstore")
+	reg := &fixture{sigstore: sigstore, assets: map[int][]byte{}}
 	root1 := reg.publish(t, first)
 	server := httptest.NewServer(reg)
 	defer server.Close()
-	source := &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: k1, Credentials: noCredentials{}}
+	trust := attest.NewVerifier(attest.Roots{Override: sigstore.Root()})
+	source := &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Trust: trust, Credentials: noCredentials{}}
 	var output bytes.Buffer
-	svc := commands.Service{Source: source, TrustRevision: 1, Output: &output, Allow: []string{commands.NoScan}}
+	svc := commands.Service{Source: source, Trust: trust, Output: &output, Allow: []string{commands.NoScan}}
 	ctx := context.Background()
 	profile := func(independent bool) string {
 		d, e := filepath.EvalSymlinks(t.TempDir())
@@ -243,6 +261,9 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	must(t, e)
 	project := profile(false)
 	must(t, svc.Add(ctx, project, selector, commands.Overrides{Features: map[string]bool{"verbose": true}, Config: map[string]any{"message": "Operator", "interval_seconds": int64(60)}}))
+	if want := "Attested by GitHub: built by github.com/rafal-zelek/motortown-mod-federation, released through Mod Federation v1.2.3\n"; strings.Count(output.String(), want) != 1 {
+		t.Fatalf("output %q", output.String())
+	}
 	target := filepath.Join(filepath.Dir(project), "mtpm-example/README.txt")
 	if string(read(t, target)) != "1.0.0" {
 		t.Fatal("installed bytes differ")
@@ -255,7 +276,7 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	lock, e := lockfile.Decode(read(t, lockPath))
 	must(t, e)
 	pin := lock.Packages[0]
-	if pin.Version != "1.0.0" || pin.SHA256 != root1.Artifacts[0].ArchiveSHA256 || pin.ReleaseManifestSHA256 == "" || pin.CompatibilityContractSHA256 == "" || pin.SignatureKey != k1.Keys[0].ID {
+	if pin.Version != "1.0.0" || pin.SHA256 != root1.Artifacts[0].ArchiveSHA256 || pin.ReleaseManifestSHA256 == "" || pin.CompatibilityContractSHA256 == "" || pin.SourceRepositoryID != attesttest.RepositoryID || pin.SignerWorkflow == "" || pin.SignerDigest == "" {
 		t.Fatalf("incomplete pins %#v", pin)
 	}
 	t.Run("locked install on a new server without the API", func(t *testing.T) {
@@ -340,11 +361,9 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 		reg.mu.Lock()
 		for _, rel := range reg.releases {
 			if rel.Tag == root1.Tag {
-				for _, a := range rel.Assets {
-					if a.Name == root1.Artifacts[0].Asset {
-						reg.assets[a.ID] = []byte("corrupted replaced ZIP")
-					}
-				}
+				// Any changed byte breaks a digest, a signature or a ZIP checksum.
+				data := reg.assets[rel.Assets[0].ID]
+				data[len(data)/2] ^= 1
 			}
 		}
 		reg.mu.Unlock()
@@ -353,7 +372,7 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 		exact := selector
 		exact.Selector = "1.0.0"
 		if e := svc.Add(ctx, p, exact, commands.Overrides{}); e == nil {
-			t.Fatal("changed signed ZIP accepted")
+			t.Fatal("changed release accepted")
 		}
 		if !bytes.Equal(before, read(t, p)) {
 			t.Fatal("failed integrity check changed desired profile")

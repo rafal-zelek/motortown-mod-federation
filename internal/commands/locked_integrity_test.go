@@ -123,27 +123,6 @@ func TestUnchangedLockedInstallRefusesExtraEntries(t *testing.T) {
 	}
 }
 
-func TestTrustRevisionNeverGoesBack(t *testing.T) {
-	svc, net, project := installedFixture(t)
-	svc.Keyring.Revision, svc.TrustRevision = 2, 2
-	if _, err := lockedInstall(t, svc, net, project); err != nil {
-		t.Fatal(err)
-	}
-	svc.Keyring.Revision, svc.TrustRevision = 1, 1
-	refused := func(err error) {
-		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "already used on this target") {
-			t.Fatalf("older keyring accepted: %v", err)
-		}
-	}
-	refused(svc.Install(t.Context(), project, false))
-	refused(svc.Install(t.Context(), project, true))
-	if err := svc.Uninstall(t.Context(), project); err != nil {
-		t.Fatal(err)
-	}
-	refused(svc.Install(t.Context(), project, true))
-}
-
 func TestOwnershipIndexStaysReadableByOlderVersions(t *testing.T) {
 	_, _, project := installedFixture(t)
 	raw := mustRead(t, filepath.Join(filepath.Dir(project), ".mtpm", "ownership.json"))

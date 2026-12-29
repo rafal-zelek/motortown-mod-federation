@@ -1,4 +1,4 @@
-name: Sign and optionally attach a Federation mod release
+name: Attest and optionally attach a Federation mod release
 
 # Consumer documentation: docs/github-actions.md.
 # mtmod is built from the same Federation commit as this file
@@ -17,7 +17,7 @@ on:
         type: string
         default: ''
       promote-from:
-        description: Stable only. Published signed RC to promote without rebuilding
+        description: Stable only. Published RC to promote without rebuilding
         type: string
         default: ''
       input-artifact:
@@ -28,10 +28,6 @@ on:
         description: Creator recipe path in the caller repository
         type: string
         default: creator-release.toml
-      keyring:
-        description: Public keyring path in the caller repository
-        type: string
-        default: keyring.json
       create-release:
         description: Create the GitHub Release if it does not exist
         type: boolean
@@ -54,12 +50,6 @@ on:
         type: boolean
         default: false
     secrets:
-      signing-key:
-        description: Ed25519 signing key PEM. Required for rc and stable
-        required: false
-      MTMOD_SIGNING_KEY_PEM:
-        description: Legacy name of signing-key
-        required: false
       VT_API_KEY:
         description: VirusTotal key. rc and stable releases are then uploaded and scanned
         required: false
@@ -67,11 +57,9 @@ on:
       tag:
         value: ${{ jobs.bundle.outputs.tag }}
       artifact_id:
-        value: ${{ jobs.bundle.outputs.artifact_id }}
+        value: ${{ jobs.attest.outputs.artifact_id || jobs.bundle.outputs.artifact_id }}
       artifact_digest:
-        value: ${{ jobs.bundle.outputs.artifact_digest }}
-      signed:
-        value: ${{ jobs.bundle.outputs.signed }}
+        value: ${{ jobs.attest.outputs.artifact_digest || jobs.bundle.outputs.artifact_digest }}
 
 permissions: {}
 
@@ -85,7 +73,7 @@ jobs:
       actions: read
     outputs:
       tag: ${{ steps.bundle.outputs.tag }}
-      signed: ${{ steps.bundle.outputs.signed }}
+      attest: ${{ steps.plan.outputs.attest }}
       publish: ${{ steps.plan.outputs.publish }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
@@ -102,12 +90,13 @@ jobs:
           VERSION: ${{ inputs.version }}
           LEGACY_PUBLISH: ${{ inputs.publish }}
           RECIPE: ${{ inputs.recipe }}
-          KEYRING: ${{ inputs.keyring }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
           EVENT: ${{ github.event_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           TOOL_REPOSITORY: ${{ job.workflow_repository }}
           TOOL_SHA: ${{ job.workflow_sha }}
+          TOOL_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
@@ -117,10 +106,8 @@ jobs:
           case "$EVENT" in
             pull_request_target|workflow_run) fail "This workflow does not run on $EVENT" ;;
           esac
-          for path in "$RECIPE" "$KEYRING"; do
-            [[ "$path" =~ ^[A-Za-z0-9_.][A-Za-z0-9_./-]*$ && "/$path/" != */../* ]] ||
-              fail "recipe and keyring must be relative paths inside the repository"
-          done
+          [[ "$RECIPE" =~ ^[A-Za-z0-9_.][A-Za-z0-9_./-]*$ && "/$RECIPE/" != */../* ]] ||
+            fail "recipe must be a relative path inside the repository"
           [[ -z "$INPUT_ARTIFACT" || "$INPUT_ARTIFACT" =~ ^[A-Za-z0-9_.\ -]+$ ]] || fail "Invalid input-artifact name"
           [[ -z "$ARTIFACT_ID" || "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || fail "Invalid artifact_id"
           [[ -z "$INPUT_ARTIFACT" || -z "$ARTIFACT_ID" ]] || fail "Set input-artifact or artifact_id, not both"
@@ -159,15 +146,31 @@ jobs:
             [[ -n "$INPUT_ARTIFACT$ARTIFACT_ID" ]] || fail "input-artifact is required unless promote-from is set"
           fi
 
-          # Everything except a snapshot signs a release that users trust.
+          # Everything except a snapshot makes a release that users trust.
           if [[ "$CHANNEL" != snapshot ]]; then
             [[ "$EVENT" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] ||
               fail "Releases run only from a manual dispatch on the default branch ($DEFAULT_BRANCH); use channel snapshot elsewhere"
           fi
 
+          # A snapshot is installable by its commit, so only the default branch
+          # gets an attested one.
+          attest=$publish
+          if [[ "$CHANNEL" == snapshot && "$EVENT" != pull_request && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            attest=true
+          fi
+          # The attest job checks the visibility too. Here it also stops files of a
+          # private repository from reaching VirusTotal.
+          if [[ "$attest" == true ]]; then
+            [[ "$TOOL_REF" =~ @refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+              fail "This workflow was called as $TOOL_REF. mtpm accepts a mod only if the workflow is called by a Federation release tag, such as mod-release.yml@v1.2.3"
+          fi
+          if [[ "$publish" == true && "$VISIBILITY" != public ]]; then
+            fail "This repository is $VISIBILITY. mtpm installs mods only from public repositories, so make it public to release from it"
+          fi
+
           commit=$GITHUB_SHA
           if [[ -n "$PROMOTE_FROM" ]]; then
-            # The tag only selects the checkout. mtmod then requires the signed
+            # The tag only selects the checkout. mtmod then requires the attested
             # candidate to name this same commit.
             commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$PROMOTE_FROM" --jq .sha) ||
               fail "Candidate tag $PROMOTE_FROM was not found"
@@ -191,6 +194,7 @@ jobs:
           {
             printf 'commit=%s\n' "$commit"
             printf 'publish=%s\n' "$publish"
+            printf 'attest=%s\n' "$attest"
             printf 'artifact_id=%s\n' "$ARTIFACT_ID"
           } >> "$GITHUB_OUTPUT"
 
@@ -228,21 +232,9 @@ jobs:
           path: ${{ runner.temp }}/federation-input
           digest-mismatch: error
 
-      # Trust policy always comes from the dispatched commit, also when an older
-      # candidate commit is being promoted.
-      - name: Read the current keyring
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEYRING: ${{ inputs.keyring }}
-        run: |
-          set -euo pipefail
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/$KEYRING?ref=$GITHUB_SHA" > "$RUNNER_TEMP/keyring.json"
-
-      - name: Bundle, sign and verify
+      - name: Bundle and verify
         id: bundle
         env:
-          MTMOD_SIGNING_KEY_PEM: ${{ secrets.signing-key || secrets.MTMOD_SIGNING_KEY_PEM }}
           MOTORTOWN_GITHUB_TOKEN: ${{ github.token }}
           MOTORTOWN_VT_API_KEY: ${{ (inputs.vt_lookup || inputs.channel == 'rc' || inputs.channel == 'stable') && secrets.VT_API_KEY || '' }}
           VT_LOOKUP: ${{ inputs.vt_lookup }}
@@ -252,31 +244,9 @@ jobs:
           PROMOTE_FROM: ${{ inputs.promote-from }}
           RECIPE: ${{ inputs.recipe }}
           COMMIT: ${{ steps.plan.outputs.commit }}
-          EVENT: ${{ github.event_name }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          IS_FORK: ${{ github.event.repository.fork }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
-
-          signed=true
-          if [[ "$CHANNEL" == snapshot ]]; then
-            trusted=false
-            [[ "$EVENT" != pull_request && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] && trusted=true
-            if [[ "$trusted" != true ]]; then
-              signed=false
-              echo "::warning::Unsigned snapshot: snapshots are signed only on the default branch"
-            elif [[ -z "$MTMOD_SIGNING_KEY_PEM" && "$IS_FORK" == true ]]; then
-              signed=false
-              echo "::warning::Unsigned snapshot: this fork has no signing key"
-            fi
-          fi
-          if [[ "$signed" == true ]]; then
-            [[ -n "$MTMOD_SIGNING_KEY_PEM" ]] ||
-              fail "No signing key. Pass the signing-key secret to this workflow"
-          else
-            unset MTMOD_SIGNING_KEY_PEM
-          fi
 
           args=()
           case "$CHANNEL" in
@@ -291,10 +261,9 @@ jobs:
               args+=(--tag "$TAG" --previous-release auto)
               ;;
           esac
-          [[ "$signed" == true ]] || args+=(--unsigned)
 
           # An upload is public and cannot be undone, so only a release that will be
-          # published is uploaded, and only with the author's key.
+          # published is uploaded, and only with the author's VirusTotal key.
           vt_policy=off
           if [[ "$VT_LOOKUP" == true ]]; then
             vt_policy=lookup-only
@@ -307,11 +276,9 @@ jobs:
           release="$RUNNER_TEMP/federation-output/release"
           mkdir -p "${release%/*}"
           "$RUNNER_TEMP/mtmod" bundle "${args[@]}" --file "source/$RECIPE" --commit "$COMMIT" \
-            --keyring "$RUNNER_TEMP/keyring.json" --output "$release" --vt "$vt_policy"
-          unset MTMOD_SIGNING_KEY_PEM MOTORTOWN_GITHUB_TOKEN MOTORTOWN_VT_API_KEY
-          if [[ "$signed" == true ]]; then
-            "$RUNNER_TEMP/mtmod" release verify --directory "$release" --keyring "$RUNNER_TEMP/keyring.json"
-          fi
+            --output "$release" --vt "$vt_policy"
+          unset MOTORTOWN_GITHUB_TOKEN MOTORTOWN_VT_API_KEY
+          "$RUNNER_TEMP/mtmod" release verify --directory "$release"
 
           case "$CHANNEL" in
             '') expected_tag='' version=$VERSION ;;
@@ -324,19 +291,18 @@ jobs:
               ($tag == "" or .tag == $tag) and ($version == "" or .release == $version)) | .tag
           ' "$release/release-manifest.json") || fail "The bundle does not match the requested repository, commit and tag"
           git check-ref-format "refs/tags/$tag"
-          printf 'tag=%s\nsigned=%s\n' "$tag" "$signed" >> "$GITHUB_OUTPUT"
-          echo "Bundled $tag from $COMMIT (signed: $signed)" >> "$GITHUB_STEP_SUMMARY"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          echo "Bundled $tag from $COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the release directory
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # mtpm resolves a commit by the mtmod-federation-<SHA> name and rejects
-          # duplicates, so an unsigned snapshot must not take it.
+          # duplicates, so only an attested snapshot gets that name, below.
           name: >-
-            ${{ inputs.channel != 'snapshot' && format('mtmod-release-{0}-{1}', github.run_id, github.run_attempt)
-            || steps.bundle.outputs.signed == 'true' && format('mtmod-federation-{0}', github.sha)
-            || format('mtmod-unsigned-{0}', github.sha) }}
+            ${{ inputs.channel == 'snapshot' && format('mtmod-unattested-{0}', github.sha)
+            || format('mtmod-release-{0}-{1}', github.run_id, github.run_attempt) }}
           path: ${{ runner.temp }}/federation-output/release/
           if-no-files-found: error
           retention-days: 7
@@ -351,11 +317,7 @@ jobs:
   attest:
     name: Attest the release
     needs: bundle
-    # For other repositories GitHub signs with a private Sigstore instance that
-    # mtpm does not trust, or refuses.
-    if: >-
-      ${{ !cancelled() && needs.bundle.result == 'success' && needs.bundle.outputs.publish == 'true'
-      && github.event.repository.visibility == 'public' }}
+    if: ${{ !cancelled() && needs.bundle.result == 'success' && needs.bundle.outputs.attest == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -363,14 +325,16 @@ jobs:
       attestations: write
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
-      - name: Check how this workflow was called
+      - name: Check that GitHub can attest this repository
         env:
-          WORKFLOW_REF: ${{ job.workflow_ref }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
-          set -euo pipefail
-          [[ "$WORKFLOW_REF" =~ @refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
-            echo "::warning::This workflow was called as $WORKFLOW_REF. mtpm will accept the attestation only if it is called by a Federation release tag, such as @v1.2.3"
+          [[ "$VISIBILITY" == public ]] || {
+            echo "::error::This repository is $VISIBILITY. GitHub signs attestations of such repositories without a public log, and mtpm refuses them. Make the repository public to release from it"
+            exit 1
+          }
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -391,20 +355,19 @@ jobs:
         with:
           subject-checksums: ${{ runner.temp }}/subjects.txt
 
-      - name: Name the attestation
+      - name: Add the attestation to the release directory
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/attestation"
-          jq -ec . "$BUNDLE" > "$RUNNER_TEMP/attestation/release-manifest.sigstore.json"
+        run: jq -ec . "$BUNDLE" > "$RUNNER_TEMP/federation-release/release-manifest.sigstore.json"
 
-      - name: Upload the attestation
+      - name: Upload the attested release directory
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mtmod-attestation-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/attestation/release-manifest.sigstore.json
+          name: >-
+            ${{ inputs.channel == 'snapshot' && format('mtmod-federation-{0}', github.sha)
+            || format('mtmod-attested-{0}-{1}', github.run_id, github.run_attempt) }}
+          path: ${{ runner.temp }}/federation-release/
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -413,10 +376,10 @@ jobs:
     name: Attach to the GitHub Release
     needs: [bundle, attest]
     # The explicit status check keeps this job alive when the caller skipped an
-    # earlier job in its own graph, and when the attestation does not apply.
+    # earlier job in its own graph.
     if: >-
-      ${{ !cancelled() && needs.bundle.result == 'success' && needs.bundle.outputs.publish == 'true'
-      && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+      ${{ !cancelled() && needs.bundle.result == 'success' && needs.attest.result == 'success'
+      && needs.bundle.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -445,38 +408,23 @@ jobs:
           GOWORK: 'off'
         run: go -C federation build -trimpath -mod=readonly -o "$RUNNER_TEMP/mtmod" ./cmd/mtmod
 
-      - name: Validate the bundled artifact and read the keyring
+      - name: Validate the attested artifact
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.bundle.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.bundle.outputs.artifact_digest }}
-          KEYRING: ${{ inputs.keyring }}
+          ARTIFACT_ID: ${{ needs.attest.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.attest.outputs.artifact_digest }}
         run: |
           set -euo pipefail
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq .digest)" = "sha256:$ARTIFACT_DIGEST"
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/$KEYRING?ref=$GITHUB_SHA" > "$RUNNER_TEMP/keyring.json"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.bundle.outputs.artifact_id }}
-          path: ${{ runner.temp }}/federation-publish
-          digest-mismatch: error
-
-      - name: Add the attestation
-        if: needs.attest.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.attest.outputs.artifact_id }}
           path: ${{ runner.temp }}/federation-publish
           digest-mismatch: error
 
-      - name: Explain the missing attestation
-        if: needs.attest.result == 'skipped'
-        run: echo "::notice::The release has no attestation, because the repository is not public"
-
-      - name: Attach the signed Federation envelope
+      - name: Verify the attestation and attach the Federation envelope
         env:
           GH_TOKEN: ${{ github.token }}
           CREATE_RELEASE: ${{ inputs.create-release }}
@@ -485,4 +433,4 @@ jobs:
           args=()
           [[ "$CREATE_RELEASE" != true ]] || args+=(--create-release)
           "$RUNNER_TEMP/mtmod" publish "$RUNNER_TEMP/federation-publish" --to github \
-            --keyring "$RUNNER_TEMP/keyring.json" ${args[@]+"${args[@]}"}
+            ${args[@]+"${args[@]}"}

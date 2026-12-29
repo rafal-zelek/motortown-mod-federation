@@ -8,45 +8,38 @@
 - [Choosing a version](#choosing-a-version)
 - [Lock file and `--locked`](#lock-file-and---locked)
 - [Going back to an earlier version](#going-back-to-an-earlier-version)
-- [Mods from several authors](#mods-from-several-authors)
 - [Old copies of a mod](#old-copies-of-a-mod)
 - [Mod data](#mod-data)
 - [Passwords and API keys](#passwords-and-api-keys)
 - [Virus scan results](#virus-scan-results)
 - [UE4SS](#ue4ss)
-- [Private repositories](#private-repositories)
+- [GitHub token](#github-token)
 
 ## Commands
 
 Stop the server before any command that changes files. `mtpm` does not check.
 
-The examples leave out the keyring. Set it once per terminal, or add
-`--keyring keyring.json` to each command:
-
-```sh
-export MOTORTOWN_TRUST_KEYRING=keyring.json
-```
-
-| Command | What it does | Needs keyring |
-| --- | --- | --- |
-| [`init`](#init) | creates the settings file | no |
-| [`add`](#add) | adds a mod and installs it | yes |
-| [`install`](#install) | makes the server match the settings file | yes |
-| [`plan`](#plan) | shows what `install` would do | yes |
-| [`verify`](#verify) | checks signatures, files and settings | yes |
-| [`update`](#update), `outdated` | lists newer versions, or installs one | yes |
-| [`remove`](#remove) | removes one mod | yes |
-| [`doctor`](#doctor) | finds changed files | no |
-| [`uninstall`](#uninstall) | removes all mods and UE4SS | no |
-| [`prune`](#prune) | deletes the lock file after `uninstall` | no |
-| [`security findings`](#security-findings) | shows virus scan results | yes |
-| [`auth`](#auth) | saves an API key | no |
-| [`trust rotate`](#trust-rotate) | replaces the keyring | no |
+| Command | What it does |
+| --- | --- |
+| [`init`](#init) | creates the settings file |
+| [`add`](#add) | adds a mod and installs it |
+| [`install`](#install) | makes the server match the settings file |
+| [`plan`](#plan) | shows what `install` would do |
+| [`verify`](#verify) | checks attestations, files and settings |
+| [`update`](#update), `outdated` | lists newer versions, or installs one |
+| [`remove`](#remove) | removes one mod |
+| [`doctor`](#doctor) | finds changed files |
+| [`uninstall`](#uninstall) | removes all mods and UE4SS |
+| [`prune`](#prune) | deletes the lock file after `uninstall` |
+| [`security findings`](#security-findings) | shows virus scan results |
+| [`auth`](#auth) | saves an API key |
 
 `add`, `install`, `plan`, `verify`, `update ID` and `security findings` print a few
-notes about each mod first. These are normal:
+notes about each mod first. These are normal. The first line appears only for a release
+that is not in the lock file yet, and not with `plan`, `verify` and `security findings`:
 
 ```text
+Attested by GitHub: built by github.com/you/hello-mod, released through Mod Federation v0.0.1-rc.7
 you.hello-mod@0.1.0 compatibility unknown: target game build is unavailable
 VirusTotal: 0 of 70 engines flag this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/7c88...
 Hot reload is off (runtime.hot_reload = false): official UE4SS 4.0.0 with its reload triggers ...
@@ -125,7 +118,7 @@ install you.hello-mod@0.1.0 (dedicated.zip)
 
 ### `verify`
 
-Downloads the mods, checks signatures, files and settings, and changes nothing. Also
+Downloads the mods, checks attestations, files and settings, and changes nothing. Also
 takes `--locked`.
 
 ```sh
@@ -221,8 +214,8 @@ VirusTotal: 1 of 70 engines flags this package (scanned 2026-12-29) https://www.
 
 ### `auth`
 
-Saves a key in the system's password store. `vt` is VirusTotal, `github` is for
-[private repositories](#private-repositories). It asks for the key.
+Saves a key in the system's password store. `vt` is VirusTotal, `github` is a
+[GitHub token](#github-token). It asks for the key.
 
 ```sh
 mtpm auth vt
@@ -236,29 +229,15 @@ mtpm auth vt logout
 macOS Keychain available=false source=none
 ```
 
-### `trust rotate`
-
-Replaces the keyring with a newer one that is signed. Most servers do not need it:
-see [Update the keyring on servers](trust.md#update-the-keyring-on-servers).
-
-```sh
-mtpm trust rotate --current keyring.json --candidate next.json \
-  --signature next.sig --authority authority-public.pem
-```
-
-```text
-Installed trust policy revision 2
-```
-
 ### Common options
 
-Options for all commands except `auth` and `trust`:
+Options for all commands except `auth`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--file PATH` | `motortown.toml` | settings file |
 | `--lockfile PATH` | settings file name with `.lock` | lock file |
-| `--keyring PATH` | `MOTORTOWN_TRUST_KEYRING` | file with the authors' public keys |
+| `--trusted-root PATH` | see [Trust](trust.md#when-githubs-signing-keys-change) | list of Sigstore keys to use instead of the current one |
 | `--strict` | off | refuse mods not tested on your game build |
 | `--non-interactive` | off | no effect: `mtpm` never asks. Kept for older scripts |
 | `--vt-key-stdin` | off | read a VirusTotal key from standard input |
@@ -339,10 +318,12 @@ mtpm add https://github.com/you/hello-mod@0.1.0-rc.1
 | `latest` | the newest final release |
 | `latest-compatible` | the final release that best fits your `game_build` |
 | `0.1.0` or `0.1.0-rc.1` | that version |
-| a full commit SHA | the signed build that GitHub Actions made for that commit; needs a GitHub token |
+| a full commit SHA | the attested build that GitHub Actions made for that commit; needs a GitHub token |
 
 `add` writes the exact version it found to the settings file. Nothing updates by
 itself.
+
+`github:you/hello-mod@latest` is a shorter way to write the same address.
 
 If a release holds several mods, add the path:
 `https://github.com/owner/repository/path@latest`.
@@ -364,22 +345,28 @@ either file.
 | the settings file and the lock file disagree | refuses and lists the differences |
 | there is no lock file | refuses |
 | a password or API key has a new value | writes it, no network |
-| `mtpm`, the keyring revision or `--strict` changed | checks everything again over the network |
-| the signing key was revoked or has expired | refuses, see [Keys and trust](trust.md#installing-after-a-key-was-revoked) |
+| `mtpm` or `--strict` changed | checks everything again over the network |
+| the release is not attested for the locked repository | refuses, see [Trust](trust.md) |
+| the lock file is from an `mtpm` that used signing keys | refuses, run `mtpm install` once |
 
 "No network" also means no check for new versions or new scan results.
 
-When `--locked` does need the network, it downloads the locked release files of a
-public repository directly. That needs no token and does not count against GitHub's
-hourly API limit. Private repositories and mods pinned to a commit still use the API.
+When `--locked` does need the network, it downloads the locked release files
+directly. That needs no token and does not count against GitHub's
+hourly API limit. Only mods pinned to a commit still use the API.
 
-The signature, the key and all hashes are checked as always. Only commands without
-`--locked` also check that the release tag still points to the signed commit. A moved
-tag cannot change what `--locked` installs.
+The attestation, the repository and all hashes are checked as always, without asking
+Sigstore or the GitHub API. Only commands without `--locked` also check that the
+release tag still points to the attested commit. A moved tag cannot change what
+`--locked` installs.
 
-A lock file from an older `mtpm` has no file hashes, so it always needs the
-network. Run `mtpm install` once to refresh it. An older `mtpm` cannot read the
-refreshed lock file.
+For each mod, the lock file also says who released it: `source` and
+`source_repository_id` are the author's repository, `signer_workflow` and
+`signer_digest` the release workflow with its version and commit.
+[More](trust.md#what-is-checked)
+
+A lock file from an `mtpm` that still used signing keys does not work any more. Run
+`mtpm install` once to write a new one. An older `mtpm` cannot read the new file.
 
 ## Going back to an earlier version
 
@@ -396,21 +383,7 @@ together, then:
 mtpm install --locked
 ```
 
-The old releases must still be on
-GitHub, and their signing keys still valid.
-
-## Mods from several authors
-
-`mtpm` reads one keyring. To use mods from more authors, copy each author's entry
-into the `keys` list of your own `keyring.json`. Set `revision` to the highest
-`revision` of the files you copied from. [File format](trust.md#the-keyring-file)
-
-With [jq](https://jqlang.org/), for two files:
-
-```sh
-jq -s '{revision: map(.revision) | max, keys: map(.keys) | add}' \
-  first-author.json second-author.json > keyring.json
-```
+The old releases must still be on GitHub.
 
 ## Old copies of a mod
 
@@ -465,7 +438,7 @@ a mod owns cannot be used.
 ## Virus scan results
 
 For every mod, `mtpm` prints one line with the VirusTotal result and its link. The
-result comes with the release, signed by the author. You need no VirusTotal key.
+result comes with the release, published by the author. You need no VirusTotal key.
 
 | Result | What `mtpm` does |
 | --- | --- |
@@ -496,10 +469,6 @@ After that, `install` and `install --locked` need no flag, also in
 [containers and CI](containers.md#mods-that-are-flagged-or-not-scanned). A new
 version is a new package and needs a new decision.
 
-**From an older `mtpm`.** An unscanned mod in an existing lock file counts as
-accepted, for exactly the package in the lock file. `mtpm` prints a line about it.
-The next command without `--locked` writes the decision to `motortown.toml`.
-
 **Your own lookup.** With a VirusTotal key, `mtpm` also asks VirusTotal itself and
 uses the newer result: run `mtpm auth vt`, or set `MOTORTOWN_VT_API_KEY`.
 
@@ -526,11 +495,17 @@ the UE4SS consoles, key bindings and reload functions. Your other settings in
   export MTMOD_UE4SS_ARCHIVE=/path/to/UE4SS_v4.0.0.zip
   ```
 
-## Private repositories
+## GitHub token
+
+`mtpm` installs from public repositories only and needs no token for that. A token
+helps in two cases:
+
+- GitHub allows 60 requests per hour for each network address without one. Any valid
+  token raises that; it needs no extra permissions.
+- [Builds from a commit](#choosing-a-version) cannot be downloaded without one.
 
 ```sh
 export MOTORTOWN_GITHUB_TOKEN=<token>
 ```
 
-Or save it once with `mtpm auth github`. The token needs read
-access to the repository's contents, and to Actions for commit builds.
+Or save it once with `mtpm auth github`.

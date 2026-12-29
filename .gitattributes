@@ -4,5 +4,3 @@
 *.dll binary
 *.exe binary
 *.pak binary
-*.sig binary
-*.seed binary

@@ -17,6 +17,13 @@ import (
 
 func standalonePublishFixture(t *testing.T, version, tag string) (*Client, string, string) {
 	t.Helper()
+	f, client, directory := attestedBundle(t, version, tag)
+	return client, directory, f.commit
+}
+
+// attestedBundle is a release directory that is ready to be published.
+func attestedBundle(t *testing.T, version, tag string) (*fixture, *Client, string) {
+	t.Helper()
 	f := newFixture(t)
 	t.Setenv("GH_TOKEN", "fixture-token")
 	work := t.TempDir()
@@ -24,32 +31,26 @@ func standalonePublishFixture(t *testing.T, version, tag string) (*Client, strin
 	if err := os.Mkdir(input, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ring, err := json.Marshal(f.keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for name, data := range map[string][]byte{
-		"dist/file.txt": []byte("mod"), "trusted.json": ring,
-		"creator-release.toml": []byte(baselineRecipe), "seed": f.private.Seed(),
+		"dist/file.txt": []byte("mod"), "creator-release.toml": []byte(baselineRecipe),
 	} {
 		if err := os.WriteFile(filepath.Join(work, name), data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	commit := strings.Repeat("a", 40)
-	key := filepath.Join(work, "seed")
 	spec, cleanup, err := fedrelease.LoadCreatorRecipe(filepath.Join(work, "creator-release.toml"), input, fedrelease.RecipeOptions{
-		Version: version, Tag: tag, Commit: commit, KeyFile: key,
+		Version: version, Tag: tag, Commit: f.commit,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	directory := filepath.Join(work, "release")
-	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory, KeyFile: key}); err != nil {
+	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory}); err != nil {
 		t.Fatal(err)
 	}
-	return &Client{Keyring: f.keyring}, directory, commit
+	f.sigstore.AttestRelease(directory)
+	return f, &Client{Trust: f.trust()}, directory
 }
 
 func TestPublishStandaloneResumesDraft(t *testing.T) {

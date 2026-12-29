@@ -19,12 +19,12 @@ func identityOf(a manifest.ReleaseArtifact) packageIdentity {
 	return packageIdentity{a.PackageID, path, a.Version, a.ArchiveSHA256, a.PackageManifestSHA256}
 }
 
-// preferred orders signed releases carrying the same package: a stable product
+// preferred orders attested releases carrying the same package: a stable product
 // release before a prerelease, then the oldest product version (the first to
 // publish those bytes, so newer releases do not move the choice), then the
 // version text and the tag. Tags are unique in a repository, so the order is
-// total. The channel comes from the signed version, never from GitHub's
-// unsigned prerelease flag.
+// total. The channel comes from the attested version, never from GitHub's
+// prerelease flag, which is not attested.
 func preferred(a, b manifest.ReleaseRoot) bool {
 	av, _ := semver.StrictNewVersion(a.Release)
 	bv, _ := semver.StrictNewVersion(b.Release)
@@ -40,8 +40,8 @@ func preferred(a, b manifest.ReleaseRoot) bool {
 	return a.Tag < b.Tag
 }
 
-// interchangeable rejects an exact version whose signed releases disagree. All
-// candidates have already passed signature verification.
+// interchangeable rejects an exact version whose releases disagree. All
+// candidates have already passed attestation verification.
 func interchangeable(version string, candidates []candidate) error {
 	first := candidates[0]
 	for _, item := range candidates {
@@ -54,20 +54,4 @@ func interchangeable(version string, candidates []candidate) error {
 		}
 	}
 	return nil
-}
-
-// newestCarrier is the highest product version among the validly signed releases
-// of these package bytes, or nil if there is none. Rollback checks use it, not
-// the older release chosen for download.
-func newestCarrier(candidates []candidate, artifact manifest.ReleaseArtifact) *semver.Version {
-	var newest *semver.Version
-	for _, item := range candidates {
-		if item.selectionError != nil || identityOf(item.artifact) != identityOf(artifact) {
-			continue
-		}
-		if version, err := semver.StrictNewVersion(item.root.Release); err == nil && (newest == nil || version.GreaterThan(newest)) {
-			newest = version
-		}
-	}
-	return newest
 }

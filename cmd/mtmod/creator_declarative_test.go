@@ -13,8 +13,6 @@ import (
 
 func TestCreatorInitAndBundleCompactRecipe(t *testing.T) {
 	t.Chdir(t.TempDir())
-	t.Setenv("MTMOD_TRUSTED_KEYRING", "")
-	t.Setenv("MTMOD_SIGNING_KEY_FILE", "")
 	// A checkout with local origin metadata is enough in a Git-free runner.
 	t.Setenv("PATH", t.TempDir())
 	for _, name := range []string{".git", "dist/Scripts"} {
@@ -36,7 +34,7 @@ func TestCreatorInitAndBundleCompactRecipe(t *testing.T) {
 	if err := call("release", "init", "--package-id", "demo.mod", "--name", "Demo", "--lua", "Scripts/main.lua"); err != nil {
 		t.Fatal(err)
 	}
-	if err := call("bundle", "dist", "--unsigned"); err != nil {
+	if err := call("bundle", "dist"); err != nil {
 		t.Fatal(err)
 	}
 	root, err := release.Inspect(filepath.Join("dist", "release"))

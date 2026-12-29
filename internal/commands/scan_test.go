@@ -2,7 +2,6 @@ package commands
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -20,7 +19,7 @@ import (
 
 const reportAsset = "virustotal.attestation.json"
 
-// scanFixture signs a scan report into the fixture's release 1.0.0 (index 0) or
+// scanFixture puts a scan report into the fixture's release 1.0.0 (index 0) or
 // 1.1.0 (index 1), as mtmod bundle does, and returns the package digest. No
 // report leaves the release unscanned.
 func (r *fixtureRegistry) scanFixture(t *testing.T, index, engines int, flagged ...string) string {
@@ -52,14 +51,14 @@ func (r *fixtureRegistry) scanFixture(t *testing.T, index, engines int, flagged 
 		root.Security.ScanAttestations = []manifest.ScanAttestation{{Provider: "virustotal", Mode: "advisory", ReportAsset: reportAsset,
 			ReportSHA256: hash(data), ReportSize: int64(len(data)), CoversArtifacts: []string{"demo.zip"}}}
 		r.assets[100+index] = data
-		r.releases[index].Assets = append(r.releases[index].Assets, fixtureAsset{100 + index, reportAsset})
+		r.releases[index].Files = append(r.releases[index].Files, fixtureAsset{100 + index, reportAsset})
 	}
 	data, err := manifest.CanonicalRelease(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.assets[index*3+1] = data
-	r.assets[index*3+2] = ed25519.Sign(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), data)
+	r.assets[index*3+2] = r.sigstore.AttestManifest(data)
 	return sha
 }
 
@@ -125,7 +124,7 @@ func TestChangedScanReportIsRejected(t *testing.T) {
 	svc, registry, project := newFixture(t)
 	registry.scanFixture(t, 0, 70)
 	registry.assets[100] = bytes.Replace(registry.assets[100], []byte("70"), []byte("99"), 1)
-	if err := svc.Add(t.Context(), project, demo("1.0.0"), Overrides{}); err == nil || !strings.Contains(err.Error(), "does not match signed size or SHA-256") {
+	if err := svc.Add(t.Context(), project, demo("1.0.0"), Overrides{}); err == nil || !strings.Contains(err.Error(), "size or SHA-256") {
 		t.Fatalf("changed report: %v", err)
 	}
 }

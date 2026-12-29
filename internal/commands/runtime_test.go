@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"io"
 	"os"
 	"path/filepath"
@@ -31,17 +30,17 @@ func runtimeFixture(t *testing.T, hotReload bool) (Service, string) {
 	return svc, project
 }
 
-// rewritePackages edits every fixture package manifest and signs the result.
+// rewritePackages edits every fixture package manifest and attests the result.
 func rewritePackages(t *testing.T, registry *fixtureRegistry, edit func(*manifest.PackageManifest)) {
 	t.Helper()
 	registry.mu.Lock()
 	for _, rel := range registry.releases {
 		var rootID, sigID int
-		for _, a := range rel.Assets {
+		for _, a := range rel.Files {
 			if a.Name == "release-manifest.json" {
 				rootID = a.ID
 			}
-			if a.Name == "release-manifest.sig" {
+			if a.Name == "release-manifest.sigstore.json" {
 				sigID = a.ID
 			}
 		}
@@ -51,7 +50,7 @@ func rewritePackages(t *testing.T, registry *fixtureRegistry, edit func(*manifes
 		}
 		for i, a := range root.Artifacts {
 			var zipID int
-			for _, asset := range rel.Assets {
+			for _, asset := range rel.Files {
 				if asset.Name == a.Asset {
 					zipID = asset.ID
 				}
@@ -78,7 +77,7 @@ func rewritePackages(t *testing.T, registry *fixtureRegistry, edit func(*manifes
 						t.Fatal(err)
 					}
 					edit(&pkg)
-					// Not CanonicalPackage: tests also sign invalid manifests.
+					// Not CanonicalPackage: tests also publish invalid manifests.
 					data, err = toml.Marshal(pkg)
 					if err != nil {
 						t.Fatal(err)
@@ -106,7 +105,7 @@ func rewritePackages(t *testing.T, registry *fixtureRegistry, edit func(*manifes
 			t.Fatal(err)
 		}
 		registry.assets[rootID] = raw
-		registry.assets[sigID] = ed25519.Sign(ed25519.NewKeyFromSeed(make([]byte, 32)), raw)
+		registry.assets[sigID] = registry.sigstore.AttestManifest(raw)
 	}
 	registry.mu.Unlock()
 }

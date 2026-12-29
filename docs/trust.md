@@ -1,120 +1,75 @@
-# Keys and trust
+# Trust
 
-Every release is signed with the author's private key. `mtpm` installs a mod only
-if the matching public key is in your keyring.
+There are no keys to make, copy or renew. GitHub signs a statement about every
+release, an attestation, and `mtpm` checks it before it installs anything.
 
-- [The keyring file](#the-keyring-file)
-- [Replace a key](#replace-a-key)
-- [A key was stolen](#a-key-was-stolen)
-- [Update the keyring on servers](#update-the-keyring-on-servers)
-- [Installing after a key was revoked](#installing-after-a-key-was-revoked)
-- [What the signature covers](#what-the-signature-covers)
+- [What you see](#what-you-see)
+- [What is checked](#what-is-checked)
+- [What it does not prove](#what-it-does-not-prove)
+- [When GitHub's signing keys change](#when-githubs-signing-keys-change)
 - [How `mtpm` searches releases](#how-mtpm-searches-releases)
 
-## The keyring file
+## What you see
 
-`keyring.json` holds public keys only, so it can be public. The author keeps it in
-the mod's repository. Server owners download it and pass it with `--keyring PATH`
-or `MOTORTOWN_TRUST_KEYRING`.
+The first time a release is installed, `mtpm` prints one line:
 
-```json
-{
-  "revision": 1,
-  "keys": [
-    {
-      "id": "<SHA-256 of the public key, lowercase hex>",
-      "repository": "https://github.com/you/hello-mod",
-      "publicKey": "<the 32-byte Ed25519 public key, base64>",
-      "status": "active",
-      "introducedRevision": 1
-    }
-  ]
-}
+```text
+Attested by GitHub: built by github.com/you/hello-mod, released through Mod Federation v0.0.1-rc.7
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `revision` | version of this file; goes up with every change, never down |
-| `repository` | the only repository this key is valid for |
-| `status` | `active` or `revoked` |
-| `introducedRevision` | the `revision` in which the key was added; never changes |
-| `notBefore`, `notAfter` | optional time limits, such as `2027-01-01T00:00:00Z` |
+If anything does not match, `mtpm` installs nothing and says what is wrong.
+[Error messages](troubleshooting.md#installing)
 
-[Write a mod](authors.md#set-up-publishing-once) has the commands that create a key
-and this file.
+## What is checked
 
-The first download is the moment to be careful. Someone who controls the
-repository controls the file. If that matters to you, ask the author for the key's
-`id` some other way and compare.
+The attestation is the file `release-manifest.sigstore.json` in the release. `mtpm`
+accepts it only if all of this is true:
 
-`mtpm` remembers the highest `revision` used on a server, also after `uninstall`,
-and refuses an older keyring.
+- [Sigstore](https://www.sigstore.dev), which GitHub uses for public repositories,
+  issued its certificate, and it is in Sigstore's public log.
+- GitHub Actions made it, on a machine of GitHub.
+- The [release workflow](github-actions.md) of Federation made it, called by a release
+  tag of Federation.
+- It was made for the repository in your command or settings file.
+- It covers `release-manifest.json` and every package file.
 
-## Replace a key
+`release-manifest.json` lists the size and SHA-256 hash of all other files, such as
+the VirusTotal result. `mtpm` compares each file it uses with that list before it
+opens the ZIP.
 
-For authors. Do this in order, and existing installations keep working.
+The [lock file](mtpm.md#lock-file-and---locked) then records the repository with its
+GitHub ID, the workflow and all hashes. `mtpm install --locked` checks the attestation
+again and refuses if any of the recorded values differ. If someone takes over the name
+of a deleted repository, the ID gives them away.
 
-1. Add the new key to `keyring.json` as `active`. Raise `revision` by one and use
-   that number as the key's `introducedRevision`. Leave the old key `active`.
-   Commit it and tell server owners to update their copy.
-2. Put the new private key in the `MTMOD_SIGNING_KEY_PEM` secret.
-3. Publish a release. An unchanged mod can keep its version.
-4. Set the old key to `revoked` and raise `revision` again. Commit it and tell
-   server owners again.
+## What it does not prove
 
-Never delete old keys from the file. `mtmod` needs them to check earlier releases,
-and a release signed with a missing key stops publishing.
+- **It does not say that a mod is safe.** It says which repository the files came
+  from.
+- Whoever can publish from the author's repository can publish a bad version. Check
+  the address when you add a mod: `mtpm` cannot know which author you meant.
+- A bad version stays attested after the author deletes it. Installed mods stay too.
 
-A version that was never released with the new key cannot be installed after step 4.
+## When GitHub's signing keys change
 
-## A key was stolen
+You do nothing. `add`, `update` and `install` download the current list of Sigstore's
+keys, the trusted root, from `tuf-repo-cdn.sigstore.dev`. They keep it in
+`.mtpm/sigstore/`. If that host cannot be reached, they use the last known list. They
+stop only if a release needs a newer one.
 
-Set the key to `revoked` at once, raise `revision` and tell server owners. Then add
-a new key and publish under a higher `version`. Old versions cannot be installed
-any more.
+`install --locked` never downloads the list. It uses the one in `.mtpm/sigstore/` or
+the one inside `mtpm`, whichever is newer.
 
-Someone with a revoked key and access to the repository cannot get a mod
-installed. They can block installs by publishing a fake newer release. Delete that
-release to fix it.
-
-## Update the keyring on servers
-
-Replace `keyring.json` with the new file. That is enough for most servers.
-
-If you manage many servers and want updates to be signed too, use a second key that
-signs only keyrings. Its public half is copied to the servers once.
+For a server that only ever runs `--locked`, or has no access to that host, copy the
+file from a computer that has it:
 
 ```sh
-openssl pkeyutl -sign -rawin -inkey authority-private.pem -in next.json -out next.sig
-mtpm trust rotate --current keyring.json --candidate next.json \
-  --signature next.sig --authority authority-public.pem
+mtpm install --locked --trusted-root trusted_root.json
 ```
 
-`mtpm trust rotate` replaces the file only if the signature is good, `revision` is
-higher, no key is missing and no revoked key became active again.
-
-## Installing after a key was revoked
-
-- **`mtpm install --locked` fails** and leaves the lock file as it is.
-- **`mtpm install` looks for the same files in a release signed with a valid key.**
-  If it finds one, it prints a warning, installs from there and updates the lock
-  file. If not, ask the author to publish again.
-- A mod pinned to a commit does not move. The author must build that commit again.
-
-An expired key, past `notAfter`, is treated the same way.
-
-## What the signature covers
-
-`release-manifest.json` lists the repository, the tag, the commit, and the size and
-SHA-256 hash of every file. That list is signed with Ed25519, byte for byte, into
-`release-manifest.sig`. Its JSON follows RFC 8785.
-
-`mtpm` checks the signature first, then the downloaded files against the list, and
-only then opens the ZIP. With `--locked` it also compares with the hashes in the
-lock file.
-
-A VirusTotal result that the author publishes is one of the signed files. The
-signature proves that the author published it, not that the mod is safe.
+The file is `.mtpm/sigstore/trusted_root.json` in the server folder where you ran
+`mtpm add` or `mtpm install`. `--trusted-root` replaces every other list, so take the
+file only from a computer you trust.
 
 ## How `mtpm` searches releases
 
@@ -129,18 +84,10 @@ You need this only to find out why a version was or was not chosen.
 
 **`latest` and `latest-compatible`.** Only final releases count.
 
-**Releases that cannot be checked.** A release signed with an unknown key, or with a
-bad signature, stops the search. A GitHub release without Federation files is
-ignored.
-
-**Releases signed with a revoked or expired key** are never installed. For an exact
-version, one that carries the same version with other files stops the search. For
-`latest`, one that could hide a newer mod does. `add` and `update --check` print the
-releases they skipped.
-
-**When `mtmod` publishes**, old releases with revoked keys still count: a new
-version cannot be lower than a published final one, and a published version cannot
-get different files.
+**Releases that cannot be checked.** A release with a `mtmod-federation.zip` that has
+no valid attestation stops the search, and also stops `mtmod` from publishing the next
+version. The author must delete that file from the release. A GitHub release without
+the file is ignored.
 
 The tag prefix `federation-` is for repositories that also have ordinary releases
 under the same version numbers.

@@ -104,30 +104,6 @@
       },
       "minItems": 1
     },
-    "signature": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "algorithm": {
-          "type": "string",
-          "const": "ed25519"
-        },
-        "keyId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "policyRevision": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991
-        }
-      },
-      "required": [
-        "algorithm",
-        "keyId",
-        "policyRevision"
-      ]
-    },
     "security": {
       "type": "object",
       "additionalProperties": false,

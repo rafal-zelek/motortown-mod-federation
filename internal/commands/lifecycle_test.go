@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,11 +20,12 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
@@ -36,15 +36,39 @@ type fixtureAsset struct {
 	ID   int    `json:"id"`
 	Name string `json:"name"`
 }
+
+// fixtureRelease has one asset on GitHub, the envelope. Files are what it
+// contains, so that a test can change each of them.
 type fixtureRelease struct {
-	Tag    string         `json:"tag_name"`
-	Assets []fixtureAsset `json:"assets"`
+	Tag   string
+	Files []fixtureAsset
 }
+
+func (r fixtureRelease) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]any{"tag_name": r.Tag, "assets": []fixtureAsset{{r.id(), github.EnvelopeName}}})
+}
+
+// id is the asset ID of the envelope: that of its first file.
+func (r fixtureRelease) id() int { return r.Files[0].ID }
+
 type fixtureRegistry struct {
 	mu        sync.Mutex
 	assets    map[int][]byte
 	downloads map[int]int
 	releases  []fixtureRelease
+	sigstore  *attesttest.Sigstore
+}
+
+func (r *fixtureRegistry) envelope(out io.Writer, release fixtureRelease) {
+	r.downloads[release.id()]++
+	writer := zip.NewWriter(out)
+	defer writer.Close()
+	for _, file := range release.Files {
+		if data, exists := r.assets[file.ID]; exists {
+			entry, _ := writer.Create(file.Name)
+			entry.Write(data)
+		}
+	}
 }
 
 func (r *fixtureRegistry) ServeHTTP(out http.ResponseWriter, req *http.Request) {
@@ -52,22 +76,24 @@ func (r *fixtureRegistry) ServeHTTP(out http.ResponseWriter, req *http.Request) 
 	defer r.mu.Unlock()
 	path := strings.TrimPrefix(req.URL.Path, "/repos/publisher/repository/releases")
 	if id, err := strconv.Atoi(strings.TrimPrefix(path, "/assets/")); err == nil {
-		if data, exists := r.assets[id]; exists {
-			r.downloads[id]++
-			out.Write(data)
-			return
+		for _, release := range r.releases {
+			if release.id() == id {
+				r.envelope(out, release)
+				return
+			}
 		}
 	}
 	if file, ok := strings.CutPrefix(req.URL.Path, "/publisher/repository/releases/download/"); ok {
 		for _, release := range r.releases {
-			for _, asset := range release.Assets {
-				if file == release.Tag+"/"+asset.Name {
-					r.downloads[asset.ID]++
-					out.Write(r.assets[asset.ID])
-					return
-				}
+			if file == release.Tag+"/"+github.EnvelopeName {
+				r.envelope(out, release)
+				return
 			}
 		}
+	}
+	if strings.HasPrefix(req.URL.Path, "/repos/publisher/repository/commits/") {
+		fmt.Fprintf(out, `{"sha":%q}`, strings.Repeat("a", 40))
+		return
 	}
 	for _, release := range r.releases {
 		if path == "/tags/"+release.Tag {
@@ -85,10 +111,7 @@ func (r *fixtureRegistry) ServeHTTP(out http.ResponseWriter, req *http.Request) 
 func newFixture(t *testing.T) (Service, *fixtureRegistry, string) {
 	t.Helper()
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "")
-	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
-	publicKey := key.Public().(ed25519.PublicKey)
-	id := signing.KeyID(publicKey)
-	registry := &fixtureRegistry{assets: map[int][]byte{}, downloads: map[int]int{}}
+	registry := &fixtureRegistry{sigstore: attesttest.New(t, "sigstore"), assets: map[int][]byte{}, downloads: map[int]int{}}
 	for i, version := range []string{"1.0.0", "1.1.0"} {
 		pkg := manifest.PackageManifest{
 			Schema: "motortown/package/v1", ID: fixtureID, Version: version,
@@ -117,7 +140,6 @@ func newFixture(t *testing.T) (Service, *fixtureRegistry, string) {
 		tag := "federation-v" + version
 		root := manifest.ReleaseRoot{
 			Schema: 1, Release: version, Tag: tag, Repository: fixtureRepo, Commit: strings.Repeat("a", 40),
-			Signature: &manifest.ReleaseSignature{Algorithm: "ed25519", KeyID: id, PolicyRevision: 1},
 			Artifacts: []manifest.ReleaseArtifact{{
 				PackageID: fixtureID, PackagePath: "runtime", Asset: "demo.zip", Version: version,
 				ArchiveSHA256: hash(artifact.Bytes()), ArchiveSize: int64(artifact.Len()), ManifestPath: "mod.toml",
@@ -135,19 +157,17 @@ func newFixture(t *testing.T) (Service, *fixtureRegistry, string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assets := []fixtureAsset{{i*3 + 1, "release-manifest.json"}, {i*3 + 2, "release-manifest.sig"}, {i*3 + 3, "demo.zip"}}
-		for j, data := range [][]byte{rootBytes, ed25519.Sign(key, rootBytes), artifact.Bytes()} {
+		assets := []fixtureAsset{{i*3 + 1, "release-manifest.json"}, {i*3 + 2, "release-manifest.sigstore.json"}, {i*3 + 3, "demo.zip"}}
+		for j, data := range [][]byte{rootBytes, registry.sigstore.AttestManifest(rootBytes), artifact.Bytes()} {
 			registry.assets[assets[j].ID] = data
 		}
 		registry.releases = append(registry.releases, fixtureRelease{tag, assets})
 	}
 	server := httptest.NewServer(registry)
 	t.Cleanup(server.Close)
-	keyring := &signing.Keyring{Revision: 1, Keys: []signing.Key{{
-		ID: id, Repository: fixtureRepo, PublicKey: publicKey, Status: signing.Active, IntroducedRevision: 1,
-	}}}
-	svc := Service{Allow: []string{NoScan}, TrustRevision: 1, Keyring: keyring, Source: &github.Client{
-		APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: keyring,
+	trust := attest.NewVerifier(attest.Roots{Override: registry.sigstore.Root()})
+	svc := Service{Allow: []string{NoScan}, Trust: trust, Source: &github.Client{
+		APIBaseURL: server.URL, HTTPClient: server.Client(), Trust: trust,
 	}}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -213,7 +233,7 @@ func TestLifecycleRollbackConsentAndCleanup(t *testing.T) {
 		t.Fatal("locked replay changed pins or desired file")
 	}
 	registry.mu.Lock()
-	downloads := registry.downloads[3]
+	downloads := registry.downloads[1]
 	registry.mu.Unlock()
 	if downloads < 2 {
 		t.Fatalf("locked replay did not re-download old bytes: requests=%d", downloads)
@@ -260,7 +280,7 @@ func TestAddFailuresKeepProfile(t *testing.T) {
 		change func(*fixtureRegistry, string) error
 	}{
 		{name: "failed download", change: func(r *fixtureRegistry, _ string) error { delete(r.assets, 3); return nil }},
-		{name: "failed signature", change: func(r *fixtureRegistry, _ string) error { r.assets[2][0] ^= 1; return nil }},
+		{name: "failed attestation", change: func(r *fixtureRegistry, _ string) error { r.assets[2][100] ^= 1; return nil }},
 		{name: "failed config validation", config: Overrides{Config: map[string]any{"invalid": true}}},
 		{name: "failed target installation", change: func(_ *fixtureRegistry, root string) error {
 			return os.MkdirAll(filepath.Join(root, "mods", "demo"), 0700)
@@ -313,7 +333,7 @@ func mustRead(t *testing.T, path string) []byte {
 	return data
 }
 
-func TestNewerSignedFindingRequiresConsentWithOlderDirectCleanReport(t *testing.T) {
+func TestNewerPublishedFindingRequiresConsentWithOlderDirectCleanReport(t *testing.T) {
 	svc, _, project := newFixture(t)
 	var when = time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC).Unix()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +345,7 @@ func TestNewerSignedFindingRequiresConsentWithOlderDirectCleanReport(t *testing.
 	svc.VTKey = []byte("fixture-key")
 	source := resolver.SourceSelector{RepositoryURL: fixtureRepo, PackagePath: "runtime", Selector: "1.1.0"}
 	if err := svc.Add(context.Background(), project, source, Overrides{}); err == nil || !strings.Contains(err.Error(), "--allow ") {
-		t.Fatalf("older direct clean report displaced signed finding: %v", err)
+		t.Fatalf("older direct clean report displaced published finding: %v", err)
 	}
 	svc.Allow = allowValues(svc.Add(context.Background(), project, source, Overrides{}))
 	if err := svc.Add(context.Background(), project, source, Overrides{}); err != nil {

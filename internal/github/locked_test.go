@@ -1,7 +1,6 @@
 package github
 
 import (
-	"archive/zip"
 	"bytes"
 	"errors"
 	"io"
@@ -13,122 +12,51 @@ import (
 	"time"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
 const lockedTag = "federation-v1.2.3"
 
-// lockedFixture publishes one package, as separate files or in one envelope,
-// and returns the pin that a lock would hold for it.
-func lockedFixture(t *testing.T, envelope bool) (*fixture, manifest.LockedPackage) {
+// lockedFixture publishes one package and returns the pin that a lock would hold
+// for it.
+func lockedFixture(t *testing.T) (*fixture, manifest.LockedPackage) {
 	t.Helper()
 	f := newFixture(t)
-	f.sign("1.2.3", lockedTag, false, "memory-bridge")
-	pin := manifest.LockedPackage{Release: lockedTag, URL: fixtureRepository + "/releases/download/" + lockedTag + "/memory-bridge.zip"}
-	if !envelope {
-		return f, pin
-	}
-	var data bytes.Buffer
-	writer := zip.NewWriter(&data)
-	for _, file := range f.releases[lockedTag].Assets {
-		entry, err := writer.Create(file.Name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := entry.Write(f.files[file.ID]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.files[100] = data.Bytes()
-	f.releases[lockedTag] = release{Tag: lockedTag, Assets: []asset{{100, EnvelopeName}}}
-	f.commit = strings.Repeat("a", 40)
-	pin.URL = fixtureRepository + "/releases/download/" + lockedTag + "/" + EnvelopeName
-	return f, pin
+	f.attest("1.2.3", lockedTag, false, "memory-bridge")
+	return f, manifest.LockedPackage{Release: lockedTag, URL: fixtureRepository + "/releases/download/" + lockedTag + "/" + EnvelopeName}
 }
 
 func TestResolveLockedUsesOnlyDownloads(t *testing.T) {
-	for _, test := range []struct {
-		name     string
-		envelope bool
-		files    []string
-	}{
-		{"separate files", false, []string{manifestAsset, signatureAsset, "memory-bridge.zip"}},
-		{"envelope", true, []string{EnvelopeName}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			f, pin := lockedFixture(t, test.envelope)
-			// A token must not bring the API back for a public repository.
-			t.Setenv("MOTORTOWN_GITHUB_TOKEN", "test-token")
-			f.noAPI = true
-			client := f.client()
-			resolved, err := client.ResolveLocked(t.Context(), bridge("1.2.3"), pin)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resolved.Close()
-			var want []string
-			for _, name := range test.files {
-				want = append(want, "/acme/game-mod/releases/download/"+lockedTag+"/"+name)
-			}
-			if !slices.Equal(f.requests, want) {
-				t.Fatalf("requests %q, want %q", f.requests, want)
-			}
-			f.noAPI = false
-			online, err := client.ResolveTag(t.Context(), bridge("1.2.3"), lockedTag)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer online.Close()
-			if resolved.RootSHA256 != online.RootSHA256 || resolved.ArchiveURL != online.ArchiveURL || resolved.ArchiveURL != pin.URL {
-				t.Fatalf("locked %+v differs from API %+v", resolved, online)
-			}
-		})
+	f, pin := lockedFixture(t)
+	// A token must not bring the API back.
+	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "test-token")
+	f.noAPI = true
+	client := f.client()
+	resolved, err := client.ResolveLocked(t.Context(), bridge("1.2.3"), pin)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestResolveLockedKeepsVerification(t *testing.T) {
-	for _, envelope := range []bool{false, true} {
-		for _, test := range []struct {
-			name, want string
-			change     func(*fixture)
-		}{
-			{"changed file", "", func(f *fixture) {
-				for _, data := range f.files {
-					data[len(data)/2] ^= 0xff
-				}
-			}},
-			{"unknown key", "unknown signing key", func(f *fixture) { f.keyring.Keys[0].Repository = "https://github.com/other/mod" }},
-			{"revoked key", "revoked", func(f *fixture) {
-				f.keyring.Revision, f.keyring.Keys[0].Status = 2, signing.Revoked
-			}},
-		} {
-			t.Run(test.name+" envelope="+strconv.FormatBool(envelope), func(t *testing.T) {
-				f, pin := lockedFixture(t, envelope)
-				f.noAPI = true
-				test.change(f)
-				resolved, err := f.client().ResolveLocked(t.Context(), bridge("1.2.3"), pin)
-				if err == nil {
-					resolved.Close()
-					t.Fatal("accepted")
-				}
-				if !strings.Contains(err.Error(), test.want) {
-					t.Fatalf("want %q, got %v", test.want, err)
-				}
-			})
-		}
+	defer resolved.Close()
+	if want := []string{"/acme/game-mod/releases/download/" + lockedTag + "/" + EnvelopeName}; !slices.Equal(f.requests, want) {
+		t.Fatalf("requests %q, want %q", f.requests, want)
+	}
+	f.noAPI = false
+	online, err := client.ResolveTag(t.Context(), bridge("1.2.3"), lockedTag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer online.Close()
+	if resolved.RootSHA256 != online.RootSHA256 || resolved.ArchiveURL != online.ArchiveURL || resolved.ArchiveURL != pin.URL || resolved.Signer != online.Signer {
+		t.Fatalf("locked %+v differs from API %+v", resolved, online)
 	}
 }
 
 // Only the API reports where a tag points now. The lock already fixes the
-// signed manifest, so a moved tag changes nothing that a locked install reads.
+// release manifest, so a moved tag changes nothing that a locked install reads.
 func TestMovedTag(t *testing.T) {
-	f, pin := lockedFixture(t, true)
+	f, pin := lockedFixture(t)
 	f.commit = strings.Repeat("b", 40)
 	client := f.client()
-	if _, err := client.ResolveTag(t.Context(), bridge("1.2.3"), lockedTag); err == nil || !strings.Contains(err.Error(), "differs from GitHub tag") {
+	if _, err := client.ResolveTag(t.Context(), bridge("1.2.3"), lockedTag); err == nil || !strings.Contains(err.Error(), "the tag now names another commit") {
 		t.Fatalf("moved tag: %v", err)
 	}
 	resolved, err := client.ResolveLocked(t.Context(), bridge("1.2.3"), pin)
@@ -139,28 +67,18 @@ func TestMovedTag(t *testing.T) {
 }
 
 func TestResolveLockedPrivateRepository(t *testing.T) {
-	f, pin := lockedFixture(t, true)
+	f, pin := lockedFixture(t)
 	f.requireToken = true // public downloads answer 404
-	client := f.client()
 	f.noAPI = true
-	if _, err := client.ResolveLocked(t.Context(), bridge("1.2.3"), pin); !errors.Is(err, errNotFound) {
-		t.Fatalf("without a token: %v", err)
-	}
-	f.noAPI, f.requests = false, nil
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "test-token")
-	resolved, err := client.ResolveLocked(t.Context(), bridge("1.2.3"), pin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved.Close()
-	// Direct attempt, tag, envelope once, tag commit.
-	if len(f.requests) != 4 {
-		t.Fatalf("requests %q", f.requests)
+	_, err := f.client().ResolveLocked(t.Context(), bridge("1.2.3"), pin)
+	if !errors.Is(err, errNotFound) || !strings.Contains(err.Error(), "private repositories are not supported") {
+		t.Fatalf("got %v", err)
 	}
 }
 
 func TestResolveLockedRejectsUnsafeTag(t *testing.T) {
-	f, pin := lockedFixture(t, false)
+	f, pin := lockedFixture(t)
 	for _, tag := range []string{"", ".", ".."} {
 		pin.Release = tag
 		if _, err := f.client().ResolveLocked(t.Context(), bridge("1.2.3"), pin); err == nil {
@@ -179,15 +97,15 @@ func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f
 // The default addresses, without a network: github.com redirects each download
 // to its asset storage, and neither may receive the credential.
 func TestResolveLockedDefaultAddresses(t *testing.T) {
-	f, pin := lockedFixture(t, true)
+	f, pin := lockedFixture(t)
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "test-token")
 	var requests []string
-	client := &Client{Keyring: f.keyring, HTTPClient: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	client := &Client{Trust: f.trust(), HTTPClient: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		requests = append(requests, r.URL.String())
 		if r.Header.Get("Authorization") != "" {
 			t.Errorf("credential sent to %s", r.URL.Host)
 		}
-		response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(f.files[100])), Request: r}
+		response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(f.files[1])), Request: r}
 		if r.URL.Host == "github.com" {
 			response.StatusCode = http.StatusFound
 			response.Header.Set("Location", "https://release-assets.githubusercontent.com/file")

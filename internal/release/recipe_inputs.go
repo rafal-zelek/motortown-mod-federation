@@ -28,7 +28,6 @@ type recipeInputs struct {
 	workspace      string
 	excludedOutput string
 	local, input   *os.Root
-	key            fs.FileInfo
 	archives       map[string]*recipeZIP
 	usedInput      map[string]bool
 	executables    map[string]bool
@@ -41,19 +40,9 @@ type recipeZIP struct {
 	used    map[string]bool
 }
 
-func openRecipeInputs(recipeDir, inputDir, workspace, output, keyFile string, materials map[string]string) (*recipeInputs, error) {
+func openRecipeInputs(recipeDir, inputDir, workspace, output string, materials map[string]string) (*recipeInputs, error) {
 	src := &recipeInputs{workspace: workspace, archives: make(map[string]*recipeZIP), usedInput: make(map[string]bool), materials: materials}
 	var err error
-	keyFile, err = signingKeyFile(keyFile)
-	if err != nil {
-		return nil, err
-	}
-	if keyFile != "" {
-		src.key, err = os.Stat(keyFile)
-		if err != nil {
-			return nil, err
-		}
-	}
 	src.local, err = os.OpenRoot(recipeDir)
 	if err != nil {
 		return nil, err
@@ -110,9 +99,9 @@ func (src *recipeInputs) regular(root *os.Root, name string) (*os.File, fs.FileI
 		return nil, nil, err
 	}
 	actual, err := f.Stat()
-	if err != nil || !os.SameFile(info, actual) || src.key != nil && os.SameFile(src.key, actual) {
+	if err != nil || !os.SameFile(info, actual) {
 		f.Close()
-		return nil, nil, fmt.Errorf("input %q changed or is a signing key", name)
+		return nil, nil, fmt.Errorf("input %q changed while it was read", name)
 	}
 	return f, actual, nil
 }

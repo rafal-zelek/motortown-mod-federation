@@ -11,13 +11,13 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
@@ -29,14 +29,13 @@ type ReleaseSource interface {
 }
 
 type Service struct {
-	RuntimeFiles  func(context.Context, string, string) (map[string][]byte, error)
-	Source        ReleaseSource
-	VT            *vt.Client
-	VTKey         credentials.Secret
-	TrustRevision uint64
-	// Keyring is the local trust policy. Without it a locked install always
-	// verifies its releases again over the network.
-	Keyring  *signing.Keyring
+	RuntimeFiles func(context.Context, string, string) (map[string][]byte, error)
+	Source       ReleaseSource
+	// Trust is what Source verifies attestations with. The service tells it
+	// where this installation keeps its Sigstore trusted root.
+	Trust    *attest.Verifier
+	VT       *vt.Client
+	VTKey    credentials.Secret
 	LockPath string
 	Strict   bool
 	Output   io.Writer
@@ -50,6 +49,7 @@ type profile struct {
 	project                              manifest.Project
 	desiredBytes, lockBytes              []byte
 	lock                                 manifest.Lock
+	oldLock                              error
 	target                               install.Target
 }
 
@@ -109,17 +109,28 @@ func (s Service) readLock(p *profile) error {
 		return err
 	}
 	lock, err := lockfile.Decode(data)
+	if errors.Is(err, manifest.ErrOldLock) {
+		// A new lock replaces it; only --locked needs its content.
+		p.lockBytes, p.oldLock = data, fmt.Errorf("%s: %w", filepath.Base(p.lockPath), err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	if lock.Project != p.project.Project.Name {
 		return fmt.Errorf("lock belongs to project %q", lock.Project)
 	}
-	if lock.TrustPolicyRevision > s.TrustRevision {
-		return fmt.Errorf("trust policy revision %d is below lock revision %d", s.TrustRevision, lock.TrustPolicyRevision)
-	}
 	p.lock, p.lockBytes = lock, data
 	return nil
+}
+
+// useRoot points the verifier at the trusted root of this installation. A
+// command that installs keeps the root it refreshed; --locked never asks the
+// network for one.
+func (s Service) useRoot(p *profile, installs, locked bool) {
+	if s.Trust != nil {
+		s.Trust.Use(filepath.Join(filepath.Dir(p.ownershipPath), "sigstore"), !installs, locked)
+	}
 }
 
 func (s Service) printf(format string, args ...any) {

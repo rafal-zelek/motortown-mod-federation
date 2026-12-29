@@ -134,7 +134,7 @@ lua = "Scripts/main.lua"
 		t.Fatal(err)
 	}
 	defer cleanup()
-	result, err := Bundle(t.Context(), spec.RecipeInputDir(), spec, BundleOptions{OutputDir: filepath.Join(root, "stable"), Unsigned: true})
+	result, err := Bundle(t.Context(), spec.RecipeInputDir(), spec, BundleOptions{OutputDir: filepath.Join(root, "stable")})
 	if err != nil {
 		t.Fatal(err)
 	}

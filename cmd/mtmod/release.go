@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
 type evidenceRefs []string
@@ -22,7 +21,7 @@ func (e *evidenceRefs) Set(value string) error {
 
 func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mtmod release <init|baseline|validate|inspect|build|sign|verify|diff|registry-entry|attest|ack>")
+		return fmt.Errorf("usage: mtmod release <init|baseline|validate|inspect|build|verify|diff|registry-entry|attest|ack>")
 	}
 	command := args[0]
 	if command == "baseline" {
@@ -39,7 +38,7 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 	specPath := flags.String("file", "creator-release.toml", "creator release spec")
 	output := flags.String("output", "", "release output directory")
 	directory := flags.String("directory", "", "directory containing release artifacts")
-	var previous, keyFile, keyringPath, oldPath, newPath, finding, claim, rationale string
+	var previous, oldPath, newPath, finding, claim, rationale string
 	var recipe *release.RecipeOptions
 	var input string
 	var virustotal bool
@@ -49,14 +48,7 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 		recipe = recipeFlags(flags)
 		flags.StringVar(&input, "input", "dist", "directory of finished build inputs")
 		flags.StringVar(&previous, "previous", "", "previous package manifest")
-	case "sign":
-		recipe = recipeFlags(flags)
-		flags.StringVar(&input, "input", "dist", "directory of finished build inputs")
-		flags.StringVar(&keyFile, "key-file", "", "external Ed25519 signing key")
-	case "verify":
-		flags.StringVar(&keyringPath, "keyring", "", "trusted keyring path")
 	case "diff":
-		flags.StringVar(&keyringPath, "keyring", "", "trusted keyring path")
 		flags.StringVar(&oldPath, "old", "", "old release-manifest.json")
 		flags.StringVar(&newPath, "new", "", "new release-manifest.json")
 	case "attest":
@@ -66,7 +58,7 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 		flags.StringVar(&claim, "claim", "", "publisher claim")
 		flags.StringVar(&rationale, "rationale-file", "", "publisher rationale text file")
 		flags.Var(&evidence, "evidence", "repeatable evidence reference")
-	case "registry-entry", "inspect":
+	case "registry-entry", "inspect", "verify":
 	default:
 		return fmt.Errorf("unknown release command %q", command)
 	}
@@ -77,18 +69,11 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 	if len(positional) != 0 {
 		return fmt.Errorf("unexpected positional arguments to release %s", command)
 	}
-	if keyringPath == "" {
-		keyringPath = os.Getenv("MTMOD_TRUSTED_KEYRING")
-	}
 	if command == "diff" {
-		if oldPath == "" || newPath == "" || keyringPath == "" {
-			return fmt.Errorf("release diff requires --old, --new and a trusted --keyring")
+		if oldPath == "" || newPath == "" {
+			return fmt.Errorf("release diff requires --old and --new")
 		}
-		keyring, err := signing.LoadKeyring(keyringPath)
-		if err != nil {
-			return err
-		}
-		result, err := release.Diff(oldPath, newPath, keyring)
+		result, err := release.Diff(oldPath, newPath)
 		if err != nil {
 			return err
 		}
@@ -97,7 +82,7 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 	var spec release.CreatorRelease
 	needsSpec := command == "build" || command == "validate"
 	explicitSpec := flags.Lookup("file").Value.String() != flags.Lookup("file").DefValue
-	if needsSpec || explicitSpec || command == "sign" || (*directory == "" && *output == "") {
+	if needsSpec || explicitSpec || (*directory == "" && *output == "") {
 		schema, readErr := creatorSchema(*specPath)
 		if readErr != nil && (needsSpec || explicitSpec || !os.IsNotExist(readErr)) {
 			return readErr
@@ -110,7 +95,6 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 				if recipe == nil {
 					recipe = new(release.RecipeOptions)
 				}
-				recipe.KeyFile = keyFile
 				recipe.OutputDir = *output
 				var cleanup func()
 				spec, cleanup, err = loadCreatorInput(*specPath, input, recipe)
@@ -152,17 +136,8 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 			return err
 		}
 		return showJSON(out, root)
-	case "sign":
-		return release.Sign(path, spec, keyFile)
 	case "verify":
-		if keyringPath == "" {
-			return fmt.Errorf("release verify requires a trusted --keyring")
-		}
-		keyring, err := signing.LoadKeyring(keyringPath)
-		if err != nil {
-			return err
-		}
-		result, err := release.Verify(filepath.Join(path, release.RootName), keyring)
+		result, err := release.Verify(filepath.Join(path, release.RootName))
 		if err != nil {
 			return err
 		}

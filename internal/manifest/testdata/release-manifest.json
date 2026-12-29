@@ -26,11 +26,6 @@
       "manifestPath": "mod.toml"
     }
   ],
-  "signature": {
-    "algorithm": "ed25519",
-    "keyId": "publisher-2026",
-    "policyRevision": 1
-  },
   "security": {
     "sbom": {
       "asset": "sbom.spdx.json",

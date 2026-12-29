@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,11 +18,11 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
@@ -31,7 +30,8 @@ type Client struct {
 	HTTPClient  *http.Client
 	APIBaseURL  string
 	Credentials credentialStore
-	Keyring     *signing.Keyring
+	// Trust verifies the attestation of every release that is read.
+	Trust *attest.Verifier
 }
 
 type Resolved struct {
@@ -42,10 +42,9 @@ type Resolved struct {
 	ArchivePath  string
 	ArchiveURL   string
 	ConfigSchema []byte
-	Warnings     []string
-	// Attestation is the unverified Sigstore bundle of the release, or nil.
-	Attestation []byte
-	// Scan is the conclusive VirusTotal report in the signed release, or nil.
+	// Signer is who attested the release.
+	Signer attest.Signer
+	// Scan is the conclusive VirusTotal report in the attested release, or nil.
 	Scan *vt.VTReport
 }
 
@@ -65,6 +64,7 @@ type candidate struct {
 	release        release
 	root           manifest.ReleaseRoot
 	rootHash       string
+	signer         attest.Signer
 	artifact       manifest.ReleaseArtifact
 	selectionError error
 }
@@ -89,17 +89,12 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 			if err != nil {
 				return nil, err
 			}
-			if !r.publishedPackageRelease() || !r.hasSignedFiles() {
+			if !r.published() {
 				continue
 			}
 			candidate, err := c.readCandidates(ctx, session, source, r)
 			if errors.Is(err, resolver.ErrPackageNotFound) {
 				continue
-			}
-			var historical *retiredRelease
-			if errors.As(err, &historical) {
-				// Another release may carry the package under a current key.
-				break
 			}
 			if err != nil {
 				return nil, err
@@ -108,7 +103,6 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		}
 	}
 	var candidates []candidate
-	var retired []*retiredRelease
 	const pageSize = 100
 	for page := 1; ; page++ {
 		var releases []release
@@ -117,20 +111,15 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 			return nil, err
 		}
 		for _, release := range releases {
-			if !release.publishedPackageRelease() || !release.hasSignedFiles() || (!exact && release.Prerelease) {
+			if !release.published() || (!exact && release.Prerelease) {
 				continue
 			}
 			item, err := c.readCandidates(ctx, session, source, release)
 			if errors.Is(err, resolver.ErrPackageNotFound) {
 				continue
 			}
-			var historical *retiredRelease
-			if errors.As(err, &historical) {
-				retired = append(retired, historical)
-				continue
-			}
 			if err != nil {
-				return nil, fmt.Errorf("GitHub release %q: %w", release.Tag, err)
+				return nil, err
 			}
 			candidates = append(candidates, item...)
 		}
@@ -154,41 +143,17 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return preferred(candidates[i].root, candidates[j].root)
 	})
 	if len(candidates) == 0 {
-		for _, historical := range retired {
-			if artifacts, _ := historical.carried(source); len(artifacts) != 0 {
-				return nil, fmt.Errorf("no release signed with a current key matches %q; re-publish the package under a current key: %w", source.Selector, historical)
-			}
-		}
-		return nil, fmt.Errorf("no signed release matches %q: %w", source.Selector, resolver.ErrPackageNotFound)
+		return nil, fmt.Errorf("no release matches %q: %w", source.Selector, resolver.ErrPackageNotFound)
 	}
 	if exact {
 		if err := interchangeable(source.Selector, candidates); err != nil {
 			return nil, err
 		}
-		for _, historical := range retired {
-			if err := historical.agreesWith(source, candidates[0]); err != nil {
-				return nil, err
-			}
-		}
 	}
-	var result *Resolved
 	if source.Selector == resolver.LatestCompatible {
-		result, err = fetchCompatible(ctx, session, candidates, target)
-	} else {
-		result, err = candidates[0].fetch(ctx, session)
+		return fetchCompatible(ctx, session, candidates, target)
 	}
-	if err != nil {
-		return nil, err
-	}
-	for _, historical := range retired {
-		if !exact && !historical.superseded(source, candidates, result.Artifact) {
-			result.Close()
-			return nil, historical
-		}
-		result.Warnings = append(result.Warnings, "Skipped GitHub "+historical.Error())
-	}
-	sort.Strings(result.Warnings)
-	return result, nil
+	return candidates[0].fetch(ctx, session)
 }
 
 // ResolveTag fetches the literal pinned release and exact package version.
@@ -213,11 +178,11 @@ func (c *Client) ResolveTag(ctx context.Context, source resolver.SourceSelector,
 
 // ResolveLocked fetches the release a lock pins. It reads the plain release
 // downloads, which need no REST API request, and verifies them like ResolveTag.
-// The caller compares the result with the pin. Only the REST API can read the
-// CI artifact of a commit and, with a token, a private repository.
+// The caller compares the result with the pin. Only the CI artifact of a commit
+// needs the REST API.
 //
 // Unlike ResolveTag, it does not ask which commit the tag names now: the pinned
-// digest of the signed release manifest already fixes the commit and all files.
+// digest of the release manifest already fixes the commit and all files.
 func (c *Client) ResolveLocked(ctx context.Context, source resolver.SourceSelector, pin manifest.LockedPackage) (*Resolved, error) {
 	if strings.HasPrefix(pin.Release, "ci-") && resolver.IsCommit(strings.TrimPrefix(pin.Release, "ci-")) {
 		return c.ResolveTag(ctx, source, pin.Release)
@@ -232,30 +197,17 @@ func (c *Client) ResolveLocked(ctx context.Context, source resolver.SourceSelect
 	if err != nil {
 		return nil, err
 	}
-	// The locked URL tells the one-asset layout from separate release files.
-	r := release{Tag: pin.Release}
-	if strings.HasSuffix(pin.URL, "/"+EnvelopeName) {
-		r.Assets = []asset{{Name: EnvelopeName}}
-	}
-	resolved, err := c.fetchRelease(ctx, api.downloads(), parsed, r)
-	if errors.Is(err, errNotFound) && api.token != "" {
-		return c.ResolveTag(ctx, source, pin.Release)
-	}
-	return resolved, err
+	return c.fetchRelease(ctx, api.downloads(), parsed, release{Tag: pin.Release})
 }
 
-// fetchRelease verifies one release and its selected package, downloading a
+// fetchRelease verifies one release and its selected package, downloading the
 // Federation envelope once for both.
 func (c *Client) fetchRelease(ctx context.Context, session session, source resolver.SourceSelector, r release) (*Resolved, error) {
-	if r.hasEnvelope() {
-		var cleanup func()
-		var err error
-		session, cleanup, err = session.releaseEnvelope(ctx, r)
-		if err != nil {
-			return nil, err
-		}
-		defer cleanup()
+	session, cleanup, err := session.releaseEnvelope(ctx, r)
+	if err != nil {
+		return nil, err
 	}
+	defer cleanup()
 	item, err := c.readCandidates(ctx, session, source, r)
 	if err != nil {
 		return nil, err
@@ -276,9 +228,6 @@ func (c *Client) sourceSession(source resolver.SourceSelector) (session, resolve
 		return session{}, source, errors.New("GitHub repository and package path must be separate")
 	}
 	parsed.PackageID = source.PackageID
-	if err := c.Keyring.Validate(); err != nil {
-		return session{}, source, err
-	}
 	session, err := c.session(parsed.RepositoryURL)
 	return session, parsed, err
 }
@@ -297,15 +246,14 @@ func (s session) tag(ctx context.Context, tag string) (release, error) {
 	return result, nil
 }
 
-func (r release) publishedPackageRelease() bool {
+// published reports whether GitHub shows a release that carries Federation
+// files. Other releases of the repository do not matter here.
+func (r release) published() bool {
 	if r.Draft {
 		return false
 	}
-	if strings.HasPrefix(r.Tag, federationPrefix) {
-		return true
-	}
 	for _, asset := range r.Assets {
-		if asset.Name == signatureAsset || asset.Name == EnvelopeName {
+		if asset.Name == EnvelopeName {
 			return true
 		}
 	}
@@ -313,7 +261,7 @@ func (r release) publishedPackageRelease() bool {
 }
 
 func (c *Client) readCandidates(ctx context.Context, session session, source resolver.SourceSelector, release release) ([]candidate, error) {
-	if session.bundle == nil && release.hasEnvelope() {
+	if session.bundle == nil {
 		var cleanup func()
 		var err error
 		session, cleanup, err = session.releaseEnvelope(ctx, release)
@@ -322,22 +270,22 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 		}
 		defer cleanup()
 	}
-	signed, err := c.readSignedRoot(ctx, session, source.RepositoryURL, release)
+	attested, err := c.readAttestedRoot(ctx, session, source.RepositoryURL, release)
 	if err != nil {
 		return nil, err
 	}
-	if release.hasEnvelope() && !session.direct {
+	if !session.direct && !isSnapshot(release) {
 		var commit struct {
 			SHA string `json:"sha"`
 		}
 		if err := session.json(ctx, "/commits/"+url.PathEscape("refs/tags/"+release.Tag), &commit); err != nil {
 			return nil, fmt.Errorf("resolve GitHub tag commit: %w", err)
 		}
-		if !strings.EqualFold(signed.root.Commit, commit.SHA) {
-			return nil, errors.New("signed release commit differs from GitHub tag")
+		if !strings.EqualFold(attested.root.Commit, commit.SHA) {
+			return nil, fmt.Errorf("GitHub release %q: the tag now names another commit than the attested release", release.Tag)
 		}
 	}
-	root, rootBytes := signed.root, signed.payload
+	root, rootHash := attested.root, manifest.SHA256(attested.payload)
 	if (source.Selector == resolver.Latest || source.Selector == resolver.LatestCompatible) && !release.Prerelease {
 		version, err := semver.StrictNewVersion(root.Release)
 		if err != nil {
@@ -348,10 +296,9 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 		}
 	}
 	artifacts, err := resolver.SelectSourceArtifacts(root, source)
-	rootHash := manifest.SHA256(rootBytes)
 	if errors.Is(err, resolver.ErrAmbiguousPackage) {
 		return []candidate{{
-			release: release, root: root, rootHash: rootHash, selectionError: err,
+			release: release, root: root, rootHash: rootHash, signer: attested.signer, selectionError: err,
 			artifact: manifest.ReleaseArtifact{Version: root.Release},
 		}}, nil
 	}
@@ -369,7 +316,7 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 				continue
 			}
 		}
-		results = append(results, candidate{release: release, root: root, rootHash: rootHash, artifact: artifact})
+		results = append(results, candidate{release: release, root: root, rootHash: rootHash, signer: attested.signer, artifact: artifact})
 	}
 	if len(results) == 0 {
 		return nil, resolver.ErrPackageNotFound
@@ -377,76 +324,9 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 	return results, nil
 }
 
-// A retired release is authentic under its historical key, but outside the
-// current trust policy. Retain its identity so discovery can rule out rollback.
-type retiredRelease struct {
-	root   manifest.ReleaseRoot
-	reason error
-}
-
-func (r *retiredRelease) Error() string {
-	return fmt.Sprintf("release %q: %v", r.root.Tag, r.reason)
-}
-
-func (r *retiredRelease) Unwrap() error { return r.reason }
-
 func versionFromTag(tag string) *semver.Version {
 	version, _ := semver.StrictNewVersion(strings.TrimPrefix(strings.TrimPrefix(tag, federationPrefix), "v"))
 	return version
-}
-
-// carried returns the artifacts matching source. Without a package path, a
-// release of several packages returns all of them with ErrAmbiguousPackage.
-func (r *retiredRelease) carried(source resolver.SourceSelector) ([]manifest.ReleaseArtifact, error) {
-	artifacts, err := resolver.SelectSourceArtifacts(r.root, source)
-	if errors.Is(err, resolver.ErrPackageNotFound) {
-		return nil, nil
-	}
-	if errors.Is(err, resolver.ErrAmbiguousPackage) {
-		return r.root.Artifacts, err
-	}
-	return artifacts, err
-}
-
-// agreesWith rejects a retired release that carries the exact requested version
-// with other bytes than the validly signed candidate.
-func (r *retiredRelease) agreesWith(source resolver.SourceSelector, selected candidate) error {
-	artifacts, err := r.carried(source)
-	if err != nil {
-		return fmt.Errorf("GitHub release %q: %w", r.root.Tag, err)
-	}
-	for _, artifact := range artifacts {
-		if identityOf(artifact) != identityOf(selected.artifact) {
-			return fmt.Errorf("exact package version %q in %q has different contents than in a release that is no longer trusted: %w",
-				source.Selector, selected.root.Tag, r)
-		}
-	}
-	return nil
-}
-
-// superseded reports whether skipping the retired release cannot hide a newer
-// package. Each package it carries must be older than the selected one, or be
-// signed with identical bytes by a current key, in a newer product release.
-func (r *retiredRelease) superseded(source resolver.SourceSelector, candidates []candidate, selected manifest.ReleaseArtifact) bool {
-	release := versionFromTag(r.root.Tag)
-	if release == nil {
-		return false
-	}
-	artifacts, _ := r.carried(source)
-	if len(artifacts) == 0 {
-		return release.LessThan(newestCarrier(candidates, selected))
-	}
-	selectedVersion, _ := semver.StrictNewVersion(selected.Version)
-	for _, artifact := range artifacts {
-		if carrier := newestCarrier(candidates, artifact); carrier != nil && release.LessThan(carrier) {
-			continue
-		}
-		version, _ := semver.StrictNewVersion(artifact.Version)
-		if !version.LessThan(selectedVersion) || !release.LessThan(newestCarrier(candidates, selected)) {
-			return false
-		}
-	}
-	return true
 }
 
 func fetchCompatible(ctx context.Context, session session, candidates []candidate, target manifest.Target) (*Resolved, error) {
@@ -504,7 +384,7 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	if c.selectionError != nil {
 		return nil, c.selectionError
 	}
-	if session.bundle == nil && c.release.hasEnvelope() {
+	if session.bundle == nil {
 		var cleanup func()
 		var err error
 		session, cleanup, err = session.releaseEnvelope(ctx, c.release)
@@ -527,11 +407,8 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	if err != nil {
 		return nil, err
 	}
-	result := &Resolved{Root: c.root, Artifact: c.artifact, RootSHA256: c.rootHash, ArchivePath: file.Name(),
-		ArchiveURL: c.root.Repository + "/releases/download/" + url.PathEscape(c.root.Tag) + "/" + url.PathEscape(c.artifact.Asset)}
-	if c.release.hasEnvelope() {
-		result.ArchiveURL = c.root.Repository + "/releases/download/" + url.PathEscape(c.root.Tag) + "/" + EnvelopeName
-	}
+	result := &Resolved{Root: c.root, Artifact: c.artifact, RootSHA256: c.rootHash, Signer: c.signer, ArchivePath: file.Name(),
+		ArchiveURL: c.root.Repository + "/releases/download/" + url.PathEscape(c.root.Tag) + "/" + EnvelopeName}
 	defer func() {
 		if resultErr != nil {
 			result.Close()
@@ -543,14 +420,14 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	if err == nil {
 		extra, readErr := io.CopyN(io.Discard, body, 1)
 		if extra != 0 {
-			err = errors.New("asset exceeds signed size")
+			err = errors.New("asset exceeds the size in the release manifest")
 		} else if readErr != io.EOF {
 			err = readErr
 		}
 	}
 	closeErr := file.Close()
 	if err != nil || written != c.artifact.ArchiveSize || hex.EncodeToString(hash.Sum(nil)) != c.artifact.ArchiveSHA256 {
-		return nil, fmt.Errorf("asset %q does not match signed size or SHA-256", c.artifact.Asset)
+		return nil, fmt.Errorf("asset %q does not match the size or SHA-256 in the attested release manifest", c.artifact.Asset)
 	}
 	if closeErr != nil {
 		return nil, closeErr
@@ -559,7 +436,7 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	if err != nil {
 		return nil, err
 	}
-	result.Scan, err = fedrelease.SignedScan(c.root, c.artifact, func(name string, limit int64) ([]byte, error) {
+	result.Scan, err = fedrelease.PublishedScan(c.root, c.artifact, func(name string, limit int64) ([]byte, error) {
 		data, err := session.bytes(ctx, c.release, name, limit)
 		if errors.Is(err, errNotFound) {
 			err = fs.ErrNotExist
@@ -568,14 +445,6 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	})
 	if err != nil {
 		return nil, err
-	}
-	// Only the envelope carries an attestation. Asking for it among separate
-	// release files would cost a request for each release without one.
-	if session.bundle != nil {
-		result.Attestation, err = session.bytes(ctx, c.release, fedrelease.AttestationName, maxAttestation)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("read %s: %w", fedrelease.AttestationName, err)
-		}
 	}
 	return result, nil
 }
@@ -621,7 +490,7 @@ func readPackage(filename string, artifact manifest.ReleaseArtifact) (manifest.P
 
 func readMetadataEntry(zipped *zip.Reader, path string, size int64, digest string) ([]byte, error) {
 	if size <= 0 || size > maxMetadata {
-		return nil, errors.New("signed ZIP entry size is outside metadata size limit")
+		return nil, errors.New("ZIP entry size is outside metadata size limit")
 	}
 	body, err := zipped.Open(path)
 	if err != nil {
@@ -633,53 +502,79 @@ func readMetadataEntry(zipped *zip.Reader, path string, size int64, digest strin
 		return nil, err
 	}
 	if int64(len(data)) != size || manifest.SHA256(data) != digest {
-		return nil, errors.New("ZIP entry does not match signed size or SHA-256")
+		return nil, errors.New("ZIP entry does not match the size or SHA-256 in the release manifest")
 	}
 	return data, nil
 }
 
-type signedRoot struct {
-	root               manifest.ReleaseRoot
-	payload, signature []byte
+type attestedRoot struct {
+	root    manifest.ReleaseRoot
+	payload []byte
+	signer  attest.Signer
 }
 
-func (c *Client) readSignedRoot(ctx context.Context, session session, repository string, release release) (signedRoot, error) {
+// readAttestedRoot reads the release manifest from an open envelope and verifies
+// the attestation of the manifest and of every package in it.
+func (c *Client) readAttestedRoot(ctx context.Context, session session, repository string, release release) (attestedRoot, error) {
+	result, err := c.attestedRoot(ctx, session, repository, release)
+	if err != nil {
+		return attestedRoot{}, fmt.Errorf("GitHub release %q: %w", release.Tag, err)
+	}
+	return result, nil
+}
+
+func (c *Client) attestedRoot(ctx context.Context, session session, repository string, release release) (attestedRoot, error) {
+	var none attestedRoot
 	if release.Tag == "" || release.Draft {
-		return signedRoot{}, errors.New("GitHub release is missing a published tag")
+		return none, errors.New("missing a published tag")
 	}
-	rootBytes, err := session.bytes(ctx, release, manifestAsset, maxMetadata)
+	payload, err := session.bytes(ctx, release, manifestAsset, maxMetadata)
 	if err != nil {
-		return signedRoot{}, err
+		return none, err
 	}
-	signature, err := session.bytes(ctx, release, signatureAsset, ed25519.SignatureSize)
+	bundle, err := session.bytes(ctx, release, fedrelease.AttestationName, maxAttestation)
+	if errors.Is(err, fs.ErrNotExist) {
+		return none, errNoAttestation
+	}
 	if err != nil {
-		return signedRoot{}, err
+		return none, fmt.Errorf("read %s: %w", fedrelease.AttestationName, err)
 	}
-	root, err := manifest.ParseRelease(rootBytes)
+	root, err := manifest.ParseRelease(payload)
 	if err != nil {
-		return signedRoot{}, err
+		return none, err
 	}
-	if root.Signature == nil || root.Signature.Algorithm != "ed25519" {
-		return signedRoot{}, errors.New("release root requires Ed25519 signature metadata")
+	signer, err := c.verifyAttestation(ctx, bundle, repository, root, payload)
+	if err != nil {
+		return none, err
 	}
-	if !strings.EqualFold(root.Repository, repository) || root.Tag != release.Tag {
-		return signedRoot{}, errors.New("release root repository or tag does not match GitHub source")
+	if root.Tag != release.Tag {
+		return none, fmt.Errorf("its release manifest names the tag %q", root.Tag)
 	}
 	canonical, err := manifest.CanonicalRelease(root)
 	if err != nil {
-		return signedRoot{}, err
+		return none, err
 	}
-	if !bytes.Equal(canonical, rootBytes) {
-		return signedRoot{}, errors.New("signed release root is not canonical")
+	if !bytes.Equal(canonical, payload) {
+		return none, errors.New("release manifest is not canonical")
 	}
 	if tagVersion := versionFromTag(root.Tag); tagVersion != nil && tagVersion.Original() != root.Release {
-		return signedRoot{}, errors.New("signed release version does not match release tag")
+		return none, fmt.Errorf("its release manifest has the version %q", root.Release)
 	}
-	if err := c.Keyring.Verify(repository, root.Signature.KeyID, root.Signature.PolicyRevision, rootBytes, signature); err != nil {
-		if errors.Is(err, signing.ErrRevokedKey) || errors.Is(err, signing.ErrExpiredKey) {
-			return signedRoot{}, &retiredRelease{root: root, reason: err}
-		}
-		return signedRoot{}, err
+	return attestedRoot{root, payload, signer}, nil
+}
+
+var errNoAttestation = errors.New("no GitHub attestation (" + fedrelease.AttestationName + "), so nothing proves who built it. " +
+	"Only releases made by the Federation release workflow in a public repository are accepted")
+
+// verifyAttestation checks that the release workflow of Federation attested the
+// manifest and all its packages for the repository.
+func (c *Client) verifyAttestation(ctx context.Context, bundle []byte, repository string, root manifest.ReleaseRoot, payload []byte) (attest.Signer, error) {
+	if c.Trust == nil {
+		return attest.Signer{}, errors.New("no trusted root to verify attestations with")
 	}
-	return signedRoot{root, rootBytes, signature}, nil
+	subject := attest.Subject{Repository: repository, ManifestRepository: root.Repository, ManifestSHA256: manifest.SHA256(payload)}
+	for _, artifact := range root.Artifacts {
+		subject.PackageSHA256 = append(subject.PackageSHA256, artifact.ArchiveSHA256)
+	}
+	return c.Trust.Verify(ctx, bundle, subject)
 }

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 
@@ -16,92 +15,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/canonical"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
-
-func signingKeyFile(filename string) (string, error) {
-	envFile := os.Getenv("MTMOD_SIGNING_KEY_FILE")
-	if os.Getenv("MTMOD_SIGNING_KEY_PEM") != "" && (filename != "" || envFile != "") {
-		return "", errors.New("MTMOD_SIGNING_KEY_PEM cannot be combined with --key-file or MTMOD_SIGNING_KEY_FILE")
-	}
-	return fallback(filename, envFile), nil
-}
-
-func readKey(filename string) ([]byte, error) {
-	filename, err := signingKeyFile(filename)
-	if err != nil {
-		return nil, err
-	}
-	if filename == "" {
-		return []byte(os.Getenv("MTMOD_SIGNING_KEY_PEM")), nil
-	}
-	key, err := os.ReadFile(filename)
-	if err != nil {
-		return nil, err
-	}
-	if len(key) == 0 {
-		return nil, fmt.Errorf("signing key file is empty")
-	}
-	return key, nil
-}
-
-func signer(spec CreatorRelease, key []byte) (*manifest.ReleaseSignature, error) {
-	pub, err := signing.PublicKey(key)
-	if err != nil {
-		return nil, err
-	}
-	id := signing.KeyID(pub)
-	if spec.Signing.KeyID != "" && spec.Signing.KeyID != id {
-		return nil, fmt.Errorf("signing key does not match configured key_id")
-	}
-	if spec.activeKeys != nil && !slices.Contains(spec.activeKeys, id) {
-		return nil, fmt.Errorf("signing key %s is not a currently active key for %s in the trusted keyring", id, spec.Release.Repository)
-	}
-	revision := spec.Signing.PolicyRevision
-	if revision == 0 {
-		revision = 1
-	}
-	if spec.Signing.Algorithm != "" && spec.Signing.Algorithm != "ed25519" {
-		return nil, fmt.Errorf("unsupported signing algorithm %q", spec.Signing.Algorithm)
-	}
-	return &manifest.ReleaseSignature{Algorithm: "ed25519", KeyID: id, PolicyRevision: revision}, nil
-}
-
-func sign(root *manifest.ReleaseRoot, spec CreatorRelease, key []byte) ([]byte, error) {
-	var err error
-	root.Signature, err = signer(spec, key)
-	if err != nil {
-		return nil, err
-	}
-	payload, err := manifest.CanonicalRelease(*root)
-	if err != nil {
-		return nil, err
-	}
-	return signing.SignCanonical(key, payload)
-}
-
-func Sign(directory string, spec CreatorRelease, keyFile string) error {
-	root, _, err := readRoot(filepath.Join(directory, RootName))
-	if err != nil {
-		return err
-	}
-	if _, err := verifyAssets(root, directory); err != nil {
-		return err
-	}
-	key, err := readKey(keyFile)
-	if err != nil {
-		return err
-	}
-	defer clear(key)
-	if len(key) == 0 {
-		return fmt.Errorf("release sign requires --key-file, MTMOD_SIGNING_KEY_FILE or MTMOD_SIGNING_KEY_PEM")
-	}
-	signature, err := sign(&root, spec, key)
-	if err != nil {
-		return err
-	}
-	return writeRelease(directory, root, signature)
-}
 
 func readRoot(filename string) (manifest.ReleaseRoot, []byte, error) {
 	if err := regularFile(filename); err != nil {
@@ -132,13 +46,11 @@ type RegistryPackage struct {
 }
 
 type RegistryRelease struct {
-	Version                        string             `json:"version"`
-	Tag                            string             `json:"tag"`
-	ReleaseManifestAsset           string             `json:"releaseManifestAsset"`
-	ReleaseManifestSHA256          string             `json:"releaseManifestSha256"`
-	ReleaseManifestSignature       string             `json:"releaseManifestSignature,omitempty"`
-	ReleaseManifestSignatureSHA256 string             `json:"releaseManifestSignatureSha256,omitempty"`
-	Artifacts                      []RegistryArtifact `json:"artifacts"`
+	Version               string             `json:"version"`
+	Tag                   string             `json:"tag"`
+	ReleaseManifestAsset  string             `json:"releaseManifestAsset"`
+	ReleaseManifestSHA256 string             `json:"releaseManifestSha256"`
+	Artifacts             []RegistryArtifact `json:"artifacts"`
 }
 
 type RegistryArtifact struct {
@@ -146,17 +58,13 @@ type RegistryArtifact struct {
 	PackagePath string `json:"packagePath,omitempty"`
 }
 
-func registry(root manifest.ReleaseRoot, payload, signature []byte) ([]byte, error) {
+func registry(root manifest.ReleaseRoot, payload []byte) ([]byte, error) {
 	index := Registry{Schema: 1, Registry: "github-release", Packages: make(map[string]RegistryPackage)}
 	for _, artifact := range root.Artifacts {
 		entry := index.Packages[artifact.PackageID]
 		entry.Repository = strings.TrimPrefix(root.Repository, "https://github.com/")
 		record := RegistryRelease{Version: artifact.Version, Tag: root.Tag, ReleaseManifestAsset: RootName,
 			ReleaseManifestSHA256: digest(payload), Artifacts: []RegistryArtifact{{Asset: artifact.Asset, PackagePath: artifact.PackagePath}}}
-		if len(signature) > 0 {
-			record.ReleaseManifestSignature = SignatureName
-			record.ReleaseManifestSignatureSHA256 = digest(signature)
-		}
 		entry.Releases = append(entry.Releases, record)
 		index.Packages[artifact.PackageID] = entry
 	}
@@ -168,14 +76,7 @@ func RegistryEntry(directory string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var signature []byte
-	if root.Signature != nil {
-		signature, err = os.ReadFile(filepath.Join(directory, SignatureName))
-		if err != nil {
-			return nil, err
-		}
-	}
-	return registry(root, payload, signature)
+	return registry(root, payload)
 }
 
 // BoundAssets lists the named artifacts and security evidence whose sizes and digests are bound by the root.
@@ -197,12 +98,9 @@ func BoundAssets(root manifest.ReleaseRoot) []manifest.ReleaseAsset {
 	return assets
 }
 
-func checksumBytes(root manifest.ReleaseRoot, payload, signature, entry []byte) []byte {
+func checksumBytes(root manifest.ReleaseRoot, payload, entry []byte) []byte {
 	assets := BoundAssets(root)
 	assets = append(assets, manifest.ReleaseAsset{Asset: RootName, SHA256: digest(payload)}, manifest.ReleaseAsset{Asset: RegistryName, SHA256: digest(entry)})
-	if len(signature) > 0 {
-		assets = append(assets, manifest.ReleaseAsset{Asset: SignatureName, SHA256: digest(signature)})
-	}
 	sort.Slice(assets, func(i, j int) bool { return assets[i].Asset < assets[j].Asset })
 	var sums strings.Builder
 	for _, asset := range assets {
@@ -211,7 +109,7 @@ func checksumBytes(root manifest.ReleaseRoot, payload, signature, entry []byte) 
 	return []byte(sums.String())
 }
 
-func writeRelease(directory string, root manifest.ReleaseRoot, signature []byte) error {
+func writeRelease(directory string, root manifest.ReleaseRoot) error {
 	payload, err := manifest.CanonicalRelease(root)
 	if err != nil {
 		return err
@@ -219,24 +117,17 @@ func writeRelease(directory string, root manifest.ReleaseRoot, signature []byte)
 	if _, err := manifest.ParseRelease(payload); err != nil {
 		return err
 	}
-	entry, err := registry(root, payload, signature)
+	entry, err := registry(root, payload)
 	if err != nil {
 		return err
 	}
 	if err := writeFile(filepath.Join(directory, RootName), payload); err != nil {
 		return err
 	}
-	if len(signature) > 0 {
-		if err := writeFile(filepath.Join(directory, SignatureName), signature); err != nil {
-			return err
-		}
-	} else if err := os.Remove(filepath.Join(directory, SignatureName)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
 	if err := writeFile(filepath.Join(directory, RegistryName), entry); err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(directory, ChecksumsName), checksumBytes(root, payload, signature, entry))
+	return writeFile(filepath.Join(directory, ChecksumsName), checksumBytes(root, payload, entry))
 }
 
 func writeFile(filename string, data []byte) error {
@@ -287,7 +178,7 @@ func verifyAssets(root manifest.ReleaseRoot, directory string) ([]manifest.Packa
 			return nil, err
 		}
 		if info.Size != asset.Size || info.SHA256 != asset.SHA256 {
-			return nil, fmt.Errorf("asset %s differs from signed SHA-256 or size", asset.Asset)
+			return nil, fmt.Errorf("asset %s differs from the SHA-256 or size in the release manifest", asset.Asset)
 		}
 	}
 	var packages []manifest.PackageManifest
@@ -316,14 +207,14 @@ type Verified struct {
 	Packages []manifest.PackageManifest
 }
 
-func Verify(rootFilename string, keyring *signing.Keyring) (Verified, error) {
+// Verify checks that the files of a release directory belong together: every
+// file has the size and SHA-256 in the release manifest. It does not say who made
+// the release; that is what the attestation of the manifest is for.
+func Verify(rootFilename string) (Verified, error) {
 	var result Verified
 	root, payload, err := readRoot(rootFilename)
 	if err != nil {
 		return result, err
-	}
-	if root.Signature == nil {
-		return result, fmt.Errorf("release is unsigned")
 	}
 	canonicalPayload, err := manifest.CanonicalRelease(root)
 	if err != nil {
@@ -333,26 +224,15 @@ func Verify(rootFilename string, keyring *signing.Keyring) (Verified, error) {
 		return result, fmt.Errorf("release root is not canonical JSON")
 	}
 	directory := filepath.Dir(rootFilename)
-	signaturePath := filepath.Join(directory, SignatureName)
-	if err := regularFile(signaturePath); err != nil {
-		return result, err
-	}
-	signature, err := os.ReadFile(signaturePath)
-	if err != nil {
-		return result, err
-	}
-	if err := keyring.Verify(root.Repository, root.Signature.KeyID, root.Signature.PolicyRevision, payload, signature); err != nil {
-		return result, err
-	}
 	packages, err := verifyAssets(root, directory)
 	if err != nil {
 		return result, err
 	}
-	entry, err := registry(root, payload, signature)
+	entry, err := registry(root, payload)
 	if err != nil {
 		return result, err
 	}
-	for name, expected := range map[string][]byte{RegistryName: entry, ChecksumsName: checksumBytes(root, payload, signature, entry)} {
+	for name, expected := range map[string][]byte{RegistryName: entry, ChecksumsName: checksumBytes(root, payload, entry)} {
 		filename := filepath.Join(directory, name)
 		if err := regularFile(filename); err != nil {
 			return result, err
@@ -383,12 +263,12 @@ type ReleaseDiff struct {
 	AttestationsChanged bool          `json:"attestationsChanged"`
 }
 
-func Diff(oldPath, newPath string, keyring *signing.Keyring) (ReleaseDiff, error) {
-	old, err := Verify(oldPath, keyring)
+func Diff(oldPath, newPath string) (ReleaseDiff, error) {
+	old, err := Verify(oldPath)
 	if err != nil {
 		return ReleaseDiff{}, fmt.Errorf("old release: %w", err)
 	}
-	candidate, err := Verify(newPath, keyring)
+	candidate, err := Verify(newPath)
 	if err != nil {
 		return ReleaseDiff{}, fmt.Errorf("new release: %w", err)
 	}
