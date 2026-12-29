@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
@@ -56,10 +55,6 @@ func (s Service) mutate(ctx context.Context, path string, readLock bool, fn func
 
 func (s Service) apply(ctx context.Context, path string, locked bool, edit editProfile) error {
 	return s.mutate(ctx, path, true, func(p *profile, tx *install.Transaction, index ownership.Index) error {
-		original, err := toml.Marshal(p.project)
-		if err != nil {
-			return err
-		}
 		state, err := loadState(p)
 		if err != nil {
 			return err
@@ -106,14 +101,13 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		defer clearMetadata(secretChanges)
 		metadata := append([]install.MetadataFile(nil), secretChanges...)
 		if !locked {
-			desired, err := toml.Marshal(p.project)
+			// The settings file is the operator's: only the changed lines are
+			// written, and nothing when there is nothing to record.
+			desired, err := manifest.EditProject(p.desiredBytes, p.project)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s: %w", filepath.Base(p.projectPath), err)
 			}
-			if !bytes.Equal(desired, original) {
-				if _, err := manifest.ParseProject(desired); err != nil {
-					return err
-				}
+			if !bytes.Equal(desired, p.desiredBytes) {
 				expected := hash(p.desiredBytes)
 				p.desiredBytes = desired
 				metadata = append(metadata, install.MetadataFile{Path: p.projectPath, Data: desired, ExpectedSHA256: &expected})

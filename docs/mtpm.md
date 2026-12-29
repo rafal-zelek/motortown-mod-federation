@@ -295,6 +295,9 @@ interval_seconds = 30
 
 After editing it, run `mtpm install` without `--locked`.
 
+When `mtpm` records something in this file, it changes only those lines. Your
+comments, quotes and order stay. If it cannot do that, it stops and changes nothing.
+
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `schema` | required | `"motortown/v1"` |
