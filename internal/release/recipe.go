@@ -96,7 +96,7 @@ func LoadCreatorRecipe(filename, inputDir string, opts RecipeOptions) (CreatorRe
 	if err != nil {
 		return spec, nil, err
 	}
-	previous, err := previousPackages(opts.PreviousRelease, spec.Release.Repository, spec.Release.Version, ring, &spec)
+	previous, err := recipe.previousPackages(opts.PreviousRelease, ring, &spec)
 	if err != nil {
 		return spec, nil, err
 	}
@@ -260,24 +260,24 @@ func (r creatorRecipe) keyring(spec *CreatorRelease, recipeDir, override string)
 		return nil, err
 	}
 	now := time.Now()
+	spec.activeKeys = nil
 	for _, key := range ring.Keys {
 		if key.Status != signing.Active || !strings.EqualFold(key.Repository, spec.Release.Repository) ||
 			(key.NotBefore != nil && now.Before(*key.NotBefore)) || (key.NotAfter != nil && !now.Before(*key.NotAfter)) {
 			continue
 		}
-		if spec.Signing.KeyID != "" {
-			return nil, fmt.Errorf("expected one currently active signing key for %s", spec.Release.Repository)
-		}
-		spec.Signing.KeyID = key.ID
+		// Rotation keeps the old and the new key active side by side. The key
+		// that signs is the one supplied to the process; signer checks it here.
+		spec.activeKeys = append(spec.activeKeys, key.ID)
 	}
-	if spec.Signing.KeyID == "" {
+	if len(spec.activeKeys) == 0 {
 		return nil, fmt.Errorf("no currently active signing key for %s", spec.Release.Repository)
 	}
 	spec.Signing.Algorithm, spec.Signing.PolicyRevision = "ed25519", ring.Revision
 	return ring, nil
 }
 
-func previousPackages(directory, repo, version string, ring *signing.Keyring, spec *CreatorRelease) (map[string]manifest.PackageManifest, error) {
+func (r creatorRecipe) previousPackages(directory string, ring *signing.Keyring, spec *CreatorRelease) (map[string]manifest.PackageManifest, error) {
 	if directory == "" {
 		return nil, nil
 	}
@@ -288,9 +288,11 @@ func previousPackages(directory, repo, version string, ring *signing.Keyring, sp
 	if err != nil {
 		return nil, fmt.Errorf("previous release: %w", err)
 	}
-	if !strings.EqualFold(verified.Root.Repository, repo) {
+	if !strings.EqualFold(verified.Root.Repository, spec.Release.Repository) {
 		return nil, fmt.Errorf("previous release belongs to a different repository")
 	}
+	r.reuseStableVersion(spec, verified.Root)
+	version := spec.Release.Version
 	candidate, err := semver.StrictNewVersion(version)
 	if err != nil {
 		return nil, err
@@ -314,6 +316,23 @@ func previousPackages(directory, repo, version string, ring *signing.Keyring, sp
 		spec.previousArchives[artifact.PackagePath] = filepath.Join(directory, artifact.Asset)
 	}
 	return byPath, nil
+}
+
+// reuseStableVersion lets a product RC carry a mod that did not change since
+// its stable release. The package is built under the published stable version,
+// and prepare then requires its content to equal the signed archive.
+func (r creatorRecipe) reuseStableVersion(spec *CreatorRelease, previous manifest.ReleaseRoot) {
+	stable, channel, ok := strings.Cut(spec.Release.Version, "-")
+	if r.declarative == nil || spec.productVersion == "" || !ok || !rcChannel.MatchString(channel) {
+		return
+	}
+	for _, artifact := range previous.Artifacts {
+		if artifact.PackagePath == r.Packages[0].Path && artifact.PackageID == r.Packages[0].Manifest.ID && artifact.Version == stable {
+			spec.unchangedSince = &unchangedPackage{candidate: spec.Release.Version, tag: previous.Tag}
+			spec.Release.Version = stable
+			return
+		}
+	}
 }
 
 func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir, keyFile string, executableInputs map[string]bool, previous map[string]manifest.PackageManifest) error {

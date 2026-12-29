@@ -65,8 +65,8 @@ def companion_fixture(root, payload):
     execute("companion.lua", root, SCRIPTS)
 
 
-def profile_fixture(root, profile):
-    name = "fixture.profile"
+def startup_fixture(root, hot_reload):
+    name = "fixture.startup"
     mod = root / "mtmod/mods" / name
     (mod / "Scripts").mkdir(parents=True)
     (mod / "native").mkdir()
@@ -86,21 +86,22 @@ LoopInGameThreadWithDelay(10,sample)
 ''')
     installed = root / "MotorTown/Binaries/Win64/ue4ss/Mods/MTModHost/Scripts"
     installed.mkdir(parents=True)
-    for name in ("host.lua", "json.lua", "dev.lua", "native-dev.lua"):
-        if profile == "prod" and name in ("dev.lua", "native-dev.lua"):
+    for name in ("host.lua", "json.lua", "dev.lua", "native-reload.lua"):
+        if not hot_reload and name in ("dev.lua", "native-reload.lua"):
             continue
         shutil.copyfile(SCRIPTS / name, installed / name)
-    shutil.copyfile(SCRIPTS.parent / "profiles" / profile / "main.lua", installed / "main.lua")
-    execute("profile.lua", installed / "main.lua", profile)
+    mode = "hot-reload" if hot_reload else "static"
+    shutil.copyfile(SCRIPTS.parent / "entrypoints" / f"{mode}.lua", installed / "main.lua")
+    execute("startup.lua", installed / "main.lua", mode)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--companion-dist", type=Path)
     args = parser.parse_args()
-    for profile in ("prod", "dev"):
+    for hot_reload in (False, True):
         with tempfile.TemporaryDirectory() as work:
-            profile_fixture(Path(work), profile)
+            startup_fixture(Path(work), hot_reload)
     with tempfile.TemporaryDirectory() as work:
         native_fixture(Path(work))
     if args.companion_dist:

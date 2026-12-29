@@ -16,6 +16,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
 	"golang.org/x/term"
 )
 
@@ -53,7 +54,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, termtext.Lines(err.Error()))
 		os.Exit(1)
 	}
 }
@@ -178,7 +179,7 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 			return err
 		}
 		for _, notice := range notices {
-			fmt.Fprintf(out, "%s %s -> %s\n", notice.ID, notice.Current, notice.Latest)
+			fmt.Fprintln(out, termtext.Line(fmt.Sprintf("%s %s -> %s", notice.ID, notice.Current, notice.Latest)))
 		}
 		return nil
 	case "remove":

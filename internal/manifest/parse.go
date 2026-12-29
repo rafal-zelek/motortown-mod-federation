@@ -81,7 +81,25 @@ func parseTOML[T any](data []byte, name string) (T, error) {
 	return result, nil
 }
 
+// rejectRuntimeKey explains a removed [runtime] key before the schema reports
+// it as an unknown property. Syntax errors are left to the parser.
+func rejectRuntimeKey(data []byte, key, message string) error {
+	var fields struct {
+		Runtime map[string]any `toml:"runtime"`
+	}
+	if toml.Unmarshal(data, &fields) != nil {
+		return nil
+	}
+	if _, exists := fields.Runtime[key]; exists {
+		return fmt.Errorf("%s", message)
+	}
+	return nil
+}
+
 func ParseProject(data []byte) (Project, error) {
+	if err := rejectRuntimeKey(data, "dev", "motortown.toml: [runtime] dev is no longer supported; remove it and set [runtime] hot_reload = true or false (default false)"); err != nil {
+		return Project{}, err
+	}
 	project, err := parseTOML[Project](data, "motortown.toml")
 	if err != nil {
 		return project, err
@@ -128,6 +146,9 @@ func ParseProject(data []byte) (Project, error) {
 }
 
 func ParseLock(data []byte) (Lock, error) {
+	if err := rejectRuntimeKey(data, "flavor", "motortown.lock: runtime.flavor is no longer supported; delete the lockfile and run install without --locked"); err != nil {
+		return Lock{}, err
+	}
 	lock, err := parseTOML[Lock](data, "motortown.lock")
 	if err != nil {
 		return lock, err

@@ -14,6 +14,9 @@ type SharedFile struct {
 	lines  []string
 	object map[string]any
 	eol    string
+	// Ownership keys are case-folded; names keeps each INI key as declared,
+	// because some readers (UE4SS among them) match case-sensitively.
+	names map[string]string
 }
 
 func ParseShared(kind string, data []byte) (*SharedFile, error) {
@@ -131,12 +134,26 @@ func iniToken(line string) (key, section string, isSection bool) {
 	return strings.TrimSpace(key), "", false
 }
 
+// Spell records the "section\nkey" spelling Set writes for that INI key.
+func (doc *SharedFile) Spell(spelling string) string {
+	section, name, _ := strings.Cut(spelling, "\n")
+	key := Fold(section) + "\n" + Fold(name)
+	if doc.names == nil {
+		doc.names = make(map[string]string)
+	}
+	doc.names[key] = spelling
+	return key
+}
+
+// Spelling returns the recorded spelling of an INI key, or "".
+func (doc *SharedFile) Spelling(key string) string { return doc.names[key] }
+
 func (doc *SharedFile) FindINIKey(declaration string) (string, error) {
 	if section, key, qualified := strings.Cut(declaration, "."); qualified {
-		return Fold(section) + "\n" + Fold(key), nil
+		return doc.Spell(section + "\n" + key), nil
 	}
 	section := ""
-	var result string
+	var result, spelling string
 	for _, line := range doc.lines {
 		key, newSection, isSection := iniToken(line)
 		if isSection {
@@ -147,11 +164,13 @@ func (doc *SharedFile) FindINIKey(declaration string) (string, error) {
 				return "", fmt.Errorf("ambiguous INI key %q, specify section.key", declaration)
 			}
 			result = Fold(section) + "\n" + Fold(key)
+			spelling = section + "\n" + key
 		}
 	}
 	if result == "" {
 		return "", fmt.Errorf("missing INI key %q", declaration)
 	}
+	doc.Spell(spelling)
 	return result, nil
 }
 
@@ -293,9 +312,17 @@ func (doc *SharedFile) Set(key string, value []byte, exists bool) error {
 		if strings.ContainsAny(section+name, "[]=;#") {
 			return fmt.Errorf("invalid INI key or section")
 		}
+		spelledSection, spelledName, spelled := strings.Cut(doc.names[key], "\n")
+		if spelled {
+			section, name = spelledSection, spelledName
+			doc.spellSection(section)
+		}
 		if index >= 0 {
 			line := doc.lines[index]
 			prefix, _, _ := strings.Cut(line, "=")
+			if spelled {
+				prefix = strings.Replace(prefix, strings.TrimSpace(prefix), name, 1)
+			}
 			doc.lines[index] = prefix + "=" + string(value) + line[len(body(line)):]
 		} else {
 			if insertion < 0 {
@@ -330,6 +357,15 @@ func (doc *SharedFile) Set(key string, value []byte, exists bool) error {
 		object[field] = decoded
 	}
 	return nil
+}
+
+// spellSection rewrites headers naming the section in another case.
+func (doc *SharedFile) spellSection(section string) {
+	for i, line := range doc.lines {
+		if _, found, isSection := iniToken(line); isSection && found != section && Fold(found) == Fold(section) {
+			doc.lines[i] = strings.Replace(line, found, section, 1)
+		}
+	}
 }
 
 func (doc *SharedFile) deleteLine(index int) {

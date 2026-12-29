@@ -29,7 +29,7 @@ type Target struct {
 	Root             string `toml:"root,omitempty"`
 }
 type RuntimePolicy struct {
-	Dev bool `toml:"dev,omitempty"`
+	HotReload bool `toml:"hot_reload,omitempty"`
 }
 type InstallPolicy struct {
 	StrictCompatibility bool   `toml:"strict_compatibility,omitempty"`
@@ -54,7 +54,7 @@ type LockedRuntime struct {
 	VendorSHA256  string `toml:"vendor_sha256"`
 	Version       string `toml:"version"`
 	Protocol      int    `toml:"protocol"`
-	Flavor        string `toml:"flavor"`
+	HotReload     bool   `toml:"hot_reload"`
 	SHA256        string `toml:"sha256"`
 }
 type Lock struct {

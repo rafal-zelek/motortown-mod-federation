@@ -129,7 +129,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, _ := semver.StrictNewVersion(candidates[i].artifact.Version)
 		b, _ := semver.StrictNewVersion(candidates[j].artifact.Version)
-		if source.PackagePath == "" && source.PackageID == "" {
+		if !exact && source.PackagePath == "" && source.PackageID == "" {
 			aRelease, _ := semver.StrictNewVersion(candidates[i].root.Release)
 			bRelease, _ := semver.StrictNewVersion(candidates[j].root.Release)
 			if relation := aRelease.Compare(bRelease); relation != 0 {
@@ -139,7 +139,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		if relation := a.Compare(b); relation != 0 {
 			return relation > 0
 		}
-		return candidates[i].root.Tag < candidates[j].root.Tag
+		return preferred(candidates[i].root, candidates[j].root)
 	})
 	if len(candidates) == 0 {
 		if len(retired) != 0 {
@@ -148,7 +148,9 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return nil, fmt.Errorf("no signed release matches %q: %w", source.Selector, resolver.ErrPackageNotFound)
 	}
 	if len(candidates) > 1 && exact {
-		return nil, fmt.Errorf("exact package version %q occurs in multiple releases", source.Selector)
+		if err := interchangeable(source.Selector, candidates); err != nil {
+			return nil, err
+		}
 	}
 	var result *Resolved
 	if source.Selector == resolver.LatestCompatible {
@@ -160,7 +162,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return nil, err
 	}
 	for _, historical := range retired {
-		if !historical.olderThan(source, result) {
+		if !historical.olderThan(source, result.Artifact.Version, newestCarrier(candidates, result)) {
 			result.Close()
 			return nil, historical
 		}
@@ -326,13 +328,12 @@ func versionFromTag(tag string) *semver.Version {
 	return version
 }
 
-func (r *retiredRelease) olderThan(source resolver.SourceSelector, selected *Resolved) bool {
+func (r *retiredRelease) olderThan(source resolver.SourceSelector, packageVersion string, selectedRelease *semver.Version) bool {
 	releaseVersion := versionFromTag(r.root.Tag)
-	selectedRelease, _ := semver.StrictNewVersion(selected.Root.Release)
 	if releaseVersion == nil || !releaseVersion.LessThan(selectedRelease) {
 		return false
 	}
-	selectedVersion, _ := semver.StrictNewVersion(selected.Artifact.Version)
+	selectedVersion, _ := semver.StrictNewVersion(packageVersion)
 	artifacts, err := resolver.SelectSourceArtifacts(r.root, source)
 	if errors.Is(err, resolver.ErrPackageNotFound) {
 		return true
@@ -352,7 +353,12 @@ func (r *retiredRelease) olderThan(source resolver.SourceSelector, selected *Res
 func fetchCompatible(ctx context.Context, session session, candidates []candidate, target manifest.Target) (*Resolved, error) {
 	var best *Resolved
 	bestRank := 0
+	seen := make(map[packageIdentity]bool)
 	for _, item := range candidates {
+		// A later release with the same bytes cannot rank differently.
+		if seen[identityOf(item.artifact)] {
+			continue
+		}
 		result, err := item.fetch(ctx, session)
 		if err != nil {
 			if best != nil {
@@ -360,6 +366,7 @@ func fetchCompatible(ctx context.Context, session session, candidates []candidat
 			}
 			return nil, err
 		}
+		seen[identityOf(item.artifact)] = true
 		rating := compatibility.Evaluate(result.Package, target)
 		if !rating.EligibleForLatestCompatible() {
 			result.Close()

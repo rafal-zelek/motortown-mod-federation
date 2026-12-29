@@ -24,6 +24,8 @@ type BundleOptions struct {
 	OutputDir string
 	Previous  string
 	KeyFile   string
+	// Unsigned is the author's explicit request to bundle without signing.
+	Unsigned bool
 }
 
 type BundleResult struct {
@@ -100,17 +102,28 @@ func emit(ctx context.Context, inputDir string, spec CreatorRelease, options Bun
 	}
 	var privateKey []byte
 	result := BundleResult{VTStatus: "skipped_by_policy", SignStatus: "skipped_by_policy"}
-	if inputDir != "" && spec.Bundle.Sign != "off" {
+	switch {
+	case inputDir == "" || spec.Bundle.Sign == "off":
+	case options.Unsigned:
+		if spec.Bundle.Sign == "required" {
+			return result, fmt.Errorf("bundle.sign = \"required\" does not allow --unsigned")
+		}
+		if options.KeyFile != "" {
+			return result, fmt.Errorf("--unsigned cannot be combined with --key-file")
+		}
+		result.SignStatus = "skipped_by_flag"
+	default:
 		privateKey, err = readKey(options.KeyFile)
 		if err != nil {
 			return result, err
 		}
 		defer clear(privateKey)
 		if len(privateKey) == 0 {
+			hint := ", or pass --unsigned for a bundle that is not signed"
 			if spec.Bundle.Sign == "required" {
-				return result, fmt.Errorf("bundle signing requires an external key")
+				hint = ""
 			}
-			result.SignStatus = "skipped_no_key"
+			return result, fmt.Errorf("bundle signing requires a key: set MTMOD_SIGNING_KEY_FILE (or --key-file) or MTMOD_SIGNING_KEY_PEM%s", hint)
 		} else if _, err := signer(spec, privateKey); err != nil {
 			return result, err
 		}
@@ -354,12 +367,18 @@ func prepare(spec CreatorRelease, directory, previousOverride string) (prepared,
 			}
 			if old.ID == pkg.ID {
 				if _, err := compatibility.CompareContract(old, pkg); err != nil {
+					if spec.unchangedSince != nil {
+						return built, spec.unchangedSince.changed(pkg)
+					}
 					return built, fmt.Errorf("package %s: %w", pkg.ID, err)
 				}
 				if old.Version == pkg.Version && spec.previousArchives[item.PackagePath] != "" {
 					same, err := equivalentPackageArchives(path, spec.previousArchives[item.PackagePath])
 					if err != nil {
 						return built, err
+					}
+					if !same && spec.unchangedSince != nil {
+						return built, spec.unchangedSince.changed(pkg)
 					}
 					if !same {
 						return built, fmt.Errorf("package %s version %s differs from the signed previous package; bump [mod].version", pkg.ID, pkg.Version)

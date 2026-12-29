@@ -34,10 +34,10 @@ func reloadCommand(ctx context.Context, args []string, out, stderr io.Writer) er
 	if strings.ContainsAny(id, "/\\:") || strings.Contains(id, "..") || id == "" {
 		return errors.New("invalid mod id")
 	}
-	// The dev-only module is an installation marker, never enable a watcher here.
+	// This module is installed only with hot_reload; never enable a watcher here.
 	dev := filepath.Join(*root, "MotorTown", "Binaries", "Win64", "ue4ss", "Mods", "MTModHost", "Scripts", "dev.lua")
 	if _, err := os.Stat(dev); err != nil {
-		return errors.New("reload requires an installed development runtime; production requires restart")
+		return errors.New("reload requires [runtime] hot_reload = true in the server profile; run mtpm install and restart the server")
 	}
 	directory := filepath.Join(*root, "mtmod", "control")
 	if err := os.MkdirAll(directory, 0700); err != nil {

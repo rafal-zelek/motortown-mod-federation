@@ -45,6 +45,14 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		for _, pin := range p.lock.Packages {
 			pins[pin.ID] = pin
 		}
+		// add may select another release carrying the locked bytes. The lock keeps
+		// its own release.
+		if preselected != nil {
+			if pin, ok := pins[preselected.Package.ID]; ok && pin.Release != preselected.Root.Tag && samePinnedBytes(pin, preselected.Artifact) {
+				delete(cache, preselected.Package.ID)
+				preselected.Close()
+			}
+		}
 		var requests []resolver.DependencyRequest
 		if locked {
 			if p.lockBytes == nil {
@@ -240,6 +248,12 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 	}
 	err := run()
 	return result, cleanup, err
+}
+
+func samePinnedBytes(pin manifest.LockedPackage, artifact manifest.ReleaseArtifact) bool {
+	return pin.Version == artifact.Version && pin.PackagePath == artifact.PackagePath &&
+		strings.EqualFold(pin.SHA256, artifact.ArchiveSHA256) &&
+		strings.EqualFold(pin.PackageManifestSHA256, artifact.PackageManifestSHA256)
 }
 
 func verifyPin(pin manifest.LockedPackage, release *github.Resolved) error {

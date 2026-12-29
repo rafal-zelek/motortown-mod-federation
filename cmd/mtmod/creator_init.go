@@ -23,7 +23,6 @@ repository = %q
 version = %q
 
 [bundle]
-sign = "if-key"
 vt = "off"
 
 [[packages]]
@@ -53,14 +52,14 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 	repo := flags.String("repository", "", "GitHub owner/repository or HTTPS URL")
 	version := flags.String("version", "0.1.0", "exact package and release version")
 	target := flags.String("target", "dedicated", "package target, or a server directory for an explicit recipe")
-	lua := flags.String("lua", "", "Lua entrypoint path within the finished build")
+	lua := flags.String("lua", "", "Lua entrypoint path within the finished build (required for a dedicated mod)")
 	native := flags.String("native", "", "native entrypoint path within the finished build")
 	positional, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
 	if len(positional) != 0 || *id == "" {
-		return errors.New("usage: mtmod release init --package-id ID [--repository OWNER/REPO] [--lua PATH] [--native PATH]")
+		return errors.New("usage: mtmod release init --package-id ID --lua PATH [--repository OWNER/REPO] [--native PATH]")
 	}
 	repository := strings.TrimPrefix(*repo, "https://github.com/")
 	if repository != "" && !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$`).MatchString(repository) || *repo != "" && repository == "" {
@@ -72,6 +71,9 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 	customTarget := *target != "dedicated"
 	if customTarget && (repository == "" || *lua != "" || *native != "" || *name != "") {
 		return errors.New("a custom --target requires --repository and supports the explicit recipe fields")
+	}
+	if !customTarget && *lua == "" {
+		return errors.New("--lua is required: pass the Lua entrypoint within the finished build, e.g. --lua Scripts/main.lua")
 	}
 	managedTarget := *target
 	if !customTarget {
@@ -110,16 +112,11 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 			mod["repository"] = repository
 		}
 		document := map[string]map[string]string{"mod": mod}
-		if *lua != "" || *native != "" {
-			entrypoints := make(map[string]string)
-			if *lua != "" {
-				entrypoints["lua"] = *lua
-			}
-			if *native != "" {
-				entrypoints["native"] = *native
-			}
-			document["entrypoints"] = entrypoints
+		entrypoints := map[string]string{"lua": *lua}
+		if *native != "" {
+			entrypoints["native"] = *native
 		}
+		document["entrypoints"] = entrypoints
 		content, err = toml.Marshal(document)
 		if err != nil {
 			return err
@@ -137,6 +134,6 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 		os.Remove(*filename)
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Created %s. Put finished files in dist/ and run mtmod bundle ./dist.\n", *filename)
+	_, err = fmt.Fprintf(out, "Created %s. Put finished files in dist/ and run mtmod bundle ./dist with a signing key, or add --unsigned for a local trial.\n", *filename)
 	return err
 }

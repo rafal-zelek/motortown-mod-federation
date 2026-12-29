@@ -16,12 +16,14 @@ go install ./cmd/mtpm ./cmd/mtmod
 Initialize a package recipe once in your mod checkout. Use your repository and package ID.
 
 ```sh
-mtmod release init --repository owner/my-mod --package-id owner.my-mod
-mtmod bundle ./dist
+mtmod release init --repository owner/my-mod --package-id owner.my-mod --lua Scripts/main.lua
+mtmod bundle ./dist --unsigned
 ```
 
-Build your mod into `dist/` before bundling. Keep `creator-release.toml` in the
-mod repository. For a signed standalone release, configure the publisher key
+Build your mod into `dist/` before bundling, with its Lua entrypoint at
+`dist/Scripts/main.lua` (or name another file with `--lua`). Keep
+`creator-release.toml` in the mod repository. `--unsigned` is for a local trial;
+without it `bundle` requires a signing key. For a signed standalone release, configure the publisher key
 and public keyring once, then run these two commands per release.
 
 ```sh
@@ -31,6 +33,13 @@ mtmod publish dist/release --to github --create-release
 
 Keep the build input and release output fresh for each run. Omit
 `--create-release` to attach the bundle to an existing product release.
+
+## Server runtime
+
+Mods that need the shared loader run on the hash-pinned official UE4SS 4.0.0.
+Hot reload is off unless the server profile sets `[runtime] hot_reload = true`.
+It is disabled by configuration: the reload code remains in the DLL, and mods run
+with the server's full privileges, so install only mods you trust.
 
 See [Getting started](docs/getting-started.md), [Release trust](docs/trust.md) and the [runnable inert package example](examples/inert-mod/README.md).
 

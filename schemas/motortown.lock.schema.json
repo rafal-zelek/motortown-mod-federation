@@ -183,11 +183,8 @@
           "type": "integer",
           "minimum": 1
         },
-        "flavor": {
-          "type": "string",
-          "enum": [
-            "dev"
-          ]
+        "hot_reload": {
+          "type": "boolean"
         },
         "sha256": {
           "type": "string",
@@ -205,7 +202,7 @@
       "required": [
         "version",
         "protocol",
-        "flavor",
+        "hot_reload",
         "sha256",
         "vendor_version",
         "vendor_sha256"

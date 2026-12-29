@@ -44,15 +44,7 @@ var signatures embed.FS
 // A complete installation of the pinned files can serve offline. An explicit
 // archive path is always verified before use. The installer owns shared INI and
 // mod registration entries separately.
-func Files(ctx context.Context, flavor, targetRoot, localZIP string) (map[string][]byte, error) {
-	switch flavor {
-	case "prod":
-		return nil, fmt.Errorf("production runtime unavailable: this mtpm version has no pinned UE4SS build verified to compile out Lua and native reload; production requires an mtpm version that pins such a build, or explicitly set [runtime] dev = true for development")
-	case "dev":
-	default:
-		return nil, fmt.Errorf("unknown runtime profile %q", flavor)
-	}
-
+func Files(ctx context.Context, targetRoot, localZIP string) (map[string][]byte, error) {
 	existing, err := installedFiles(targetRoot)
 	if err != nil {
 		return nil, err
@@ -131,7 +123,7 @@ func installedFiles(targetRoot string) (map[string][]byte, error) {
 }
 
 func installedMismatch(name string) error {
-	return fmt.Errorf("existing %s does not match pinned UE4SS %s; use a clean game root or move the existing UE4SS installation before installing the development runtime", name, Version)
+	return fmt.Errorf("existing %s does not match pinned UE4SS %s; use a clean game root or move the existing UE4SS installation before installing the shared runtime", name, Version)
 }
 
 func readLocalArchive(filename string) ([]byte, error) {

@@ -36,7 +36,7 @@ func TestCreatorInitAndBundleCompactRecipe(t *testing.T) {
 	if err := call("release", "init", "--package-id", "demo.mod", "--name", "Demo", "--lua", "Scripts/main.lua"); err != nil {
 		t.Fatal(err)
 	}
-	if err := call("bundle", "dist"); err != nil {
+	if err := call("bundle", "dist", "--unsigned"); err != nil {
 		t.Fatal(err)
 	}
 	root, err := release.Inspect(filepath.Join("dist", "release"))

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
 )
 
@@ -24,6 +25,8 @@ const (
 
 type CreatorRelease struct {
 	previousArchives map[string]string
+	unchangedSince   *unchangedPackage
+	activeKeys       []string // trusted signing key IDs; nil without a keyring
 	productVersion   string
 	recipeMaterials  map[string]string
 	Schema           string `toml:"schema"`
@@ -59,6 +62,14 @@ type CreatorRelease struct {
 		Checksums        string `toml:"checksums"`
 	} `toml:"output"`
 	base string
+}
+
+// unchangedPackage marks a product RC whose package must equal the stable one
+// published in tag. The candidate version applies if it does not.
+type unchangedPackage struct{ candidate, tag string }
+
+func (u unchangedPackage) changed(pkg manifest.PackageManifest) error {
+	return fmt.Errorf("candidate package %s predates published stable package %s in %s; bump [mod].version", u.candidate, pkg.Version, u.tag)
 }
 
 type ArtifactSpec struct {

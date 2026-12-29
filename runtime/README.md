@@ -1,9 +1,9 @@
 # Shared dedicated runtime
 
-`Files("dev"|"prod")` embeds the host files relative to the UE4SS directory.
+`Files(hotReload)` embeds the host files relative to the UE4SS directory.
 The installer merges the `MTModHost : 1` registration and its owned settings,
 installs the pinned official UE4SS release, and creates game-root
-`mtmod/control` before first development boot. Runtime version is 1.0.0,
+`mtmod/control` before first boot. Runtime version is 1.0.0,
 management protocol major is 1. Index and effective JSON are authoritative;
 missing/invalid input fails startup instead of silently running no mods.
 
@@ -16,7 +16,7 @@ this dedicated deployment uses `Z:/runtime` for telemetry/checkpoint data.
 Isolation separates cooperative mods' globals/module caches; it is not a
 security sandbox for malicious trusted code.
 
-Development management polls local operator requests on the game thread.
+With `hot_reload = true`, the host polls local operator requests on the game thread.
 Candidate hooks/timers are held until startup succeeds. Activation disables the
 old owner, registers the new owner, then cancels/unregisters old callbacks.
 Registration failure disables/cancels the partial candidate and restores the
@@ -25,13 +25,13 @@ host wraps `RegisterHook`, `UnregisterHook`, the ordinary two-argument delayed
 and frame timer APIs, cancellation, and one-shot `ExecuteInGameThread`.
 Version 1 does not expose every UE4SS callback/overload as an owned API.
 
-`mtmod reload ID --root GAME_ROOT` requires the development profile. It uses an
+`mtmod reload ID --root GAME_ROOT` requires `[runtime] hot_reload = true`. It uses an
 OS lock, expiring requests, protocol-major checks and exact token/id replies.
 Malformed, expired and mismatched requests cannot select a different mod.
 Acknowledgement timeout is an unconfirmed outcome, not proof of rollback.
 
-Native updates default to restart required. Development-only native activation
-requires a descriptor `native_reload` object declaring
+Native updates default to restart required. Native activation on reload, only
+with hot reload on, requires a descriptor `native_reload` object declaring
 `contract="stateless-sampler-v1"` and the exported C identifier in `symbol`.
 The author promises synchronous stateless sampling: no workers, retained
 pointers, callbacks, mutable persistent state or unfinished operations after
@@ -42,12 +42,29 @@ A missing export preserves the old owner. General native initialization and
 stateful plugins are outside this contract. Loaded generations remain on disk
 and in process until a planned restart; do not delete live generation files.
 
-Production excludes `dev.lua`, `native-dev.lua` and the management poller.
-**The stock UE4SS v4.0.0 DLL itself still contains restart/uninstall and GUI
-reload APIs.** Disabling hot-reload settings does not remove that implementation.
-This host separation alone does not satisfy a requirement for a reload-free
-production binary. A separately built/verified upstream runtime artifact is
-required; release must not claim that property from this package.
+## The `hot_reload` setting
+
+`[runtime] hot_reload` in the operator profile defaults to `false`. Both values
+install the same hash-pinned official UE4SS 4.0.0 files and the same UE4SS
+settings. They differ only in the host: with `false`, `dev.lua`,
+`native-reload.lua` and the request poller are not installed, so reload requests
+are never read. After changing the value, run `mtpm install` without `--locked`
+and restart the server. The lock records it as `runtime.hot_reload`.
+
+The installer owns these keys in `UE4SS-settings.ini`, all set to `0`:
+`[General]` `EnableHotReloadSystem`, `EnableAutoReloadingLuaMods` and
+`EnableDebugKeyBindings`; `[Debug]` `ConsoleEnabled`, `GuiConsoleEnabled` and
+`GuiConsoleVisible`. No UE4SS built-in mod is installed, and an install is
+refused while `CheatManagerEnablerMod`, `ConsoleCommandsMod`,
+`ConsoleEnablerMod` or `Keybinds` is enabled in `mods.txt` or by `enabled.txt`.
+`BPModLoaderMod` may stay enabled for Blueprint mods; its INS key reloads them.
+
+**Reload is disabled by configuration. The reload code remains in the official
+DLL**, including the Lua `RestartMod`, `RestartCurrentMod` and `UninstallMod`
+functions. The host rejects those calls from a mod's environment, but this is not
+a sandbox: mods are trusted code with the server's full privileges. Settings the
+installer does not own, such as `[Overrides]` mod paths, stay under operator
+control.
 
 Upstream API evidence, opened and checked against the pinned source/release:
 
@@ -68,4 +85,4 @@ missing-export rollback twice. The Companion fixture executes its actual built
 Lua payload with UE4SS API test doubles; it checks separate require caches,
 callback staging/release, partial-registration rollback, malformed/protocol
 requests and native refusal without opt-in. These checks do not establish
-in-game UE4SS/Wine execution, billing, or a production reload-free binary.
+in-game UE4SS/Wine execution or billing.

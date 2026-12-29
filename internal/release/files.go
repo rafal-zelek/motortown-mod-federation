@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,6 +53,9 @@ func signer(spec CreatorRelease, key []byte) (*manifest.ReleaseSignature, error)
 	id := signing.KeyID(pub)
 	if spec.Signing.KeyID != "" && spec.Signing.KeyID != id {
 		return nil, fmt.Errorf("signing key does not match configured key_id")
+	}
+	if spec.activeKeys != nil && !slices.Contains(spec.activeKeys, id) {
+		return nil, fmt.Errorf("signing key %s is not a currently active key for %s in the trusted keyring", id, spec.Release.Repository)
 	}
 	revision := spec.Signing.PolicyRevision
 	if revision == 0 {

@@ -37,8 +37,9 @@ type binaryPlan struct {
 }
 
 type sharedPlan struct {
-	claim ownership.Claim
-	value []byte
+	claim    ownership.Claim
+	value    []byte
+	spelling string // INI only: "section\nkey" as the package declares it
 }
 
 type plan struct {
@@ -328,7 +329,7 @@ func (p *plan) collect(pkg Package, number int) error {
 				if !exists {
 					return fmt.Errorf("missing declared %s value %q in %s", mapping.Strategy, declared, mapping.Source)
 				}
-				edits[mapping.Target] = append(edits[mapping.Target], sharedPlan{claim: entry, value: value})
+				edits[mapping.Target] = append(edits[mapping.Target], sharedPlan{claim: entry, value: value, spelling: doc.Spelling(entry.Key)})
 			}
 		default:
 			return fmt.Errorf("unsupported install strategy %q", mapping.Strategy)
@@ -640,6 +641,11 @@ func (p *plan) reconcileShared(relative string, old []ownership.Claim, edits []s
 	}
 	modified := make(map[string]bool)
 	changed := false
+	for _, edit := range edits {
+		if edit.spelling != "" {
+			doc.Spell(edit.spelling)
+		}
+	}
 	for _, claim := range old {
 		value, exists, err := doc.Get(claim.Key)
 		if err != nil {
@@ -672,6 +678,9 @@ func (p *plan) reconcileShared(relative string, old []ownership.Claim, edits []s
 			if exists {
 				claim.Previous = append([]byte{}, previous...)
 			}
+		}
+		// An equal INI value may still be spelled so that its reader ignores it.
+		if edit.spelling != "" || !exists || !bytes.Equal(previous, edit.value) {
 			if err := doc.Set(claim.Key, edit.value, true); err != nil {
 				return nil, err
 			}

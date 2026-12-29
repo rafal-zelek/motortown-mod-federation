@@ -218,7 +218,11 @@ func TestPreviousReleaseForPrerelease(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := s.previousRelease(t.Context(), "v", v)
+			previous, err := s.previousReleases(t.Context(), "v", v)
+			var got release
+			if len(previous) > 0 {
+				got = previous[0]
+			}
 			if (err != nil) != tc.fail || got.Tag != tc.want {
 				t.Fatalf("got %q, %v; want %q, fail %v", got.Tag, err, tc.want, tc.fail)
 			}
@@ -279,7 +283,14 @@ func TestPackageBaselineUsesSignedPackageVersion(t *testing.T) {
 	if err != nil || tag != "v9.0.0" {
 		t.Fatalf("got %q, %v", tag, err)
 	}
-	if _, err := c.FetchPackageBaseline(t.Context(), fixtureRepository, "1.10.0-rc.1", "test.core", "core", filepath.Join(work, "blocked")); err == nil {
-		t.Fatal("accepted RC after stable package")
+	// An RC of the published version may only reuse that package, so discovery
+	// returns it and the bundle compares the content. Other channels cannot.
+	if tag, err := c.FetchPackageBaseline(t.Context(), fixtureRepository, "1.10.0-rc.1", "test.core", "core", filepath.Join(work, "reuse")); err != nil || tag != "v9.0.0" {
+		t.Fatalf("reusable stable package = %q, %v", tag, err)
+	}
+	for _, version := range []string{"1.9.0-rc.1", "1.10.0-snapshot.1"} {
+		if _, err := c.FetchPackageBaseline(t.Context(), fixtureRepository, version, "test.core", "core", filepath.Join(work, "blocked")); err == nil || !strings.Contains(err.Error(), "predates published stable package") {
+			t.Fatalf("%s after stable package: %v", version, err)
+		}
 	}
 }
