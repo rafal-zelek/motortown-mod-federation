@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,10 +43,13 @@ type Client struct {
 }
 
 func (c Client) client() *http.Client {
+	client := &http.Client{Timeout: 5 * time.Minute}
 	if c.HTTPClient != nil {
-		return c.HTTPClient
+		copy := *c.HTTPClient
+		client = &copy
 	}
-	return &http.Client{Timeout: 45 * time.Second}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client
 }
 func (c Client) base() string {
 	if c.BaseURL != "" {
@@ -148,25 +152,43 @@ func (c Client) Upload(ctx context.Context, path string, key credentials.Secret)
 	if e != nil {
 		return out, e
 	}
-	if st.Size() > 32<<20 {
-		return out, fmt.Errorf("VT direct upload exceeds 32 MiB")
+	if st.Size() > 650<<20 {
+		return out, fmt.Errorf("VT upload exceeds 650 MiB")
 	}
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	part, e := w.CreateFormFile("file", filepath.Base(path))
-	if e != nil {
-		return out, e
+	target := c.base() + "/api/v3/files"
+	if st.Size() > 32<<20 {
+		target, e = c.uploadURL(ctx, key)
+		if e != nil {
+			return out, e
+		}
 	}
 	h := sha256.New()
-	if _, e = io.Copy(io.MultiWriter(part, h), f); e != nil {
+	if _, e = io.Copy(h, f); e != nil {
 		return out, e
 	}
-	w.Close()
 	out.ArtifactSHA256 = hex.EncodeToString(h.Sum(nil))
-	req, e := c.request(ctx, "POST", "/api/v3/files", &body, key)
+	if _, e = f.Seek(0, 0); e != nil {
+		return out, e
+	}
+	var header bytes.Buffer
+	w := multipart.NewWriter(&header)
+	if _, e = w.CreateFormFile("file", filepath.Base(path)); e != nil {
+		return out, e
+	}
+	prefix := append([]byte(nil), header.Bytes()...)
+	header.Reset()
+	if e = w.Close(); e != nil {
+		return out, e
+	}
+	suffix := append([]byte(nil), header.Bytes()...)
+	body := io.MultiReader(bytes.NewReader(prefix), f, bytes.NewReader(suffix))
+	req, e := http.NewRequestWithContext(ctx, "POST", target, body)
 	if e != nil {
 		return out, fmt.Errorf("VT upload request failed")
 	}
+	req.Header.Set("x-apikey", string(key))
+	req.Header.Set("Accept", "application/json")
+	req.ContentLength = int64(len(prefix)) + st.Size() + int64(len(suffix))
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	resp, e := c.client().Do(req)
 	if e != nil {
@@ -186,6 +208,37 @@ func (c Client) Upload(ctx context.Context, path string, key credentials.Secret)
 	}
 	out.AnalysisID = wire.Data.ID
 	return out, nil
+}
+
+// uploadURL accepts only the configured provider origin; production requires HTTPS.
+func (c Client) uploadURL(ctx context.Context, key credentials.Secret) (string, error) {
+	req, e := c.request(ctx, "GET", "/api/v3/files/upload_url", nil, key)
+	if e != nil {
+		return "", fmt.Errorf("VT upload URL request failed")
+	}
+	resp, e := c.client().Do(req)
+	if e != nil {
+		return "", fmt.Errorf("VT upload URL request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("VT upload URL HTTP status %d", resp.StatusCode)
+	}
+	var wire struct {
+		Data string `json:"data"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&wire) != nil {
+		return "", fmt.Errorf("invalid VT upload URL response")
+	}
+	u, e := url.Parse(wire.Data)
+	base, be := url.Parse(c.base())
+	if e != nil || be != nil || u.User != nil || u.Host != base.Host || u.Scheme != base.Scheme || u.Fragment != "" {
+		return "", fmt.Errorf("untrusted VT upload URL")
+	}
+	if c.BaseURL == "" && (u.Scheme != "https" || u.Host != "www.virustotal.com") {
+		return "", fmt.Errorf("untrusted VT upload URL")
+	}
+	return u.String(), nil
 }
 
 type PolicyResult struct {

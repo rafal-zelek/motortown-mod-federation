@@ -13,6 +13,8 @@ import (
 
 type Secret []byte
 
+func (s Secret) MarshalJSON() ([]byte, error) { return []byte(`"[REDACTED]"`), nil }
+
 func (s Secret) String() string                { return "[REDACTED]" }
 func (s Secret) GoString() string              { return "[REDACTED]" }
 func (s Secret) Format(f fmt.State, verb rune) { fmt.Fprint(f, "[REDACTED]") }

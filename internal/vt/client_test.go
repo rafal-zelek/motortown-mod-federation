@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,5 +73,58 @@ func TestUploadPolicy(t *testing.T) {
 	r, e = (Client{BaseURL: srv.URL}).ExecutePolicy(context.Background(), "required", p, credentials.Secret("fixture"))
 	if e != nil || r.Status != "completed" || r.Upload.AnalysisID != "analysis-fixture" {
 		t.Fatal(r, e)
+	}
+}
+
+func TestLargeUploadAndRedirectProtection(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "large.zip")
+	f, e := os.Create(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = f.Truncate((32 << 20) + 1); e != nil {
+		t.Fatal(e)
+	}
+	f.Close()
+	var srv *httptest.Server
+	uploaded := false
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/files/upload_url":
+			fmt.Fprintf(w, `{"data":%q}`, srv.URL+"/large")
+		case "/large":
+			uploaded = true
+			if r.Header.Get("x-apikey") != "fixture" {
+				t.Error("missing key")
+			}
+			io.Copy(io.Discard, r.Body)
+			fmt.Fprint(w, `{"data":{"id":"large-analysis"}}`)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	r, e := (Client{BaseURL: srv.URL}).Upload(context.Background(), p, credentials.Secret("fixture"))
+	if e != nil || r.AnalysisID != "large-analysis" || !uploaded {
+		t.Fatal(r, e)
+	}
+	leaked := false
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked = true }))
+	defer evil.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, evil.URL, http.StatusFound) }))
+	defer redirect.Close()
+	if _, e = (Client{BaseURL: redirect.URL}).GetFile(context.Background(), strings.Repeat("a", 64), credentials.Secret("fixture")); e == nil {
+		t.Fatal("redirect accepted")
+	}
+	if leaked {
+		t.Fatal("followed credential redirect")
+	}
+	untrusted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"data":%q}`, evil.URL+"/upload") }))
+	defer untrusted.Close()
+	if _, e = (Client{BaseURL: untrusted.URL}).Upload(context.Background(), p, credentials.Secret("fixture")); e == nil {
+		t.Fatal("accepted foreign upload URL")
+	}
+	if leaked {
+		t.Fatal("foreign upload contacted")
 	}
 }
