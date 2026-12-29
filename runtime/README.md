@@ -1,5 +1,8 @@
 # Shared dedicated runtime
 
+Internals of the Lua host, for people who work on Federation itself. To write a mod,
+see the [Lua API reference](../docs/lua-api.md).
+
 `Files(hotReload)` embeds the host files relative to the UE4SS directory.
 The installer merges the `MTModHost : 1` registration and its owned settings,
 installs the pinned official UE4SS release, and creates game-root
@@ -114,8 +117,9 @@ Offline checks (Lua 5.4 via `lupa`, ordinary native shared libraries):
 ```sh
 go test ./runtime ./cmd/mtmod
 uv run --with lupa python runtime/tests/run.py
-# optional smoke test of any built mod payload
-uv run --with lupa python runtime/tests/run.py --mod-dist PAYLOAD_DIR --mod-recipe RECIPE.toml
+# also smoke-test a mod; CI does this with the example
+uv run --with lupa python runtime/tests/run.py \
+  --mod-dist examples/hello-mod/mod --mod-recipe examples/hello-mod/creator-release.toml
 ```
 
 The native fixture loads two harmless actual shared libraries and checks a

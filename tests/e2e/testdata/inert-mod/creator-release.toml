@@ -1,5 +1,6 @@
-# demo.sh sets release.commit to the current checkout HEAD and signing.key_id
-# to its ephemeral public key in a temporary copy before running mtmod.
+# Fixture for the low-level motortown/release/v1 format, not an example to copy:
+# see examples/hello-mod. prepare.go sets release.commit and signing.key_id in a
+# temporary copy.
 schema = "motortown/release/v1"
 
 [release]
@@ -14,7 +15,7 @@ policy_revision = 1
 [[artifacts]]
 package_manifest = "dist/package/mod.toml"
 source_root = "dist/package"
-package_path = "examples/inert-mod"
+package_path = "fixtures/inert-mod"
 asset = "example-inert-1.0.0.zip"
 
 [bundle]

@@ -1,46 +1,52 @@
 # MotorTown Mod Federation
 
-Install and publish signed Motor Town dedicated-server mod packages.
+Install and publish mods for Motor Town dedicated servers. Mods are written in
+Lua and run on the server only. Players install nothing.
 
-- **mtpm** verifies signed GitHub Releases and installs exact package versions into a server directory. The desired profile holds dependency versions, typed settings and finding consent. The lock pins the release, archive, package manifest and resolved configuration.
-- **mtmod** validates and packages finished mod artifacts, creates and signs release manifests, and verifies a release before publication.
+There are two command-line tools: `mtpm` installs mods on a server, and `mtmod`
+packs and signs mods for release.
 
-An install uses temporary downloads. Updates replace package-owned paths and removals preserve target files changed by the operator. Rollback re-downloads the exact versions in an earlier lock.
-
-Build both commands with the Go version in `go.mod`.
-
-```sh
-go install ./cmd/mtpm ./cmd/mtmod
+```text
+author pushes a mod to GitHub
+  -> GitHub Actions signs it and publishes a release
+    -> server owner runs `mtpm add`
+      -> the mod starts with the server
 ```
 
-Initialize a package recipe once in your mod checkout. Use your repository and package ID.
+## Start here
 
-```sh
-mtmod release init --repository owner/my-mod --package-id owner.my-mod --lua Scripts/main.lua
-mtmod bundle ./dist --unsigned
-```
+- **I run a server.** [Install a mod](docs/operators.md): five commands.
+- **I write mods.** [Write a mod](docs/authors.md): copy the
+  [example mod](examples/hello-mod/README.md), change it, publish it.
 
-Build your mod into `dist/` before bundling, with its Lua entrypoint at
-`dist/Scripts/main.lua` (or name another file with `--lua`). Keep
-`creator-release.toml` in the mod repository. `--unsigned` is for a local trial;
-without it `bundle` requires a signing key. For a signed standalone release, configure the publisher key
-and public keyring once, then run these two commands per release.
+Mods run with the same rights as the game server. Install only mods you trust.
 
-```sh
-mtmod bundle ./dist --previous-release auto
-mtmod publish dist/release --to github --create-release
-```
+## Reference
 
-Keep the build input and release output fresh for each run. Omit
-`--create-release` to attach the bundle to an existing product release.
+For server owners:
 
-## Server runtime
+- [mtpm](docs/mtpm.md): commands, settings file, lock file
+- [Containers and Kubernetes](docs/containers.md)
 
-Mods that need the shared loader run on the hash-pinned official UE4SS 4.0.0.
-Hot reload is off unless the server profile sets `[runtime] hot_reload = true`.
-It is disabled by configuration: the reload code remains in the DLL, and mods run
-with the server's full privileges, so install only mods you trust.
+For mod authors:
 
-See [Getting started](docs/getting-started.md), [Release trust](docs/trust.md) and the [runnable inert package example](examples/inert-mod/README.md).
+- [Recipe](docs/recipe.md): every field of `creator-release.toml`
+- [Lua API](docs/lua-api.md): what the host gives your mod
+- [GitHub Actions](docs/github-actions.md): the release workflow
+- [mtmod](docs/mtmod.md): commands, signing keys, versions
 
-[MIT license](LICENSE).
+For both:
+
+- [Troubleshooting](docs/troubleshooting.md): error messages and what to do
+- [Keys and trust](docs/trust.md): the keyring, changing or revoking a key
+- [Security model](docs/security-model.md)
+- [Runtime internals](runtime/README.md)
+
+## Get the tools
+
+Download them from the
+[releases page](https://github.com/rafal-zelek/motortown-mod-federation/releases),
+for Linux, macOS and Windows. Or build them with Go, from a clone of this
+repository: `go install ./cmd/mtpm ./cmd/mtmod`.
+
+[MIT license](LICENSE)

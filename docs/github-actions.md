@@ -1,102 +1,126 @@
 # GitHub Actions
 
-A mod repository needs its payload, `creator-release.toml`, a public keyring and
-a short workflow that calls Federation. The reusable workflow bundles, signs,
-verifies and publishes; the mod repository carries no release scripts.
+The release workflow packs, signs, checks and publishes your mod. Your repository
+needs only a short file that calls it.
 
-## Reusable workflow
+- [A repository with one mod](#a-repository-with-one-mod)
+- [A mod that ships with another product](#a-mod-that-ships-with-another-product)
+- [Channels](#channels)
+- [Inputs, secrets and outputs](#inputs-secrets-and-outputs)
+- [When a run fails](#when-a-run-fails)
+- [Upgrading the workflow](#upgrading-the-workflow)
+- [Other CI systems](#other-ci-systems)
 
-Add one job after the job that builds the mod. The build job uploads the finished
-input directory with `actions/upload-artifact`. Replace `<sha>` with a full
-Federation commit SHA.
+## A repository with one mod
+
+Copy [`release.yml`](../examples/hello-mod/.github/workflows/release.yml) from the
+example to `.github/workflows/`. It needs:
+
+- `creator-release.toml` and `keyring.json` in the root of the repository;
+- the mod's files in `mod/`;
+- the private key in the secret `MTMOD_SIGNING_KEY_PEM`.
+
+[Write a mod](authors.md) sets these up. Then publish a test release and turn it
+into the final one:
+
+```sh
+gh workflow run release.yml -f tag=v0.1.0-rc.1
+gh workflow run release.yml -f tag=v0.1.0 -f promote-from=v0.1.0-rc.1
+```
+
+The second run signs the files of the test release again and builds nothing. You can
+also publish a final release directly: leave out `promote-from`.
+
+If your mod needs a build, add its steps to the `files` job and upload the finished
+folder. `actions/upload-artifact` leaves out hidden files and forgets which files
+are executable.
+
+## A mod that ships with another product
+
+If your product already creates its own GitHub release, let the workflow attach the
+mod to it. Add this job to your release workflow. `release` is your job that creates
+the release, `build` the one that uploads the mod's files as `mod-input`.
 
 ```yaml
   federation:
-    needs: build
+    needs: [build, release]
     permissions:
       contents: write
       actions: read
     uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@<sha>
     with:
-      channel: rc                  # snapshot, rc or stable
-      tag: v1.2.3-rc.1             # rc and stable
-      input-artifact: mod-input    # omit when promoting
-      recipe: creator-release.toml
-      keyring: release/federation/keyring.json
-      create-release: false        # attach to the existing product Release
+      channel: rc
+      tag: v1.2.3-rc.1
+      input-artifact: mod-input
+      create-release: false
     secrets:
       signing-key: ${{ secrets.MTMOD_SIGNING_KEY_PEM }}
 ```
 
-To promote a tested candidate, set `channel: stable`, `tag: v1.2.3` and
-`promote-from: v1.2.3-rc.1`, and leave `input-artifact` out. The workflow checks
-out the commit of the candidate tag, requires it to be on the default branch,
-verifies that the signed candidate names the same commit and signs its payload as
-the stable release without rebuilding. `channel: stable` with `input-artifact`
-and no `promote-from` bundles a fresh build instead.
+The release must be published, not a draft, and its tag must be on the commit that
+the workflow runs on.
 
-The calling job grants `contents: write` and `actions: read` for every channel,
-because GitHub checks the permissions of all called jobs before the run starts.
+## Channels
 
-### Channels
+| Channel | Runs on | Result |
+| --- | --- | --- |
+| `snapshot` | any event except `pull_request_target` and `workflow_run` | nothing published; files kept with the run |
+| `rc` | manual start on the default branch | test release `vX.Y.Z-rc.N` |
+| `stable` | manual start on the default branch | final release `vX.Y.Z` |
 
-| Channel | Where it runs | Signing | Result |
-| --- | --- | --- | --- |
-| `snapshot` | any event except `pull_request_target` and `workflow_run` | on the default branch | artifact `mtmod-federation-<full SHA>`, nothing published |
-| `rc` | manual dispatch on the default branch | required | `mtmod-federation.zip` on the Release of `vX.Y.Z-rc.N` |
-| `stable` | manual dispatch on the default branch | required | `mtmod-federation.zip` on the Release of `vX.Y.Z` |
+A snapshot is signed only on the default branch. It is then kept as
+`mtmod-federation-<commit>` for 7 days, and `mtpm add ...@<commit>` can install it.
+Snapshots of pull requests, other branches and forks without the key are unsigned.
+They are kept as `mtmod-unsigned-<commit>`, and `mtpm` does not install them.
 
-`rc` and `stable` fail with a message elsewhere or without a key. A snapshot of
-a pull request, of another branch or of a fork without the secret is bundled
-unsigned, with a warning in the run, and is kept as `mtmod-unsigned-<full SHA>`;
-`mtpm` does not install it. A signed snapshot needs `signing-key`. A recipe with
-`bundle.sign = "required"` rejects unsigned bundles.
+All channels need the permissions `contents: write` and `actions: read`, because
+GitHub checks them before the run starts.
 
-With `create-release: false` the Release must already be published and its tag
-must point to the signed commit, so run the job that creates the product Release
-first and list it in `needs`.
-
-### Inputs, secrets and outputs
+## Inputs, secrets and outputs
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `channel` | | `snapshot`, `rc` or `stable` |
-| `tag` | | product tag for `rc` and `stable` |
-| `promote-from` | | signed RC to promote, `stable` only |
-| `input-artifact` | | artifact of this run with the finished input directory |
-| `recipe` | `creator-release.toml` | recipe path in the mod repository |
-| `keyring` | `keyring.json` | public keyring path, read from the dispatched commit |
-| `create-release` | `false` | create the GitHub Release if it is absent |
-| `vt_lookup` | `false` | advisory VirusTotal hash lookups, needs `VT_API_KEY` |
+| `channel` | none | `snapshot`, `rc` or `stable` |
+| `tag` | none | tag of the release; for `rc` and `stable` |
+| `promote-from` | none | the test release to turn into the final one; for `stable` |
+| `input-artifact` | none | uploaded artifact with the mod's files; leave out with `promote-from` |
+| `recipe` | `creator-release.toml` | path of the recipe |
+| `keyring` | `keyring.json` | path of the keyring |
+| `create-release` | `false` | create the GitHub release if there is none |
+| `vt_lookup` | `false` | look the files up on VirusTotal; needs `VT_API_KEY` |
 
-The secrets are `signing-key` and the optional `VT_API_KEY`. The outputs are
-`tag`, `signed`, `artifact_id` and `artifact_digest` of the bundle artifact.
+| Secret | Meaning |
+| --- | --- |
+| `signing-key` | the private key; required for `rc` and `stable` |
+| `VT_API_KEY` | VirusTotal key, optional |
 
-`actions/upload-artifact` leaves out hidden files and does not keep executable
-bits.
+| Output | Meaning |
+| --- | --- |
+| `tag` | tag of the bundle |
+| `signed` | `true` or `false` |
+| `artifact_id`, `artifact_digest` | the uploaded bundle |
 
-### Retries
+`promote-from` must be on the default branch and must be a test release of the same
+version: `v1.2.3-rc.1` for `v1.2.3`.
 
-If publication fails, re-run the failed job while the bundle artifact is retained
-(7 days). It publishes the same bytes, and a byte-identical envelope that is
-already attached counts as success. Publications of one repository run one at a
-time; GitHub keeps only one waiting, and cancels an older waiting one.
+## When a run fails
 
-### The tool version
+If only the publishing job failed, re-run the failed job within 7 days. It uploads
+the same files. A finished upload counts as success.
 
-The workflow builds `mtmod` from the Federation commit that provides the workflow
-itself (`job.workflow_repository` and `job.workflow_sha`), so the `uses:` SHA
-pins both and the mod repository configures no image or version. This needs
-github.com runners; GitHub Enterprise Server does not provide these values.
+Publishing jobs of one repository run one at a time. GitHub keeps one waiting and
+cancels older waiting ones.
 
-### Callers of earlier revisions
+## Upgrading the workflow
 
-`artifact_id`, `version`, `publish` and the `MTMOD_SIGNING_KEY_PEM` secret still
-work when `channel` is empty. The `MTMOD_IMAGE` variable is no longer read, and
-the workflow now runs `mtmod` from its own revision.
+The workflow builds `mtmod` from the same commit you name after `@`. To upgrade,
+change that commit. It works on github.com, not on GitHub Enterprise Server.
 
-## Other runners
+The inputs `artifact_id`, `version` and `publish` and the secret
+`MTMOD_SIGNING_KEY_PEM` are from an earlier version. They still work when `channel`
+is empty.
 
-Run the same author commands in any runner that has a compatible `mtmod` binary
-or a pinned creator image. The [author guide](getting-started.md#package-author)
-covers the checkout, signing, offline and publication commands.
+## Other CI systems
+
+Run `mtmod` yourself, from a release or the container image.
+[mtmod](mtmod.md#publish-without-the-workflow) has the commands.
