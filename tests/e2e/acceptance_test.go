@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
@@ -187,8 +189,12 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	root, e := filepath.Abs("../..")
 	must(t, e)
 	bin := t.TempDir()
-	mtmod := filepath.Join(bin, "mtmod")
-	helper := filepath.Join(bin, "prepare")
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	mtmod := filepath.Join(bin, "mtmod"+suffix)
+	helper := filepath.Join(bin, "prepare"+suffix)
 	run(t, root, "go", "build", "-o", mtmod, "./cmd/mtmod")
 	run(t, root, "go", "build", "-o", helper, "./examples/inert-mod/prepare.go")
 	first, k1 := materialize(t, root, helper, mtmod, "1.0.0", false)
@@ -236,6 +242,21 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	if pin.Version != "1.0.0" || pin.SHA256 != root1.Artifacts[0].ArchiveSHA256 || pin.ReleaseManifestSHA256 == "" || pin.CompatibilityContractSHA256 == "" || pin.SignatureKey != k1.Keys[0].ID {
 		t.Fatalf("incomplete pins %#v", pin)
 	}
+	t.Run("strict and default compatibility policy", func(t *testing.T) {
+		strict := svc
+		strict.Strict = true
+		p := profile(false)
+		original := read(t, p)
+		if e := strict.Add(ctx, p, selector, commands.Overrides{}); e == nil || !strings.Contains(e.Error(), "compatibility unknown") {
+			t.Fatalf("strict unknown compatibility: %v", e)
+		}
+		if !bytes.Equal(original, read(t, p)) {
+			t.Fatal("strict rejection edited desired state")
+		}
+		normal := svc
+		normal.Strict = false
+		must(t, normal.Add(ctx, p, selector, commands.Overrides{}))
+	})
 	root2 := reg.publish(t, second)
 	before := read(t, project)
 	oldLock := read(t, lockPath)
@@ -349,6 +370,29 @@ func TestCredentialSourcesWithoutReadingHostStore(t *testing.T) {
 			}
 			if tc.env != "" && store.gets != 0 {
 				t.Fatal("read store despite environment precedence")
+			}
+		})
+	}
+}
+
+// A tested game build cannot override a known loader or platform mismatch.
+func TestTestedBuildDoesNotOverrideLoaderOrPlatformConstraints(t *testing.T) {
+	pkg := manifest.PackageManifest{Schema: "motortown/package/v1", ID: "example.constraints", Version: "1.0.0", Engine: manifest.Engine{Game: "MotorTown", Loader: "ue4ss", LoaderVersion: "4.0.0", Platforms: []string{"windows-x86_64"}}, TestedBuilds: []string{"0.7.21-B1194"}}
+	base := manifest.Target{Game: "MotorTown", GameBuild: "0.7.21-B1194", Loader: "ue4ss", LoaderVersion: "4.0.0", Platform: "windows-x86_64"}
+	for _, tc := range []struct {
+		name   string
+		change func(*manifest.Target)
+	}{
+		{"loader", func(v *manifest.Target) { v.Loader = "other" }},
+		{"loader version", func(v *manifest.Target) { v.LoaderVersion = "3.0.0" }},
+		{"platform", func(v *manifest.Target) { v.Platform = "linux-x86_64" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := base
+			tc.change(&target)
+			r := compatibility.Evaluate(pkg, target)
+			if r.Status != compatibility.Incompatible || r.Check(false) != nil || r.Check(true) == nil || r.EligibleForLatestCompatible() {
+				t.Fatalf("mismatch policy %+v", r)
 			}
 		})
 	}
