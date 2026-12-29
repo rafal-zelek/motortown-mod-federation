@@ -80,6 +80,46 @@ func proposedRuntimeTarget(target manifest.Target) manifest.Target {
 	return target
 }
 
+// runtimeMods lists the packages the Lua host starts, in the resolved order.
+func runtimeMods(packages []install.Package) []string {
+	var mods []string
+	for _, pkg := range packages {
+		if pkg.Archive.Manifest.Engine.ModLoader != "" {
+			mods = append(mods, pkg.Archive.Manifest.ID)
+		}
+	}
+	return mods
+}
+
+// runtimeDependencies maps each runtime mod to the runtime mods it needs, also
+// through packages the host does not start.
+func runtimeDependencies(packages []install.Package) map[string][]string {
+	manifests := make(map[string]manifest.PackageManifest, len(packages))
+	for _, pkg := range packages {
+		manifests[pkg.Archive.Manifest.ID] = pkg.Archive.Manifest
+	}
+	result := make(map[string][]string)
+	for _, mod := range runtimeMods(packages) {
+		seen := make(map[string]bool)
+		var visit func(string)
+		visit = func(id string) {
+			for _, dependency := range slices.Sorted(maps.Keys(manifests[id].Dependencies)) {
+				if seen[dependency] {
+					continue
+				}
+				seen[dependency] = true
+				if manifests[dependency].Engine.ModLoader != "" {
+					result[mod] = append(result[mod], dependency)
+				} else {
+					visit(dependency)
+				}
+			}
+		}
+		visit(mod)
+	}
+	return result
+}
+
 func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed bool, result *resolution) error {
 	if !needed {
 		if locked && p.lock.Runtime != nil {
@@ -131,19 +171,17 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	for name, data := range host {
 		files[runtimePrefix+name] = data
 	}
-	var mods []string
 	for _, pkg := range result.packages {
 		if pkg.Archive.Manifest.ID == runtimePackageID {
 			return errors.New("package ID mtmod.runtime is reserved for the shared runtime")
 		}
-		if pkg.Archive.Manifest.Engine.ModLoader != "" {
-			mods = append(mods, pkg.Archive.Manifest.ID)
-		}
 	}
+	mods := runtimeMods(result.packages)
 	index, err := json.Marshal(struct {
-		Version int      `json:"version"`
-		Mods    []string `json:"mods"`
-	}{1, mods})
+		Version      int                 `json:"version"`
+		Mods         []string            `json:"mods"`
+		Dependencies map[string][]string `json:"dependencies,omitempty"`
+	}{1, mods, runtimeDependencies(result.packages)})
 	if err != nil {
 		return err
 	}

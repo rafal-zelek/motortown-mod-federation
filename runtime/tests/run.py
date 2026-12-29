@@ -1,4 +1,4 @@
-"""Lua 5.4 host fixtures; optionally exercise an actual built Companion payload."""
+"""Lua 5.4 host fixtures; optionally smoke-test an actual built mod payload."""
 import argparse
 import json
 from pathlib import Path
@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 from lupa.lua54 import LuaRuntime
 
@@ -53,17 +54,59 @@ LoopInGameThreadWithDelay(10,sample)
     execute("native.lua", root, SCRIPTS, root / "second.dll", root / "bad.dll")
 
 
-def companion_fixture(root, payload):
-    mod = root / "mtmod/mods/rafal.production-export"
-    shutil.copytree(payload, mod)
+def reload_fixture(root):
+    name = "fixture.reload"
+    mod = root / "mtmod/mods" / name
+    (mod / "Scripts").mkdir(parents=True)
+    (mod / "native").mkdir()
+    settings(root, name)
     (mod / "mtmod-runtime.json").write_text(json.dumps({
-        "id": "rafal.production-export", "target": "dedicated", "version": "1.0.0",
-        "entrypoints": {"lua": "Scripts/main.lua", "native": "native/production.dll"},
+        "id": name, "target": "dedicated", "version": "1.0.0",
+        "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
     }))
-    settings(root, "rafal.production-export")
-    for name in ("production-export", "fleet-checkpoints"):
-        (root / "state" / name).mkdir(parents=True)
-    execute("companion.lua", root, SCRIPTS)
+    (mod / "native/sample.dll").write_text("harmless fixture bytes")
+    (mod / "Scripts/state.lua").write_text("return {}\n")
+    (mod / "Scripts/main.lua").write_text("""state = require("state")
+local sample = assert(package.loadlib(mtmod_context.mod_root .. "/native/sample.dll", "fixture_sample"))
+RegisterHook("/Script/Fixture:Call", function() end)
+LoopInGameThreadWithDelay(10, sample)
+LoopInGameThreadWithDelay(20, function() end)
+""")
+    execute("reload.lua", root.as_posix(), SCRIPTS)
+
+
+def recipe_settings(fields):
+    """Defaults of a recipe's [config] tables; a table with a type is one setting."""
+    return {
+        name: field["default"] if isinstance(field.get("type"), str) else recipe_settings(field)
+        for name, field in fields.items()
+    }
+
+
+def mod_fixture(root, payload, recipe_file, every_feature):
+    """Smoke test of any built mod payload, described only by its release recipe."""
+    recipe = tomllib.loads(recipe_file.read_text())
+    name = recipe["mod"]["id"]
+    mod = root / "mtmod/mods" / name
+    shutil.copytree(payload, mod)
+    descriptor = {
+        "id": name, "target": "dedicated", "version": recipe["mod"]["version"],
+        "entrypoints": recipe["entrypoints"],
+    }
+    if "native_reload" in recipe:
+        descriptor["native_reload"] = recipe["native_reload"]
+    (mod / "mtmod-runtime.json").write_text(json.dumps(descriptor))
+    (root / "mtmod/control").mkdir(parents=True)
+    (root / "mtmod/config").mkdir()
+    (root / "mtmod/data" / name).mkdir(parents=True)
+    (root / f"mtmod/config/{name}.json").write_text(json.dumps({
+        "features": {
+            key: every_feature or field["default"] for key, field in recipe.get("features", {}).items()
+        },
+        "config": recipe_settings(recipe.get("config", {})),
+    }))
+    (root / "mtmod/runtime-index.json").write_text(json.dumps({"version": 1, "mods": [name]}))
+    execute("mod.lua", root.as_posix(), SCRIPTS, name)
 
 
 def startup_fixture(root, hot_reload):
@@ -111,15 +154,65 @@ def loader_fixture(root):
     execute("loaders.lua", root, SCRIPTS)
 
 
+def isolation_fixture(root):
+    healthy = """RegisterHook("/Script/Fixture:Call", function() end)
+LoopInGameThreadWithDelay(10, function() end)
+"""
+    mods = {
+        "good.first": healthy,
+        "bad.load": """leaked = true
+RegisterHook("/Script/Fixture:Call", function() end)
+assert(io.open(mtmod_context.data_root .. "/absent/file", "rb"), "cannot open fixture data")
+""",
+        "bad.native": 'assert(package.loadlib(mtmod_context.mod_root .. "/other.dll", "x"))',
+        # The hook and the first timer are live before the second timer fails.
+        "bad.start": healthy + "LoopInGameThreadWithDelay(13, function() end)\n",
+        "dependent.direct": healthy,
+        "dependent.indirect": healthy,
+        "bad.hook": 'RegisterHook("/Script/Fixture:Refused", function() end)',
+        "good.optional": """local ok, why = pcall(RegisterHook, "/Script/Fixture:Refused", function() end)
+assert(not ok)
+refusal = why
+""" + healthy,
+        "good.dependent": healthy,
+        "good.last": healthy,
+    }
+    (root / "mtmod/control").mkdir(parents=True)
+    (root / "mtmod/config").mkdir()
+    for name, source in mods.items():
+        mod = root / "mtmod/mods" / name
+        (mod / "Scripts").mkdir(parents=True)
+        (mod / "mtmod-runtime.json").write_text(json.dumps({
+            "id": name, "target": "dedicated", "version": "1.0.0",
+            "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
+        }))
+        (mod / "Scripts/main.lua").write_text(source)
+        (root / f"mtmod/config/{name}.json").write_text('{"features":{},"config":{}}')
+    (root / "mtmod/data/good.first").mkdir(parents=True)
+    (root / "mtmod/runtime-index.json").write_text(json.dumps({
+        "version": 1, "mods": list(mods), "dependencies": {
+            "dependent.direct": ["bad.load"],
+            "dependent.indirect": ["dependent.direct"],
+            "good.dependent": ["good.first"],
+        },
+    }))
+    execute("isolation.lua", root.as_posix(), SCRIPTS)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--companion-dist", type=Path)
+    parser.add_argument("--mod-dist", "--companion-dist", type=Path, help="built mod payload directory")
+    parser.add_argument("--mod-recipe", type=Path, help="the payload's release recipe (TOML)")
     args = parser.parse_args()
+    if bool(args.mod_dist) != bool(args.mod_recipe):
+        parser.error("--mod-dist and --mod-recipe go together")
     for hot_reload in (False, True):
         with tempfile.TemporaryDirectory() as work:
             startup_fixture(Path(work), hot_reload)
     with tempfile.TemporaryDirectory() as work:
         loader_fixture(Path(work))
+    with tempfile.TemporaryDirectory() as work:
+        isolation_fixture(Path(work))
     # native_fixture builds its libraries with GCC/Clang flags. A missing
     # compiler elsewhere stays a failure.
     if sys.platform == "win32":
@@ -127,8 +220,11 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory() as work:
             native_fixture(Path(work))
-    if args.companion_dist:
-        with tempfile.TemporaryDirectory() as work:
-            companion_fixture(Path(work), args.companion_dist)
+    with tempfile.TemporaryDirectory() as work:
+        reload_fixture(Path(work))
+    if args.mod_dist:
+        for every_feature in (False, True):
+            with tempfile.TemporaryDirectory() as work:
+                mod_fixture(Path(work), args.mod_dist, args.mod_recipe, every_feature)
     else:
-        print("SKIPPED companion.lua: no --companion-dist payload given")
+        print("SKIPPED mod.lua: no --mod-dist payload given")

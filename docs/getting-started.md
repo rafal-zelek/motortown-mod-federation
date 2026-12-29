@@ -94,6 +94,19 @@ credential values out of the lock and ownership metadata. Secret
 destinations use mode `0600` on POSIX. Protect these paths with the target
 directory's ACL on Windows. The settings remain after uninstall.
 
+### Mod data
+
+Each mod that runs on the shared runtime keeps its persistent files in
+`<game-root>/mtmod/data/<mod-id>/`. `mtpm` creates the directory, and every
+`mtpm install` recreates it if it is missing. The account running the game
+server needs write access to it; adjust ownership if `mtpm` runs as another
+user. It must be a real directory, not a symbolic link.
+
+The content belongs to you and the mod. `update`, `remove`, `uninstall` and
+`prune` neither change nor delete it, `doctor` does not report it, and a later
+install reuses it. To back it up, stop the server and copy `mtmod/data`. To
+discard a removed mod's data, delete `mtmod/data/<mod-id>` yourself.
+
 - `verify` checks signatures, archives, configuration and security policy.
 - `plan` also previews target ownership changes without applying them.
 - `update --check` and `outdated` report available versions.

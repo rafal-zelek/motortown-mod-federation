@@ -193,6 +193,29 @@ func (tx *Transaction) Prepare(packages []Package, remove []string, index owners
 	return updated, warnings, err
 }
 
+// EnsureDataDirs creates the missing data directory of each mod. The content
+// belongs to the mod and the operator: mtpm never claims, changes or removes it.
+func (tx *Transaction) EnsureDataDirs(ids []string) error {
+	if tx.lock == nil {
+		return fmt.Errorf("transaction is closed")
+	}
+	for _, id := range ids {
+		if strings.Contains(id, "/") {
+			return fmt.Errorf("invalid mod id %q", id)
+		}
+		target, err := ownership.SafePath(tx.root, ownership.DataRoot+"/"+id)
+		if err != nil {
+			return err
+		}
+		// Same mode as the directories created for mtmod/config. An existing
+		// directory keeps the mode its operator gave it.
+		if err := os.MkdirAll(target, 0755); err != nil {
+			return fmt.Errorf("data directory of %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
 // HasPackageChanges reports whether the prepared transaction changes package
 // files, before caller-supplied profile metadata is added at commit.
 func (tx *Transaction) HasPackageChanges() (bool, error) {

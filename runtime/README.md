@@ -4,20 +4,56 @@
 The installer merges the `MTModHost : 1` registration and its owned settings,
 installs the pinned official UE4SS release, and creates game-root
 `mtmod/control` before first boot. Runtime version is 1.0.0,
-management protocol major is 1. Index and effective JSON are authoritative;
-missing/invalid input fails startup instead of silently running no mods.
+management protocol major is 1; `lua/host.lua` declares both and the Go side
+reads them from it. A missing or invalid index stops the host instead of
+silently running no mods.
 
 The index is `mtmod/runtime-index.json`, `{ "version": 1, "mods": ["id"] }`,
-in dependency order. Each mod has `mtmod/mods/id/mtmod-runtime.json` and one
+in dependency order, with an optional `"dependencies": { "id": ["id"] }` naming
+the runtime mods each one needs. Each mod has `mtmod/mods/id/mtmod-runtime.json` and one
 `mtmod/config/id.json`. The host supplies an isolated `_G`, module cache and
-`require`, with `mtmod_context.features`, `.config`, `.mod_root`, `.game_root`,
-`.runtime_root`, `.version`, `.protocol`. Paths supplied to Lua are Wine-visible;
-this dedicated deployment uses `Z:/runtime` for telemetry/checkpoint data.
-Isolation separates cooperative mods' globals/module caches; it is not a
-security sandbox for malicious trusted code.
+`require`. Isolation separates cooperative mods' globals/module caches; it is
+not a security sandbox for malicious trusted code.
+
+### `mtmod_context`
+
+| Field | Value |
+| --- | --- |
+| `features`, `config` | the mod's effective settings from `mtmod/config/id.json` |
+| `mod_root` | `GAME_ROOT/mtmod/mods/id`, the installed package; replaced on update |
+| `data_root` | `GAME_ROOT/mtmod/data/id`, the mod's own persistent files |
+| `game_root` | the game server root |
+| `runtime_version` | version of this runtime contract, not of the mod package |
+| `protocol` | management protocol major |
+
+Paths use forward slashes without a trailing slash, as the game process sees
+them (Wine-visible under Wine). The host derives `GAME_ROOT` from the location of
+its own `main.lua`, so no path is configured.
+
+`mtpm` creates `data_root`; the host does not, and plain Lua cannot create
+directories, so only files directly inside it can be assumed to be writable.
+The directory can be missing (an operator deleted it) or not writable by the
+server account. The mod still starts and should treat every IO error there as
+non-fatal.
+
+### Failure isolation
+
+A mod that raises while loading or while its registrations are activated is
+logged once (`[MTModHost] mod ID is inactive: ...` in `UE4SS.log`), left
+inactive, and its hooks and timers are released. Mods that depend on it stay
+inactive too. All other mods run. This covers Lua errors only: a crash inside a
+native library or an endless loop still affects the whole server, and a loaded
+library is not unloaded.
+
+`RegisterHook` registers immediately, also at load, so a refusal raises inside
+the mod's call and `pcall` handles it. The callbacks do nothing until the mod is
+active. Timers and `ExecuteInGameThread` requested at load are held until
+activation; a refusal there fails the mod's activation. Once the mod is active,
+every registration raises inside the call.
 
 With `hot_reload = true`, the host polls local operator requests on the game thread.
-Candidate hooks/timers are held until startup succeeds. Activation disables the
+A candidate's timers are held and its hooks stay silent until startup succeeds.
+Activation disables the
 old owner, registers the new owner, then cancels/unregisters old callbacks.
 Registration failure disables/cancels the partial candidate and restores the
 prior active owner. Unsupported registration APIs fail explicitly. The current
@@ -77,12 +113,16 @@ Offline checks (Lua 5.4 via `lupa`, ordinary native shared libraries):
 
 ```sh
 go test ./runtime ./cmd/mtmod
-uv run --with lupa python runtime/tests/run.py --companion-dist PATH_TO_BUILT_PAYLOAD
+uv run --with lupa python runtime/tests/run.py
+# optional smoke test of any built mod payload
+uv run --with lupa python runtime/tests/run.py --mod-dist PAYLOAD_DIR --mod-recipe RECIPE.toml
 ```
 
 The native fixture loads two harmless actual shared libraries and checks a
-missing-export rollback twice. The Companion fixture executes its actual built
-Lua payload with UE4SS API test doubles; it checks separate require caches,
-callback staging/release, partial-registration rollback, malformed/protocol
-requests and native refusal without opt-in. These checks do not establish
-in-game UE4SS/Wine execution or billing.
+missing-export rollback twice. The other fixtures are built-in neutral mods with
+UE4SS API test doubles: separate require caches, staged ownership, rollback,
+malformed and mismatched requests, native refusal without opt-in and per-mod
+failure isolation. The smoke test loads, activates, reloads and unloads the given
+payload with its recipe defaults and again with every feature on, in an empty
+game world, and requires at least one hook or timer. These checks do not
+establish in-game UE4SS/Wine execution or billing.

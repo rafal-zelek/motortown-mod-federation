@@ -464,6 +464,7 @@ func TestRuntimeIndexRetainsResolvedDependencyOrder(t *testing.T) {
 	for _, id := range []string{"z.dependency", "a.dependent"} {
 		result.packages = append(result.packages, install.Package{Archive: install.VerifiedArchive{Manifest: manifest.PackageManifest{ID: id, Engine: manifest.Engine{ModLoader: "1.x"}}}})
 	}
+	result.packages[1].Archive.Manifest.Dependencies = map[string]string{"z.dependency": "1.0.0"}
 	if err := svc.resolveRuntime(t.Context(), &p, false, true, &result); err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +483,7 @@ func TestRuntimeIndexRetainsResolvedDependencyOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(raw) != "{\"version\":1,\"mods\":[\"z.dependency\",\"a.dependent\"]}\n" {
+	if string(raw) != "{\"version\":1,\"mods\":[\"z.dependency\",\"a.dependent\"],\"dependencies\":{\"a.dependent\":[\"z.dependency\"]}}\n" {
 		t.Fatalf("dependency order lost: %s", raw)
 	}
 	control, err := reader.Open("mtmod/control/.keep")

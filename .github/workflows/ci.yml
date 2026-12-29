@@ -47,7 +47,7 @@ jobs:
         with:
           persist-credentials: false
       # lupa embeds Lua 5.4; native.lua builds its fixture libraries with the
-      # runner's c++. The Companion fixture needs a payload built elsewhere.
+      # runner's c++. The --mod-dist smoke test needs a payload built elsewhere.
       - run: |
           python3 -m venv "$RUNNER_TEMP/lua-tests"
           "$RUNNER_TEMP/lua-tests/bin/pip" install --only-binary=:all: lupa==2.9
