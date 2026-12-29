@@ -199,7 +199,7 @@ func TestMetadataPreconditionProtectsTarget(t *testing.T) {
 	wantFile(t, desired, "operator edit")
 }
 
-func TestRejectTargetSymlinkAndMultipleBinaryMappings(t *testing.T) {
+func TestRejectTargetSymlinkAndOverlappingMappings(t *testing.T) {
 	root, outside := temp(t), temp(t)
 	if err := os.Symlink(outside, filepath.Join(root, "mods")); err != nil {
 		t.Fatal(err)
@@ -213,10 +213,13 @@ func TestRejectTargetSymlinkAndMultipleBinaryMappings(t *testing.T) {
 		t.Fatal("symlinked target accepted")
 	}
 	absent(t, filepath.Join(outside, "file"))
-	second := manifest.ManagedPath{Source: "file", Target: "other/file", Strategy: ownership.File}
-	pkg = fixture(t, "test.a", []manifest.ManagedPath{mapping, second}, files)
-	if _, err := Apply(ctx, pkg, target, ConfigValues{}); err == nil || !strings.Contains(err.Error(), "multiple independently managed binary roots") {
-		t.Fatalf("cross-root package: %v", err)
+	directory := manifest.ManagedPath{Source: "payload", Target: "other", Strategy: ownership.Directory}
+	child := manifest.ManagedPath{Source: "file", Target: "other/file", Strategy: ownership.File}
+	pkg = fixture(t, "test.a", []manifest.ManagedPath{directory, child}, map[string]string{
+		"payload/file": "directory payload", "file": "independent payload",
+	})
+	if _, err := Apply(ctx, pkg, target, ConfigValues{}); err == nil || !strings.Contains(err.Error(), "overlapping managed target") {
+		t.Fatalf("nested mappings: %v", err)
 	}
 }
 
@@ -281,4 +284,73 @@ func TestBinaryPreconditionProtectsOperatorChanges(t *testing.T) {
 		t.Fatal("changed binary tree overwritten")
 	}
 	wantFile(t, file, "operator edit")
+}
+
+func TestInstallEffectiveConfigWithDisjointMappings(t *testing.T) {
+	root := temp(t)
+	target := Target{Root: root}
+	ctx := context.Background()
+	const id = "test.config"
+	const configPath = "mtmod/config/" + id + ".json"
+	const schema = `{"type":"object","properties":{"network":{"type":"object","properties":{"port":{"type":"integer"},"host":{"type":"string"}}}}}`
+	configFile := filepath.Join(root, configPath)
+	put(t, configFile, `{"operator":true}`)
+	pkg := manifest.PackageManifest{
+		Schema: "motortown/package/v1", ID: id, Version: "1.0.0", Engine: manifest.Engine{Game: "MotorTown"},
+		Features: map[string]manifest.Feature{"logging": {Type: "boolean", Default: true}, "debug": {Type: "boolean"}},
+		Config: manifest.PackageConfig{
+			Schema: "config/schema.json", SchemaSHA256: ownership.Hash([]byte(schema)), Defaults: "config/defaults.toml",
+			Render: []manifest.ConfigRender{{Path: configPath, Format: "json", Keys: map[string]string{
+				"/config": "config:", "/features": "feature.",
+			}}},
+		},
+		ManagedPaths: []manifest.ManagedPath{
+			{Source: "payload", Target: "ue4ss/Mods/Sample", Strategy: ownership.Directory},
+			{Source: "wrapper", Target: "sample-wrapper", Strategy: ownership.File},
+			{Source: "config/effective.json", Target: configPath, Strategy: ownership.JSONKeys, Keys: []string{"/config", "/features"}},
+		},
+	}
+	path, artifact := writeArchive(t, pkg, map[string]string{
+		"payload/Scripts/main.lua": "-- sample",
+		"wrapper":                  "wrapper",
+		"config/schema.json":       schema,
+		"config/defaults.toml":     "[network]\nport = 1000\nhost = 'localhost'\n",
+		"config/effective.json":    `{"features":{},"config":{}}`,
+	})
+	artifact.ConfigSchema = &manifest.ReleaseAsset{Asset: pkg.Config.Schema, Size: int64(len(schema)), SHA256: pkg.Config.SchemaSHA256}
+	verified, err := VerifyArchive(path, artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := Apply(ctx, verified, target, ConfigValues{
+		Values:   map[string]any{"network": map[string]any{"port": 2468}},
+		Features: map[string]bool{"debug": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "ue4ss/Mods/Sample/Scripts/main.lua")
+	wrapper := filepath.Join(root, "sample-wrapper")
+	wantFile(t, script, "-- sample")
+	wantFile(t, wrapper, "wrapper")
+	wantFile(t, configFile, `{
+  "config": {
+    "network": {
+      "host": "localhost",
+      "port": 2468
+    }
+  },
+  "features": {
+    "debug": true,
+    "logging": true
+  },
+  "operator": true
+}
+`)
+	if err := Uninstall(ctx, index, target); err != nil {
+		t.Fatal(err)
+	}
+	absent(t, script)
+	absent(t, wrapper)
+	wantFile(t, configFile, "{\n  \"operator\": true\n}\n")
 }

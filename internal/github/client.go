@@ -2,6 +2,7 @@
 package github
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,7 @@ type session struct {
 	apiOrigin *url.URL
 	repoPath  string
 	token     string
+	bundle    *zip.Reader
 }
 
 func (s session) get(ctx context.Context, endpoint, accept string, redirects bool) (io.ReadCloser, error) {
@@ -88,7 +90,7 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 		host := strings.ToLower(next.URL.Hostname())
 		sameOrigin := next.URL.Scheme == s.apiOrigin.Scheme && strings.EqualFold(next.URL.Host, s.apiOrigin.Host)
 		gitHubStorage := next.URL.Scheme == "https" && next.URL.Port() == "" &&
-			(host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" || host == "github-releases.githubusercontent.com")
+			(host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" || host == "github-releases.githubusercontent.com" || strings.HasSuffix(host, ".blob.core.windows.net"))
 		localFixture := s.apiOrigin.Scheme == "http" && next.URL.Scheme == "http" && loopback(host)
 		if next.URL.User != nil || (!sameOrigin && !gitHubStorage && !localFixture) {
 			return errors.New("invalid GitHub asset redirect destination")
@@ -112,6 +114,12 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 	}
 	if response.StatusCode != http.StatusOK {
 		response.Body.Close()
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("GitHub HTTP status %d: access denied; set MOTORTOWN_GITHUB_TOKEN with repository Actions read permission and authorize repository/SSO access", response.StatusCode)
+		}
+		if response.StatusCode == http.StatusGone {
+			return nil, errors.New("GitHub CI artifact expired or deleted; publish a durable release or rebuild and lock a new artifact")
+		}
 		if response.StatusCode == http.StatusNotFound {
 			return nil, errNotFound
 		}
@@ -134,6 +142,9 @@ func (s session) json(ctx context.Context, endpoint string, target any) error {
 }
 
 func (s session) download(ctx context.Context, r release, name string) (io.ReadCloser, error) {
+	if s.bundle != nil {
+		return s.bundle.Open(name)
+	}
 	a, err := r.asset(name)
 	if err != nil {
 		return nil, err

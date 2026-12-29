@@ -27,6 +27,7 @@ type ReleaseSource interface {
 }
 
 type Service struct {
+	RuntimeFiles  func(context.Context, string, string, string) (map[string][]byte, error)
 	Source        ReleaseSource
 	VT            *vt.Client
 	VTKey         credentials.Secret

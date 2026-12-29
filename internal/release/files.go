@@ -18,12 +18,21 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
+func signingKeyFile(filename string) (string, error) {
+	envFile := os.Getenv("MTMOD_SIGNING_KEY_FILE")
+	if os.Getenv("MTMOD_SIGNING_KEY_PEM") != "" && (filename != "" || envFile != "") {
+		return "", errors.New("MTMOD_SIGNING_KEY_PEM cannot be combined with --key-file or MTMOD_SIGNING_KEY_FILE")
+	}
+	return fallback(filename, envFile), nil
+}
+
 func readKey(filename string) ([]byte, error) {
-	if filename == "" {
-		filename = os.Getenv("MTMOD_SIGNING_KEY_FILE")
+	filename, err := signingKeyFile(filename)
+	if err != nil {
+		return nil, err
 	}
 	if filename == "" {
-		return nil, nil
+		return []byte(os.Getenv("MTMOD_SIGNING_KEY_PEM")), nil
 	}
 	key, err := os.ReadFile(filename)
 	if err != nil {
@@ -81,7 +90,7 @@ func Sign(directory string, spec CreatorRelease, keyFile string) error {
 	}
 	defer clear(key)
 	if len(key) == 0 {
-		return fmt.Errorf("release sign requires --key-file or MTMOD_SIGNING_KEY_FILE")
+		return fmt.Errorf("release sign requires --key-file, MTMOD_SIGNING_KEY_FILE or MTMOD_SIGNING_KEY_PEM")
 	}
 	signature, err := sign(&root, spec, key)
 	if err != nil {

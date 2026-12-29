@@ -47,3 +47,47 @@ func TestSchemaCannotFetchRemoteRefs(t *testing.T) {
 		t.Fatalf("unexpected validation: %v", err)
 	}
 }
+
+func TestRenderNestedConfigPaths(t *testing.T) {
+	schema := []byte(`{"type":"object"}`)
+	pkg := manifest.PackageManifest{ID: "test.config", Config: manifest.PackageConfig{
+		Schema: "config/schema.json", SchemaSHA256: ownership.Hash(schema),
+		Render: []manifest.ConfigRender{{Path: "mtmod/config/test.config.json", Format: "json", Keys: map[string]string{
+			"/config/a": "network.port",
+			"/config/b": "network.host",
+			"/config/c": "config:/network/dotted.key/~0~1",
+		}}},
+	}}
+	values := DependencyConfig{Schema: schema, Values: map[string]any{
+		"network.port": 1234,
+		"network":      map[string]any{"port": 2468, "host": "localhost", "dotted.key": map[string]any{"~/": true}},
+	}}
+	files, err := Render(pkg, values, manifest.Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := ownership.ParseShared(ownership.JSONKeys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range files[0].Edits {
+		if err := doc.Set(edit.Key, edit.Value, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := doc.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{
+  "config": {
+    "a": 1234,
+    "b": "localhost",
+    "c": true
+  }
+}
+`
+	if string(data) != want {
+		t.Fatalf("effective config = %s, want %s", data, want)
+	}
+}

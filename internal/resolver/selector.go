@@ -35,8 +35,8 @@ func ParseSourceURL(raw string) (SourceSelector, error) {
 		return source, errors.New("source URL cannot contain escapes, queries or fragments")
 	}
 	repositoryAndPath, version, found := strings.Cut(raw, "@")
-	if !found || (version != Latest && version != LatestCompatible && !IsExactVersion(version)) {
-		return source, errors.New("source URL requires an exact SemVer, latest or latest-compatible selector")
+	if !found || (version != Latest && version != LatestCompatible && !IsExactVersion(version) && !IsCommit(version)) {
+		return source, errors.New("source URL requires an exact SemVer, full 40-character commit SHA, latest or latest-compatible selector")
 	}
 	parsed, err := url.Parse(repositoryAndPath)
 	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Host, "github.com") || parsed.User != nil {
@@ -109,3 +109,6 @@ func SelectSourceArtifacts(root manifest.ReleaseRoot, source SourceSelector) ([]
 	}
 	return results, nil
 }
+
+// IsCommit accepts only a complete lowercase Git commit object ID.
+func IsCommit(value string) bool { return regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(value) }

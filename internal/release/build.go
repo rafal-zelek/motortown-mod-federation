@@ -280,7 +280,7 @@ func validateInput(spec CreatorRelease, input, output string) error {
 
 func prepare(spec CreatorRelease, directory, previousOverride string) (prepared, error) {
 	built := prepared{root: manifest.ReleaseRoot{
-		Schema: 1, Release: spec.Release.Version, Repository: spec.Release.Repository, Tag: spec.Release.Tag, Commit: spec.Release.Commit,
+		Schema: 1, Release: fallback(spec.productVersion, spec.Release.Version), Repository: spec.Release.Repository, Tag: spec.Release.Tag, Commit: spec.Release.Commit,
 	}}
 	names := make(map[string]bool)
 	reserve := func(name string) error {
@@ -355,6 +355,28 @@ func prepare(spec CreatorRelease, directory, previousOverride string) (prepared,
 			if old.ID == pkg.ID {
 				if _, err := compatibility.CompareContract(old, pkg); err != nil {
 					return built, fmt.Errorf("package %s: %w", pkg.ID, err)
+				}
+				if old.Version == pkg.Version && spec.previousArchives[item.PackagePath] != "" {
+					same, err := equivalentPackageArchives(path, spec.previousArchives[item.PackagePath])
+					if err != nil {
+						return built, err
+					}
+					if !same {
+						return built, fmt.Errorf("package %s version %s differs from the signed previous package; bump [mod].version", pkg.ID, pkg.Version)
+					}
+					// Reuse the signed archive so repeated product releases preserve the
+					// exact package bytes, including ZIP metadata.
+					if err := os.Remove(path); err != nil {
+						return built, err
+					}
+					if err := copyAsset(spec.previousArchives[item.PackagePath], path); err != nil {
+						return built, err
+					}
+					artifact, _, _, err = examine(path, item.ManifestPath)
+					if err != nil {
+						return built, err
+					}
+					artifact.PackagePath = item.PackagePath
 				}
 				overrideMatched = true
 			} else if !sharedPrevious {

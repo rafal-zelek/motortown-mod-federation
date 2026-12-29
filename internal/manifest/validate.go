@@ -4,11 +4,18 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Masterminds/semver/v3"
 )
 
 func validatePackage(pkg PackageManifest) error {
 	if err := ValidateExactVersion(pkg.Version); err != nil {
 		return fmt.Errorf("version: %w", err)
+	}
+	if pkg.Engine.ModLoader != "" {
+		if _, err := semver.NewConstraint(pkg.Engine.ModLoader); err != nil {
+			return fmt.Errorf("engine.mod_loader: invalid SemVer range: %w", err)
+		}
 	}
 	if pkg.Engine.LoaderVersion != "" {
 		if pkg.Engine.Loader == "" {

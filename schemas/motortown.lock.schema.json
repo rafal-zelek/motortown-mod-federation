@@ -42,6 +42,10 @@
         },
         "root": {
           "type": "string"
+        },
+        "mod_loader_version": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -78,7 +82,7 @@
           },
           "url": {
             "type": "string",
-            "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/releases/download/[^?#]+$"
+            "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/(releases/download/[^?#]+|actions/artifacts/[1-9][0-9]*)$"
           },
           "release_manifest_sha256": {
             "type": "string",
@@ -166,6 +170,46 @@
           "compatibility_contract_sha256"
         ]
       }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protocol": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "flavor": {
+          "type": "string",
+          "enum": [
+            "dev"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "vendor_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vendor_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "version",
+        "protocol",
+        "flavor",
+        "sha256",
+        "vendor_version",
+        "vendor_sha256"
+      ]
     }
   },
   "required": [

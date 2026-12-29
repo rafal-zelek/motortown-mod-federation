@@ -1,0 +1,76 @@
+"""Lua 5.4 host fixtures; optionally exercise an actual built Companion payload."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from lupa.lua54 import LuaRuntime
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "lua"
+TESTS = Path(__file__).resolve().parent
+
+
+def execute(name, *arguments):
+    runtime = LuaRuntime()
+    runtime.globals().arg = runtime.table_from([str(value) for value in arguments])
+    runtime.execute((TESTS / name).read_text())
+
+
+def settings(root, name):
+    (root / "mtmod/config").mkdir(parents=True, exist_ok=True)
+    (root / f"mtmod/config/{name}.json").write_text(json.dumps({
+        "features": {"resume": False, "auto_repair": True},
+        "config": {"auto_repair": {"threshold": 0.2}},
+    }))
+    (root / "mtmod/control").mkdir(parents=True)
+
+
+def native_fixture(root):
+    name = "fixture.sampler"
+    mod = root / "mtmod/mods" / name
+    (mod / "Scripts").mkdir(parents=True)
+    (mod / "native").mkdir()
+    settings(root, name)
+    (mod / "mtmod-runtime.json").write_text(json.dumps({
+        "id": name, "target": "dedicated", "version": "1.0.0",
+        "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
+        "native_reload": {"contract": "stateless-sampler-v1", "symbol": "mt_production_sample"},
+    }))
+    (mod / "Scripts/main.lua").write_text('''local sample=assert(package.loadlib(
+    mtmod_context.mod_root.."/native/sample.dll","mt_production_sample"))
+LoopInGameThreadWithDelay(10,sample)
+''')
+    for label, symbol in (("first", "mt_production_sample"), ("second", "mt_production_sample"), ("bad", "wrong_export")):
+        source = root / f"{label}.cpp"
+        source.write_text('#include <cstdio>\nextern "C" int ' + symbol + '(void*) {'
+            'FILE* f=fopen(' + json.dumps(str(root / "marker")) + ',"w");'
+            'if(f){fputs("' + label + '",f);fclose(f);}return 0;}')
+        subprocess.run(["c++", "-shared", "-fPIC", str(source), "-o", str(root / f"{label}.dll")], check=True)
+    shutil.copyfile(root / "first.dll", mod / "native/sample.dll")
+    execute("native.lua", root, SCRIPTS, root / "second.dll", root / "bad.dll")
+
+
+def companion_fixture(root, payload):
+    mod = root / "mtmod/mods/rafal.production-export"
+    shutil.copytree(payload, mod)
+    (mod / "mtmod-runtime.json").write_text(json.dumps({
+        "id": "rafal.production-export", "target": "dedicated", "version": "1.0.0",
+        "entrypoints": {"lua": "Scripts/main.lua", "native": "native/production.dll"},
+    }))
+    settings(root, "rafal.production-export")
+    for name in ("production-export", "fleet-checkpoints"):
+        (root / "state" / name).mkdir(parents=True)
+    execute("companion.lua", root, SCRIPTS)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--companion-dist", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as work:
+        native_fixture(Path(work))
+    if args.companion_dist:
+        with tempfile.TemporaryDirectory() as work:
+            companion_fixture(Path(work), args.companion_dist)

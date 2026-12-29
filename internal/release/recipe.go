@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,11 +20,14 @@ const creatorRecipeSchema = "motortown/creator/v1"
 
 type RecipeOptions struct {
 	Version, Tag, Commit, Keyring, PreviousRelease, VT, KeyFile, OutputDir string
+	ProductVersion                                                         string
+	Snapshot                                                               bool
 }
 
 type creatorRecipe struct {
-	Schema  string `toml:"schema"`
-	Release struct {
+	declarative *declarativeRecipe
+	Schema      string `toml:"schema"`
+	Release     struct {
 		Repository string `toml:"repository"`
 		Version    string `toml:"version"`
 		TagPrefix  string `toml:"tag_prefix"`
@@ -53,10 +55,11 @@ type recipePackage struct {
 }
 
 type recipeFile struct {
-	Input    string   `toml:"input"`
-	AlsoFrom []string `toml:"also_from"`
-	Source   string   `toml:"source"`
-	Target   string   `toml:"target"`
+	Input               string   `toml:"input"`
+	AlsoFrom            []string `toml:"also_from"`
+	Source              string   `toml:"source"`
+	Target              string   `toml:"target"`
+	preserveDirectories bool
 }
 
 func (spec CreatorRelease) RecipeInputDir() string {
@@ -90,7 +93,7 @@ func LoadCreatorRecipe(filename, inputDir string, opts RecipeOptions) (CreatorRe
 	if err != nil {
 		return spec, nil, err
 	}
-	previous, err := previousPackages(opts.PreviousRelease, spec.Release.Repository, spec.Release.Version, ring)
+	previous, err := previousPackages(opts.PreviousRelease, spec.Release.Repository, spec.Release.Version, ring, &spec)
 	if err != nil {
 		return spec, nil, err
 	}
@@ -118,6 +121,15 @@ func readCreatorRecipe(filename string) (creatorRecipe, error) {
 		return creatorRecipe{}, err
 	}
 	var recipe creatorRecipe
+	var header struct {
+		Mod map[string]any `toml:"mod"`
+	}
+	if err := toml.Unmarshal(data, &header); err != nil {
+		return creatorRecipe{}, fmt.Errorf("creator recipe: %w", err)
+	}
+	if header.Mod != nil {
+		return readDeclarativeRecipe(filename, data)
+	}
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&recipe); err != nil {
 		return creatorRecipe{}, fmt.Errorf("creator recipe: %w", err)
 	}
@@ -128,10 +140,12 @@ func readCreatorRecipe(filename string) (creatorRecipe, error) {
 }
 
 type RecipeHistory struct {
-	Repository string
-	TagPrefix  string
-	Version    string
-	Keyring    *signing.Keyring
+	Repository  string
+	TagPrefix   string
+	Version     string
+	Keyring     *signing.Keyring
+	PackageID   string
+	PackagePath string
 }
 
 // LoadRecipeHistory reads only the inputs needed to discover a signed baseline.
@@ -152,7 +166,12 @@ func LoadRecipeHistory(filename, version, keyringPath string) (RecipeHistory, er
 	if ring == nil {
 		return RecipeHistory{}, errors.New("release baseline requires a trusted --keyring or signing.keyring")
 	}
-	return RecipeHistory{spec.Release.Repository, fallback(recipe.Release.TagPrefix, "v"), spec.Release.Version, ring}, nil
+	history := RecipeHistory{Repository: spec.Release.Repository, TagPrefix: fallback(recipe.Release.TagPrefix, "v"), Version: spec.Release.Version, Keyring: ring}
+	if recipe.declarative != nil {
+		history.PackageID = recipe.Packages[0].Manifest.ID
+		history.PackagePath = recipe.Packages[0].Path
+	}
+	return history, nil
 }
 
 func (r creatorRecipe) releaseIdentity(spec *CreatorRelease, version string) error {
@@ -172,12 +191,12 @@ func (r creatorRecipe) releaseIdentity(spec *CreatorRelease, version string) err
 
 func (r creatorRecipe) releaseSpec(spec *CreatorRelease, recipeDir, inputDir string, opts RecipeOptions) error {
 	spec.Schema = "motortown/release/v1"
+	spec.productVersion = opts.ProductVersion
 	if err := r.releaseIdentity(spec, opts.Version); err != nil {
 		return err
 	}
 	spec.Release.Tag = fallback(opts.Tag, fallback(r.Release.TagPrefix, "v")+spec.Release.Version)
-	head, err := exec.Command("git", "-C", recipeDir, "rev-parse", "--verify", "HEAD").Output()
-	commit := strings.TrimSpace(string(head))
+	commit, err := CheckoutCommit(recipeDir)
 	if err != nil && opts.Commit == "" {
 		return fmt.Errorf("cannot determine checkout revision; pass --commit with the source commit: %w", err)
 	}
@@ -220,6 +239,17 @@ func (r creatorRecipe) keyring(spec *CreatorRelease, recipeDir, override string)
 		filename = filepath.Join(recipeDir, filepath.FromSlash(r.Signing.Keyring))
 	}
 	if filename == "" {
+		filename = os.Getenv("MTMOD_TRUSTED_KEYRING")
+	}
+	if filename == "" {
+		candidate := filepath.Join(recipeDir, "keyring.json")
+		if _, err := os.Stat(candidate); err == nil {
+			filename = candidate
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if filename == "" {
 		return nil, nil
 	}
 	ring, err := signing.LoadKeyring(filename)
@@ -244,7 +274,7 @@ func (r creatorRecipe) keyring(spec *CreatorRelease, recipeDir, override string)
 	return ring, nil
 }
 
-func previousPackages(directory, repo, version string, ring *signing.Keyring) (map[string]manifest.PackageManifest, error) {
+func previousPackages(directory, repo, version string, ring *signing.Keyring, spec *CreatorRelease) (map[string]manifest.PackageManifest, error) {
 	if directory == "" {
 		return nil, nil
 	}
@@ -258,20 +288,27 @@ func previousPackages(directory, repo, version string, ring *signing.Keyring) (m
 	if !strings.EqualFold(verified.Root.Repository, repo) {
 		return nil, fmt.Errorf("previous release belongs to a different repository")
 	}
-	baseline, err := semver.StrictNewVersion(verified.Root.Release)
+	candidate, err := semver.StrictNewVersion(version)
 	if err != nil {
 		return nil, err
 	}
-	candidate, err := semver.StrictNewVersion(version)
-	if err != nil || candidate.LessThan(baseline) {
-		return nil, fmt.Errorf("candidate version %s predates the signed baseline %s", version, baseline)
+	for _, artifact := range verified.Root.Artifacts {
+		baseline, err := semver.StrictNewVersion(artifact.Version)
+		if err != nil {
+			return nil, err
+		}
+		if candidate.LessThan(baseline) {
+			return nil, fmt.Errorf("candidate version %s predates signed package baseline %s", version, baseline)
+		}
 	}
 	byPath := make(map[string]manifest.PackageManifest)
+	spec.previousArchives = make(map[string]string)
 	for i, artifact := range verified.Root.Artifacts {
 		if _, exists := byPath[artifact.PackagePath]; exists {
 			return nil, fmt.Errorf("duplicate previous package path %q", artifact.PackagePath)
 		}
 		byPath[artifact.PackagePath] = verified.Packages[i]
+		spec.previousArchives[artifact.PackagePath] = filepath.Join(directory, artifact.Asset)
 	}
 	return byPath, nil
 }
@@ -301,6 +338,11 @@ func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir, keyFile 
 		executables, err := inputs.stageFiles(pkg.Files, root)
 		if err != nil {
 			return fmt.Errorf("package %s: %w", pkg.Path, err)
+		}
+		if r.declarative != nil {
+			if err := r.declarative.stage(root, spec.Release.Version, inputs); err != nil {
+				return fmt.Errorf("package %s: %w", pkg.Path, err)
+			}
 		}
 		m, err := r.packageManifest(pkg, spec.Release.Version, root, ids)
 		if err != nil {
@@ -334,7 +376,7 @@ func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir, keyFile 
 
 func (r creatorRecipe) packageManifest(pkg recipePackage, version, root string, ids map[string]string) (manifest.PackageManifest, error) {
 	m := pkg.Manifest
-	if m.Schema != "" && m.Schema != "motortown/package/v1" || m.Version != "" && m.Version != version {
+	if m.Schema != "" && m.Schema != "motortown/package/v1" || m.Version != "" && m.Version != version && (r.declarative == nil || m.Version != r.declarative.Mod.Version) {
 		return m, fmt.Errorf("package manifest schema or version conflicts with the release")
 	}
 	m.Schema, m.Version = "motortown/package/v1", version

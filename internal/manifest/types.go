@@ -6,6 +6,7 @@ type Project struct {
 	Source       Source                `toml:"source,omitempty"`
 	Target       Target                `toml:"target"`
 	Install      InstallPolicy         `toml:"install,omitempty"`
+	Runtime      RuntimePolicy         `toml:"runtime,omitempty"`
 	Security     SecurityPolicy        `toml:"security,omitempty"`
 	Dependencies map[string]Dependency `toml:"dependencies,omitempty"`
 	Secrets      map[string]string     `toml:"secrets,omitempty"`
@@ -18,13 +19,17 @@ type Source struct {
 	Repository string `toml:"repository"`
 }
 type Target struct {
-	Type          string `toml:"type,omitempty"`
-	Game          string `toml:"game"`
-	GameBuild     string `toml:"game_build,omitempty"`
-	Loader        string `toml:"loader,omitempty"`
-	LoaderVersion string `toml:"loader_version,omitempty"`
-	Platform      string `toml:"platform,omitempty"`
-	Root          string `toml:"root,omitempty"`
+	ModLoaderVersion string `toml:"mod_loader_version,omitempty"`
+	Type             string `toml:"type,omitempty"`
+	Game             string `toml:"game"`
+	GameBuild        string `toml:"game_build,omitempty"`
+	Loader           string `toml:"loader,omitempty"`
+	LoaderVersion    string `toml:"loader_version,omitempty"`
+	Platform         string `toml:"platform,omitempty"`
+	Root             string `toml:"root,omitempty"`
+}
+type RuntimePolicy struct {
+	Dev bool `toml:"dev,omitempty"`
 }
 type InstallPolicy struct {
 	StrictCompatibility bool   `toml:"strict_compatibility,omitempty"`
@@ -35,6 +40,7 @@ type SecurityPolicy struct {
 	AcknowledgeFindings []string `toml:"acknowledge_findings,omitempty"`
 }
 type Dependency struct {
+	Commit      string          `toml:"commit,omitempty"`
 	Version     string          `toml:"version"`
 	Asset       string          `toml:"asset,omitempty"`
 	Source      string          `toml:"source,omitempty"`
@@ -43,12 +49,21 @@ type Dependency struct {
 	Config      map[string]any  `toml:"config,omitempty"`
 	Security    SecurityPolicy  `toml:"security,omitempty"`
 }
+type LockedRuntime struct {
+	VendorVersion string `toml:"vendor_version"`
+	VendorSHA256  string `toml:"vendor_sha256"`
+	Version       string `toml:"version"`
+	Protocol      int    `toml:"protocol"`
+	Flavor        string `toml:"flavor"`
+	SHA256        string `toml:"sha256"`
+}
 type Lock struct {
 	TrustPolicyRevision uint64          `toml:"trust_policy_revision,omitempty"`
 	LockfileVersion     int             `toml:"lockfile_version"`
 	Project             string          `toml:"project"`
 	Target              Target          `toml:"target"`
 	Packages            []LockedPackage `toml:"package,omitempty"`
+	Runtime             *LockedRuntime  `toml:"runtime,omitempty"`
 }
 type LockedPackage struct {
 	ID                          string          `toml:"id"`
@@ -90,6 +105,7 @@ type PackageManifest struct {
 	ManagedPaths                 []ManagedPath      `toml:"managed_paths,omitempty"`
 }
 type Engine struct {
+	ModLoader     string   `toml:"mod_loader,omitempty"`
 	Game          string   `toml:"game"`
 	Loader        string   `toml:"loader,omitempty"`
 	LoaderVersion string   `toml:"loader_version,omitempty"`

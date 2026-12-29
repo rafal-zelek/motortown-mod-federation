@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
+	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 )
 
@@ -46,30 +49,81 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	filename := flags.String("file", "creator-release.toml", "new creator recipe")
 	id := flags.String("package-id", "", "package ID")
+	name := flags.String("name", "", "display name (defaults to the package ID)")
 	repo := flags.String("repository", "", "GitHub owner/repository or HTTPS URL")
 	version := flags.String("version", "0.1.0", "exact package and release version")
-	target := flags.String("target", "", "server directory to own (defaults to the package ID)")
+	target := flags.String("target", "dedicated", "package target, or a server directory for an explicit recipe")
+	lua := flags.String("lua", "", "Lua entrypoint path within the finished build")
+	native := flags.String("native", "", "native entrypoint path within the finished build")
 	positional, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
-	if len(positional) != 0 || *id == "" || *repo == "" {
-		return errors.New("usage: mtmod release init --package-id ID --repository OWNER/REPO [--target SERVER/PATH]")
+	if len(positional) != 0 || *id == "" {
+		return errors.New("usage: mtmod release init --package-id ID [--repository OWNER/REPO] [--lua PATH] [--native PATH]")
 	}
 	repository := strings.TrimPrefix(*repo, "https://github.com/")
-	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$`).MatchString(repository) {
+	if repository != "" && !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$`).MatchString(repository) || *repo != "" && repository == "" {
 		return fmt.Errorf("invalid GitHub repository %q", *repo)
 	}
-	if *target == "" {
-		*target = *id
+	if repository != "" {
+		repository = "https://github.com/" + repository
+	}
+	customTarget := *target != "dedicated"
+	if customTarget && (repository == "" || *lua != "" || *native != "" || *name != "") {
+		return errors.New("a custom --target requires --repository and supports the explicit recipe fields")
+	}
+	managedTarget := *target
+	if !customTarget {
+		managedTarget = "mtmod/mods/" + *id
 	}
 	pkg := manifest.PackageManifest{
 		Schema: "motortown/package/v1", ID: *id, Version: *version,
 		Engine:       manifest.Engine{Game: "MotorTown"},
-		ManagedPaths: []manifest.ManagedPath{{Source: "payload", Target: *target, Strategy: "directory"}},
+		ManagedPaths: []manifest.ManagedPath{{Source: "payload", Target: managedTarget, Strategy: "directory"}},
 	}
 	if _, err := manifest.CanonicalPackage(pkg); err != nil {
 		return err
+	}
+	var content []byte
+	if customTarget {
+		content = []byte(fmt.Sprintf(creatorRecipeTemplate, repository, *version, *id, *id, *target))
+	} else {
+		if err := archive.ValidatePath(managedTarget); err != nil {
+			return err
+		}
+		for _, entry := range []string{*lua, *native} {
+			if entry != "" {
+				if err := archive.ValidatePath(entry); err != nil {
+					return err
+				}
+			}
+		}
+		if *name == "" {
+			*name = *id
+		}
+		if strings.TrimSpace(*name) != *name || strings.ContainsFunc(*name, unicode.IsControl) {
+			return errors.New("invalid mod name")
+		}
+		mod := map[string]string{"id": *id, "name": *name, "target": *target, "version": *version}
+		if repository != "" {
+			mod["repository"] = repository
+		}
+		document := map[string]map[string]string{"mod": mod}
+		if *lua != "" || *native != "" {
+			entrypoints := make(map[string]string)
+			if *lua != "" {
+				entrypoints["lua"] = *lua
+			}
+			if *native != "" {
+				entrypoints["native"] = *native
+			}
+			document["entrypoints"] = entrypoints
+		}
+		content, err = toml.Marshal(document)
+		if err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(*filename), 0755); err != nil {
 		return err
@@ -78,7 +132,7 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(f, creatorRecipeTemplate, "https://github.com/"+repository, *version, *id, *id, *target)
+	_, err = f.Write(content)
 	if err := errors.Join(err, f.Close()); err != nil {
 		os.Remove(*filename)
 		return err

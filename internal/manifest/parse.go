@@ -102,6 +102,9 @@ func ParseProject(data []byte) (Project, error) {
 		}
 	}
 	for id, dep := range project.Dependencies {
+		if dep.Commit != "" && !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(dep.Commit) {
+			return project, fmt.Errorf("dependencies.%s.commit: full lowercase commit SHA required", id)
+		}
 		if err := ValidateExactVersion(dep.Version); err != nil {
 			return project, fmt.Errorf("dependencies.%s.version: %w", id, err)
 		}
@@ -132,6 +135,17 @@ func ParseLock(data []byte) (Lock, error) {
 	if err = validateTarget(lock.Target); err != nil {
 		return lock, err
 	}
+	if lock.Runtime != nil {
+		if err := ValidateExactVersion(lock.Runtime.Version); err != nil {
+			return lock, fmt.Errorf("runtime.version: %w", err)
+		}
+		if err := ValidateExactVersion(lock.Runtime.VendorVersion); err != nil {
+			return lock, fmt.Errorf("runtime.vendor_version: %w", err)
+		}
+		if lock.Target.ModLoaderVersion != lock.Runtime.Version {
+			return lock, fmt.Errorf("runtime.version differs from target.mod_loader_version")
+		}
+	}
 	seen := map[string]string{}
 	for index, p := range lock.Packages {
 		field := fmt.Sprintf("package[%d]", index)
@@ -160,11 +174,14 @@ func ParseLock(data []byte) (Lock, error) {
 			}
 		}
 		parsed, err := url.Parse(p.URL)
-		if err != nil || parsed.Host != "github.com" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Host != "github.com" || parsed.RawQuery != "" || parsed.Fragment != "" {
 			return lock, fmt.Errorf("%s.url: expected an HTTPS GitHub release asset", field)
 		}
 		repo, releaseAsset, _ := strings.Cut(strings.TrimPrefix(parsed.Path, "/"), "/releases/download/")
-		if !strings.EqualFold(repo, repositoryName(p.Source)) || releaseAsset != p.Release+"/"+p.Asset {
+		validRelease := strings.EqualFold(repo, repositoryName(p.Source)) && (releaseAsset == p.Release+"/"+p.Asset || releaseAsset == p.Release+"/mtmod-federation.zip")
+		actionRepo, artifactID, actionURL := strings.Cut(strings.TrimPrefix(parsed.Path, "/"), "/actions/artifacts/")
+		validSnapshot := actionURL && strings.EqualFold(actionRepo, repositoryName(p.Source)) && regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(artifactID) && regexp.MustCompile(`^ci-[0-9a-f]{40}$`).MatchString(p.Release)
+		if !validRelease && !validSnapshot {
 			return lock, fmt.Errorf("%s.url: release asset path does not match package pin", field)
 		}
 	}
@@ -380,6 +397,11 @@ func validateTarget(target Target) error {
 	if target.GameBuild != "" {
 		if _, err := ParseBuild(target.GameBuild); err != nil {
 			return fmt.Errorf("target.game_build: %w", err)
+		}
+	}
+	if target.ModLoaderVersion != "" {
+		if err := ValidateExactVersion(target.ModLoaderVersion); err != nil {
+			return fmt.Errorf("target.mod_loader_version: %w", err)
 		}
 	}
 	if target.LoaderVersion != "" {

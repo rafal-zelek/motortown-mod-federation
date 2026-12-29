@@ -53,8 +53,15 @@ func render(m manifest.PackageManifest, values DependencyConfig) ([]RenderedFile
 		for _, output := range sortedKeys(rule.Keys) {
 			ref := rule.Keys[output]
 			value, found := Lookup(values.Values, ref)
-			if feature, ok := strings.CutPrefix(ref, "feature."); ok {
-				value, found = values.Features[feature]
+			switch {
+			case ref == "feature." && file.Kind == ownership.JSONKeys:
+				value, found = values.Features, true
+			case strings.HasPrefix(ref, "feature."):
+				value, found = values.Features[strings.TrimPrefix(ref, "feature.")]
+			case file.Kind == ownership.JSONKeys && !found:
+				if pointer, ok := strings.CutPrefix(ref, "config:"); ok {
+					value, found = lookupConfigPointer(values.Values, pointer)
+				}
 			}
 			if !found {
 				return nil, fmt.Errorf("render value %q is undefined in %s", ref, m.ID)
@@ -86,6 +93,41 @@ func render(m manifest.PackageManifest, values DependencyConfig) ([]RenderedFile
 		result = append(result, file)
 	}
 	return result, nil
+}
+
+// lookupConfigPointer addresses object members, including names with dots
+// and names requiring JSON pointer escapes. The empty pointer selects the root.
+func lookupConfigPointer(values map[string]any, pointer string) (any, bool) {
+	if pointer == "" {
+		if values == nil {
+			return map[string]any{}, true
+		}
+		return values, true
+	}
+	if !strings.HasPrefix(pointer, "/") {
+		return nil, false
+	}
+	var value any = values
+	for _, part := range strings.Split(pointer[1:], "/") {
+		object, ok := value.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		for i := 0; i < len(part); i++ {
+			if part[i] == '~' {
+				i++
+				if i == len(part) || (part[i] != '0' && part[i] != '1') {
+					return nil, false
+				}
+			}
+		}
+		field := strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
+		value, ok = object[field]
+		if !ok {
+			return nil, false
+		}
+	}
+	return value, true
 }
 
 func validININame(value string, emptyAllowed bool) bool {

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
@@ -14,12 +16,14 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
 type resolution struct {
 	lock            manifest.Lock
 	packages        []install.Package
 	restartFeatures map[string][]string
+	runtimeArchive  string
 }
 
 func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselected *github.Resolved, findingsOnly bool, accept bool) (resolution, func(), error) {
@@ -27,12 +31,15 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 	if preselected != nil {
 		cache[preselected.Package.ID] = preselected
 	}
+	var result resolution
 	cleanup := func() {
+		if result.runtimeArchive != "" {
+			os.Remove(result.runtimeArchive)
+		}
 		for _, release := range cache {
 			release.Close()
 		}
 	}
-	var result resolution
 	run := func() error {
 		pins := make(map[string]manifest.LockedPackage)
 		for _, pin := range p.lock.Packages {
@@ -65,6 +72,14 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				return manifest.PackageManifest{}, "", errors.New("dependency has no source repository")
 			}
 			selection := selector(request.Source, request.ID, request.Path, request.Version)
+			if !locked {
+				if dep := p.project.Dependencies[request.ID]; dep.Commit != "" {
+					pinned = pinned && pin.Release == "ci-"+dep.Commit
+					if !pinned {
+						selection.Selector = dep.Commit
+					}
+				}
+			}
 			release := cache[request.ID]
 			if release == nil {
 				if s.Source == nil {
@@ -74,12 +89,15 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				if pinned {
 					release, fetchErr = s.Source.ResolveTag(ctx, selection, pin.Release)
 				} else {
-					release, fetchErr = s.Source.Resolve(ctx, selection, p.project.Target)
+					release, fetchErr = s.Source.Resolve(ctx, selection, proposedRuntimeTarget(p.project.Target))
 				}
 				if fetchErr != nil {
 					return manifest.PackageManifest{}, "", fetchErr
 				}
 				cache[request.ID] = release
+			}
+			if release.Package.ID == runtimePackageID {
+				return manifest.PackageManifest{}, "", errors.New("package ID mtmod.runtime is reserved for the bundled runtime")
 			}
 			if pinned {
 				if err := verifyPin(pin, release); err != nil {
@@ -98,7 +116,20 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		if err != nil {
 			return err
 		}
-		target := p.project.Target
+		needsRuntime := false
+		for _, request := range order {
+			if cache[request.ID].Package.Engine.ModLoader != "" {
+				needsRuntime = true
+			}
+		}
+		effectiveTarget := p.project.Target
+		if needsRuntime {
+			if effectiveTarget.ModLoaderVersion != "" && effectiveTarget.ModLoaderVersion != runtime.Version {
+				return fmt.Errorf("target.mod_loader_version %s differs from bundled runtime %s", effectiveTarget.ModLoaderVersion, runtime.Version)
+			}
+			effectiveTarget = proposedRuntimeTarget(effectiveTarget)
+		}
+		target := effectiveTarget
 		target.Root = ""
 		result.lock = manifest.Lock{LockfileVersion: 1, Project: p.project.Project.Name, Target: target, TrustPolicyRevision: s.TrustRevision}
 		if locked {
@@ -108,7 +139,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			release := cache[request.ID]
 			pkg := release.Package
 			pin, pinned := pins[request.ID]
-			rating := compatibility.Evaluate(pkg, p.project.Target)
+			rating := compatibility.Evaluate(pkg, effectiveTarget)
 			s.printf("%s@%s compatibility %s: %s\n", pkg.ID, pkg.Version, rating.Status, rating.Reason)
 			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {
 				return fmt.Errorf("%s: %w", pkg.ID, err)
@@ -199,6 +230,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			}
 			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
 		}
+		if err := s.resolveRuntime(ctx, p, locked, needsRuntime, &result); err != nil {
+			return err
+		}
 		if locked && accept {
 			result.lock.TrustPolicyRevision = s.TrustRevision
 		}
@@ -212,7 +246,7 @@ func verifyPin(pin manifest.LockedPackage, release *github.Resolved) error {
 	artifact := release.Artifact
 	if release.Root.Signature == nil ||
 		pin.ID != artifact.PackageID || pin.Version != artifact.Version || pin.PackagePath != artifact.PackagePath ||
-		pin.Release != release.Root.Tag || pin.Asset != artifact.Asset || pin.URL != release.ArchiveURL ||
+		pin.Release != release.Root.Tag || pin.Asset != artifact.Asset || !samePinnedArchiveURL(pin, release) ||
 		!strings.EqualFold(pin.ReleaseManifestSHA256, release.RootSHA256) ||
 		!strings.EqualFold(pin.PackageManifestSHA256, artifact.PackageManifestSHA256) ||
 		!strings.EqualFold(pin.SHA256, artifact.ArchiveSHA256) || pin.Size != artifact.ArchiveSize ||
@@ -220,4 +254,25 @@ func verifyPin(pin manifest.LockedPackage, release *github.Resolved) error {
 		return fmt.Errorf("%s: signed release identity or digest differs from lock", pin.ID)
 	}
 	return nil
+}
+
+// CI retention can replace the transport artifact without changing authenticated
+// package identity. Every signed digest and size is still checked by verifyPin.
+func samePinnedArchiveURL(pin manifest.LockedPackage, release *github.Resolved) bool {
+	if pin.URL == release.ArchiveURL {
+		return true
+	}
+	if !strings.HasPrefix(pin.Release, "ci-") || !resolver.IsCommit(strings.TrimPrefix(pin.Release, "ci-")) {
+		return false
+	}
+	prefix := release.Root.Repository + "/actions/artifacts/"
+	valid := func(raw string) bool {
+		if !strings.HasPrefix(raw, prefix) {
+			return false
+		}
+		id := strings.TrimPrefix(raw, prefix)
+		n, err := strconv.ParseInt(id, 10, 64)
+		return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
+	}
+	return valid(pin.URL) && valid(release.ArchiveURL)
 }

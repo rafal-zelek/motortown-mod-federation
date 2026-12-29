@@ -1,26 +1,22 @@
-name: Sign and publish a Federation mod release
+name: Sign and optionally attach a Federation mod release
 
 on:
   workflow_call:
     inputs:
       artifact_id:
-        description: ID of the caller run's built package artifact
+        description: ID of the caller run's finished build artifact
         required: true
         type: string
       version:
-        description: Exact release version, major.minor.patch
+        description: Exact stable release version
         required: true
         type: string
-      bootstrap:
-        description: Allow a first release with no published baseline
-        type: boolean
-        default: false
       vt_lookup:
         description: Record advisory VirusTotal hash lookups
         type: boolean
         default: false
       publish:
-        description: Publish the verified artifact in the caller repository
+        description: Attach the Federation envelope to an existing GitHub Release
         type: boolean
         default: false
     secrets:
@@ -30,22 +26,21 @@ on:
         required: false
     outputs:
       tag:
-        value: ${{ jobs.verify.outputs.tag }}
+        value: ${{ jobs.bundle.outputs.tag }}
       artifact_id:
-        value: ${{ jobs.verify.outputs.artifact_id }}
+        value: ${{ jobs.bundle.outputs.artifact_id }}
       artifact_digest:
-        value: ${{ jobs.verify.outputs.artifact_digest }}
+        value: ${{ jobs.bundle.outputs.artifact_digest }}
 
 concurrency:
   group: federation-mod-release
   cancel-in-progress: false
 
 env:
-  MTMOD_IMAGE: docker.io/rafalzelek/mtmod:0.0.1-rc.2@sha256:84a4db8fd76453e89daa79ecb57bdeff36cb4cc04e4b0855da6144b6c170c2a3
-  GH_REPO: ${{ github.repository }}
+  MTMOD_IMAGE: ${{ vars.MTMOD_IMAGE }}
 
 jobs:
-  verify:
+  bundle:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
@@ -55,7 +50,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      tag: ${{ steps.recipe.outputs.tag }}
+      tag: ${{ steps.bundle.outputs.tag }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
@@ -64,56 +59,23 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Read and validate the caller's release recipe
-        id: recipe
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test ! -e federation-ci && test ! -L federation-ci
-          mkdir -p federation-ci/{input,output}
-          python3 - <<'PY'
-          import os
-          import pathlib
-          import re
-          import subprocess
-          import tomllib
-
-          recipe = tomllib.loads(pathlib.Path("creator-release.toml").read_text(encoding="utf-8"))
-          assert recipe["schema"] == "motortown/creator/v1", "expected creator recipe v1"
-          version = os.environ["VERSION"]
-          assert re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version), "expected exact numeric SemVer"
-          release = recipe["release"]
-          repo = "https://github.com/" + os.environ["GITHUB_REPOSITORY"]
-          configured = release["repository"]
-          if not configured.startswith("https://"):
-              configured = "https://github.com/" + configured
-          assert configured.lower() == repo.lower(), "creator repository must be the caller repository"
-          prefix = release.get("tag_prefix") or "v"
-          subprocess.run(["git", "check-ref-format", f"refs/tags/{prefix}{version}"], check=True)
-          keyring = pathlib.Path(recipe.get("signing", {}).get("keyring") or "keyring.json")
-          workspace = pathlib.Path.cwd().resolve()
-          assert not keyring.is_absolute() and ".." not in keyring.parts, "keyring must be in the caller checkout"
-          assert keyring.resolve(strict=True).is_relative_to(workspace) and keyring.is_file(), "invalid keyring location"
-          assert re.fullmatch(r"[a-zA-Z0-9_./-]+", keyring.as_posix()), "invalid keyring path"
-          assert recipe.get("bundle", {}).get("sign") != "off", "creator recipe must enable signing"
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              print(f"tag={prefix}{version}\nprefix={prefix}\nkeyring={keyring.as_posix()}\nrepository={configured}", file=out)
-          PY
-          docker pull "$MTMOD_IMAGE"
-
-      - name: Validate the caller's artifact ID
+      - name: Validate release inputs
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          [[ "$MTMOD_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" |
             jq -e --arg run "$GITHUB_RUN_ID" --arg commit "$GITHUB_SHA" '
               (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $commit and
               .expired == false and (.digest | test("^sha256:[a-f0-9]{64}$"))' >/dev/null
+          test ! -e federation-ci && test ! -L federation-ci
+          mkdir -p federation-ci/{input,output}
+          docker pull "$MTMOD_IMAGE"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -121,63 +83,14 @@ jobs:
           path: federation-ci/input
           digest-mismatch: error
 
-      - name: Find and verify the published baseline
-        id: baseline
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREFIX: ${{ steps.recipe.outputs.prefix }}
-          TAG: ${{ steps.recipe.outputs.tag }}
-          KEYRING: ${{ steps.recipe.outputs.keyring }}
-          REPOSITORY: ${{ steps.recipe.outputs.repository }}
-          BOOTSTRAP: ${{ inputs.bootstrap }}
-        run: |
-          set -euo pipefail
-          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false) | .tag_name')
-          previous=
-          while IFS= read -r tag; do
-            [[ "$tag" == "$PREFIX"* ]] || continue
-            version=${tag#"$PREFIX"}
-            [[ "$version" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]] || continue
-            if [[ "$(printf '%s\n' "$tag" "$TAG" | sort -V | tail -1)" != "$TAG" ]]; then
-              echo "::error::Candidate predates the highest published Federation release"
-              exit 1
-            fi
-            # Verify the same baseline on the first attempt and an exact candidate retry.
-            [[ "$tag" != "$TAG" ]] || continue
-            previous=$(printf '%s\n' "$previous" "$tag" | sort -V | tail -1)
-          done <<< "$tags"
-          if [[ -z "$previous" ]]; then
-            [[ "$BOOTSTRAP" == true ]] || { echo "::error::No earlier release. Explicit bootstrap is required."; exit 1; }
-            exit 0
-          fi
-          [[ "$BOOTSTRAP" == false ]] || { echo "::error::An earlier release exists. Disable bootstrap."; exit 1; }
-          mkdir federation-ci/previous
-          gh release download "$previous" --pattern '*' --dir federation-ci/previous
-          ref=$(jq -rn --arg name "$previous" '$name | @uri')
-          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
-          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work "$MTMOD_IMAGE" \
-            release verify --directory federation-ci/previous --keyring "$KEYRING"
-          jq -e --arg repo "$REPOSITORY" --arg tag "$previous" --arg version "${previous#"$PREFIX"}" --arg commit "$commit" \
-            '(.repository | ascii_downcase) == ($repo | ascii_downcase) and .tag == $tag and .release == $version and .commit == $commit' \
-            federation-ci/previous/release-manifest.json >/dev/null
-          echo "available=true" >> "$GITHUB_OUTPUT"
-
-      - name: Confirm the checkout is the current default branch tip
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          branch=$(jq -rn --arg name "$GITHUB_REF_NAME" '$name | @uri')
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" --jq .sha)" = "$GITHUB_SHA"
-
-      - name: Bundle and sign
+      - name: Bundle and verify
+        id: bundle
         env:
           VERSION: ${{ inputs.version }}
           MTMOD_SIGNING_KEY_PEM: ${{ secrets.MTMOD_SIGNING_KEY_PEM }}
+          MOTORTOWN_GITHUB_TOKEN: ${{ github.token }}
           MOTORTOWN_VT_API_KEY: ${{ inputs.vt_lookup && secrets.VT_API_KEY || '' }}
-          VT_LOOKUP: ${{ inputs.vt_lookup }}
-          KEYRING: ${{ steps.recipe.outputs.keyring }}
-          BASELINE: ${{ steps.baseline.outputs.available }}
+          VT_POLICY: ${{ inputs.vt_lookup && 'lookup-only' || 'off' }}
         run: |
           set -euo pipefail
           test -n "$MTMOD_SIGNING_KEY_PEM"
@@ -185,43 +98,21 @@ jobs:
           trap 'rm -f -- "$private_key"' EXIT
           printf '%s\n' "$MTMOD_SIGNING_KEY_PEM" > "$private_key"
           unset MTMOD_SIGNING_KEY_PEM
-          vt_policy=off
-          args=(--keyring "$KEYRING")
-          network=(--network none)
-          if [[ "$BASELINE" == true ]]; then args+=(--previous-release federation-ci/previous); fi
-          if [[ "$VT_LOOKUP" == true ]]; then
-            vt_policy=lookup-only
-            if [[ -n "$MOTORTOWN_VT_API_KEY" ]]; then network=(); fi
-          fi
           export SOURCE_DATE_EPOCH
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
-          docker run --rm --pull never --user "$(id -u):$(id -g)" "${network[@]}" -v "$PWD:/work:ro" -w /work \
+          export MTMOD_SIGNING_KEY_FILE=/run/mtmod-signing
+          docker run --rm --pull never --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
             -v "$PWD/federation-ci/output:/work/federation-ci/output" -v "$private_key:/run/mtmod-signing:ro" \
-            -e SOURCE_DATE_EPOCH -e MOTORTOWN_VT_API_KEY "$MTMOD_IMAGE" bundle federation-ci/input \
-            --version "$VERSION" --commit "$GITHUB_SHA" --key-file /run/mtmod-signing \
-            --output federation-ci/output/release --vt "$vt_policy" "${args[@]}"
-
-      - name: Verify the exact signed release
-        env:
-          KEYRING: ${{ steps.recipe.outputs.keyring }}
-          TAG: ${{ steps.recipe.outputs.tag }}
-          REPOSITORY: ${{ steps.recipe.outputs.repository }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          output=federation-ci/output/release
-          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work "$MTMOD_IMAGE" \
-            release verify --directory "$output" --keyring "$KEYRING"
-          jq -e --arg repo "$REPOSITORY" --arg commit "$GITHUB_SHA" --arg tag "$TAG" --arg version "$VERSION" \
-            '.repository == $repo and .commit == $commit and .tag == $tag and .release == $version' \
-            "$output/release-manifest.json" >/dev/null
-          (
-            cd "$output"
-            sha256sum --strict --check SHA256SUMS
-            shopt -s dotglob
-            LC_ALL=C diff -u <(printf '%s\n' * | LC_ALL=C sort) \
-              <({ cut -c67- SHA256SUMS; echo SHA256SUMS; } | LC_ALL=C sort)
-          )
+            -e SOURCE_DATE_EPOCH -e MTMOD_SIGNING_KEY_FILE -e MOTORTOWN_GITHUB_TOKEN -e MOTORTOWN_VT_API_KEY \
+            "$MTMOD_IMAGE" bundle federation-ci/input --version "$VERSION" --commit "$GITHUB_SHA" \
+            --output federation-ci/output/release --previous-release auto --keyring keyring.json --vt "$VT_POLICY"
+          docker run --rm --network none --pull never --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+            "$MTMOD_IMAGE" release verify --directory federation-ci/output/release --keyring keyring.json
+          tag=$(jq -er --arg repo "https://github.com/$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg version "$VERSION" '
+            select((.repository | ascii_downcase) == ($repo | ascii_downcase) and .commit == $sha and .release == $version) | .tag
+          ' federation-ci/output/release/release-manifest.json)
+          git check-ref-format "refs/tags/$tag"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -232,106 +123,42 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: verify
-    if: >-
-      inputs.publish &&
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: bundle
+    if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
       actions: read
     steps:
-      - name: Confirm the artifact digest
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate the bundled artifact
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.verify.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ needs.verify.outputs.artifact_digest }}
+          ARTIFACT_ID: ${{ needs.bundle.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.bundle.outputs.artifact_digest }}
         run: |
           set -euo pipefail
+          [[ "$MTMOD_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          actual=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq .digest)
-          test "$actual" = "sha256:$ARTIFACT_DIGEST"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq .digest)" = "sha256:$ARTIFACT_DIGEST"
+          docker pull "$MTMOD_IMAGE"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          artifact-ids: ${{ needs.bundle.outputs.artifact_id }}
           path: ${{ runner.temp }}/federation-publish
           digest-mismatch: error
 
-      - name: Publish the verified artifact, resuming a matching draft if present
-        working-directory: ${{ runner.temp }}/federation-publish
+      - name: Attach the signed Federation envelope
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.verify.outputs.tag }}
-          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          git check-ref-format "refs/tags/$TAG"
-          sha256sum --strict --check SHA256SUMS
-          jq -e --arg repo "https://github.com/$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg tag "$TAG" --arg version "$VERSION" \
-            '(.repository | ascii_downcase) == ($repo | ascii_downcase) and .commit == $commit and .tag == $tag and .release == $version' \
-            release-manifest.json >/dev/null
-
-          api="repos/$GITHUB_REPOSITORY"
-          release=$(gh api --paginate "$api/releases?per_page=100" --jq '.[]' | jq -c --arg tag "$TAG" 'select(.tag_name == $tag)')
-          manifest_hash=$(sha256sum release-manifest.json)
-          marker="Signed MotorTown Federation release from commit $GITHUB_SHA, root SHA-256 ${manifest_hash%% *}."
-          ref=$(jq -rn --arg name "$TAG" '$name | @uri')
-          tag_sha=$(gh api --paginate "$api/git/matching-refs/tags/$ref" --jq '.[]' |
-            jq -r --arg ref "refs/tags/$TAG" 'select(.ref == $ref) | .object.sha')
-          branch=$(jq -rn --arg name "$GITHUB_REF_NAME" '$name | @uri')
-
-          if [[ -n "$release" && $(jq -er .draft <<< "$release") == false ]]; then
-            test "$tag_sha" = "$GITHUB_SHA"
-          else
-            test "$(gh api "$api/commits/$branch" --jq .sha)" = "$GITHUB_SHA"
-            if [[ -z "$release" ]]; then
-              [[ -z "$tag_sha" ]] || { echo "::error::Tag $TAG already exists without a matching release draft"; exit 1; }
-              release=$(gh api --method POST "$api/releases" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
-                -f name="$TAG" -f body="$marker" -F draft=true -f make_latest=false)
-            else
-              jq -e --arg sha "$GITHUB_SHA" --arg marker "$marker" \
-                '.draft == true and .target_commitish == $sha and .body == $marker' <<< "$release" >/dev/null
-              [[ -z "$tag_sha" || "$tag_sha" == "$GITHUB_SHA" ]]
-            fi
-          fi
-
-          id=$(jq -er .id <<< "$release")
-          draft=$(jq -r .draft <<< "$release")
-          assets=$(gh api --paginate --slurp "$api/releases/$id/assets?per_page=100" --jq 'add')
-          while IFS= read -r asset; do
-            name=$(jq -er .name <<< "$asset")
-            [[ "$name" != */* && -f "$name" && ! -L "$name" ]] || { echo "::error::Unexpected release asset $name"; exit 1; }
-            if [[ "$draft" == true ]] && jq -e '.state == "starter" and .size == 0' <<< "$asset" >/dev/null; then
-              asset_id=$(jq -er .id <<< "$asset")
-              gh api --silent --method DELETE "$api/releases/assets/$asset_id"
-              continue
-            fi
-            actual=$(jq -er .digest <<< "$asset")
-            expected=$(sha256sum -- "$name")
-            [[ "$actual" == "sha256:${expected%% *}" ]] || { echo "::error::Existing asset differs: $name"; exit 1; }
-          done < <(jq -c '.[]' <<< "$assets")
-
-          for file in ./*; do
-            name=${file#./}
-            if jq -e --arg name "$name" 'any(.[]; .name == $name and .state == "uploaded")' <<< "$assets" >/dev/null; then continue; fi
-            [[ "$draft" == true ]] || { echo "::error::Published release is missing $name"; exit 1; }
-            gh release upload "$TAG" "$file"
-          done
-          remote=$(gh api --paginate --slurp "$api/releases/$id/assets?per_page=100" --jq 'add')
-          expected=$(for file in ./*; do sha256sum -- "${file#./}"; done | LC_ALL=C sort)
-          actual=$(jq -er '.[] | select(.state == "uploaded") | "\(.digest | ltrimstr("sha256:"))  \(.name)"' <<< "$remote" | LC_ALL=C sort)
-          [[ "$expected" == "$actual" && $(jq length <<< "$remote") == $(wc -l <<< "$expected" | tr -d '[:space:]') ]] ||
-            { echo "::error::Release asset inventory does not match the verified artifact"; exit 1; }
-          if [[ "$draft" == false ]]; then
-            echo "Published release $TAG already contains this exact artifact."
-            exit 0
-          fi
-          test "$(gh api "$api/commits/$branch" --jq .sha)" = "$GITHUB_SHA"
-          if [[ -z "$tag_sha" ]]; then
-            gh api --silent --method POST "$api/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
-          fi
-          test "$(gh api "$api/git/ref/tags/$ref" --jq 'select(.object.type == "commit") | .object.sha')" = "$GITHUB_SHA"
-          gh release edit "$TAG" --verify-tag --draft=false --latest=false
+          docker run --rm --pull never --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
+            -v "$RUNNER_TEMP/federation-publish:/release:ro" -e GH_TOKEN \
+            "$MTMOD_IMAGE" publish /release --to github --keyring keyring.json

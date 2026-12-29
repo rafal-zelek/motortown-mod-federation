@@ -1,0 +1,226 @@
+-- One isolated environment and one callback owner per declared domain mod.
+local Host = {}
+Host.__index = Host
+local function read(path)
+    local f = assert(io.open(path, "rb"), "cannot read " .. path)
+    local data = f:read("a")
+    f:close()
+    return data
+end
+local function relative(path)
+    return type(path) == "string"
+        and #path > 0
+        and not path:find("\\", 1, true)
+        and not path:find(":", 1, true)
+        and path:sub(1, 1) ~= "/"
+        and not path:match("^%.")
+        and not path:find("/%.%.")
+end
+local function id(value)
+    return type(value) == "string" and value:match("^[a-z0-9][a-z0-9._%-]*$") and not value:find("..", 1, true)
+end
+function Host.new(root, json, api, nativeLoader)
+    return setmetatable({ root = root, json = json, api = api or _G, owners = {}, nativeLoader = nativeLoader }, Host)
+end
+function Host:prepare(name, previous, token)
+    assert(id(name), "invalid mod id")
+    local root = self.root .. "/mtmod/mods/" .. name
+    local descriptor = self.json.decode(read(root .. "/mtmod-runtime.json"))
+    assert(descriptor.id == name and descriptor.target == "dedicated", "invalid runtime descriptor")
+    assert(type(descriptor.entrypoints) == "table" and relative(descriptor.entrypoints.lua), "invalid Lua entrypoint")
+    local effective = self.json.decode(read(self.root .. "/mtmod/config/" .. name .. ".json"))
+    assert(type(effective.features) == "table" and type(effective.config) == "table", "invalid effective config")
+    local owner = { active = false, registrations = {}, native = {}, name = name, root = root }
+    local env = {}
+    setmetatable(env, { __index = self.api })
+    env._G = env
+    env.mtmod_context = {
+        features = effective.features,
+        config = effective.config,
+        mod_root = root,
+        game_root = self.root,
+        runtime_root = "Z:/runtime",
+        version = "1.0.0",
+        protocol = 1,
+    }
+    local packageCopy = {}
+    for k, v in pairs(self.api.package) do
+        packageCopy[k] = v
+    end
+    packageCopy.loaded = {}
+    packageCopy.preload = {}
+    packageCopy.path = root .. "/Scripts/?.lua"
+    env.package = packageCopy
+    env.require = function(module)
+        assert(type(module) == "string" and module:match("^[%w_]+$"), "invalid isolated module name")
+        if packageCopy.loaded[module] ~= nil then
+            return packageCopy.loaded[module]
+        end
+        assert(not owner.loading or not owner.loading[module], "cyclic isolated require")
+        owner.loading = owner.loading or {}
+        owner.loading[module] = true
+        local chunk = assert(loadfile(root .. "/Scripts/" .. module .. ".lua", "t", env))
+        local result = chunk()
+        owner.loading[module] = nil
+        packageCopy.loaded[module] = result == nil and true or result
+        return packageCopy.loaded[module]
+    end
+    packageCopy.loadlib = function(path, symbol)
+        assert(relative(descriptor.entrypoints.native), "native entrypoint is undeclared")
+        local expected = root .. "/" .. descriptor.entrypoints.native
+        assert(path == expected, "native library outside declared entrypoint")
+        owner.native[path] = read(path)
+        local fn, err
+        if self.nativeLoader then
+            fn, err = self.nativeLoader(owner, previous, path, symbol, descriptor, token)
+        else
+            if previous then
+                assert(previous.native[path] == owner.native[path], "restart required: native entrypoint changed")
+            end
+            fn, err = self.api.package.loadlib(path, symbol)
+        end
+        if not fn then
+            return nil, err
+        end
+        return function(...)
+            assert(owner.active, "native invocation requires an active callback owner")
+            return fn(...)
+        end
+    end
+    -- These APIs cannot be owned safely by this host. Fail explicitly rather
+    -- than leaving cross-generation registrations behind.
+    for _, key in ipairs({
+        "LoopAsync",
+        "ExecuteAsync",
+        "RegisterKeyBind",
+        "RegisterConsoleCommandHandler",
+        "RegisterLoadMapPostHook",
+        "RegisterBeginPlayPostHook",
+        "NotifyOnNewObject",
+        "RestartMod",
+        "RestartCurrentMod",
+        "UninstallMod",
+        "UninstallCurrentMod",
+        "ClearAllDelayedActions",
+    }) do
+        env[key] = function()
+            error("unsupported unowned API: " .. key)
+        end
+    end
+    local function stage(start, stop)
+        local item = { start = start, stop = stop }
+        owner.registrations[#owner.registrations + 1] = item
+        if owner.active then
+            item.live = item.start()
+        end
+        return #owner.registrations
+    end
+    local function guarded(fn)
+        assert(type(fn) == "function", "expected callback")
+        return function(...)
+            if owner.active then
+                return fn(...)
+            end
+        end
+    end
+    env.RegisterHook = function(path, pre, post)
+        assert(type(self.api.UnregisterHook) == "function", "hook cleanup API unavailable")
+        local prefn = guarded(pre)
+        local postfn = post and guarded(post)
+        local handle = stage(function()
+            if postfn then
+                return table.pack(self.api.RegisterHook(path, prefn, postfn))
+            end
+            return table.pack(self.api.RegisterHook(path, prefn))
+        end, function(ids)
+            self.api.UnregisterHook(path, table.unpack(ids, 1, ids.n))
+        end)
+        return handle, handle
+    end
+    env.UnregisterHook = function(_, handle)
+        local item = owner.registrations[handle]
+        if item and item.live then
+            item.stop(item.live)
+            item.live = nil
+        end
+        if item then
+            item.disabled = true
+        end
+    end
+    for _, key in ipairs({
+        "LoopInGameThreadWithDelay",
+        "ExecuteInGameThreadWithDelay",
+        "ExecuteInGameThreadAfterFrames",
+        "LoopInGameThreadAfterFrames",
+    }) do
+        env[key] = function(delay, callback)
+            assert(type(delay) == "number" and type(callback) == "function", "unsupported timer overload")
+            assert(
+                type(self.api[key]) == "function" and type(self.api.CancelDelayedAction) == "function",
+                "timer ownership API unavailable"
+            )
+            local fn = guarded(callback)
+            return stage(function()
+                return self.api[key](delay, fn)
+            end, function(handle)
+                self.api.CancelDelayedAction(handle)
+            end)
+        end
+    end
+    env.ExecuteInGameThread = function(callback)
+        local fn = guarded(callback)
+        return stage(function()
+            return self.api.ExecuteInGameThread(fn)
+        end, function() end)
+    end
+    env.CancelDelayedAction = function(handle)
+        local item = owner.registrations[handle]
+        if item and item.live then
+            item.stop(item.live)
+            item.live = nil
+        end
+        if item then
+            item.disabled = true
+        end
+    end
+    owner.env = env
+    local chunk = assert(loadfile(root .. "/" .. descriptor.entrypoints.lua, "t", env))
+    chunk()
+    return owner
+end
+function Host:activate(owner)
+    local ok, err = pcall(function()
+        for _, item in ipairs(owner.registrations) do
+            if not item.disabled then
+                item.live = item.start()
+            end
+        end
+    end)
+    if not ok then
+        self:close(owner)
+        error(err, 0)
+    end
+    owner.active = true
+    self.owners[owner.name] = owner
+end
+function Host:close(owner)
+    owner.active = false
+    for i = #owner.registrations, 1, -1 do
+        local item = owner.registrations[i]
+        if item.live then
+            pcall(item.stop, item.live)
+            item.live = nil
+        end
+    end
+end
+function Host:start()
+    local index = self.json.decode(read(self.root .. "/mtmod/runtime-index.json"))
+    assert(index.version == 1 and type(index.mods) == "table", "invalid runtime index")
+    local seen = {}
+    for _, name in ipairs(index.mods) do
+        assert(not seen[name], "duplicate runtime mod")
+        seen[name] = true
+        self:activate(self:prepare(name))
+    end
+end
+return Host

@@ -13,14 +13,24 @@ Build both commands with the Go version in `go.mod`.
 go install ./cmd/mtpm ./cmd/mtmod
 ```
 
-From a mod checkout, initialize the author recipe once. Replace the sample repository and installation target with yours.
+Initialize a package recipe once in your mod checkout. Use your repository and package ID.
 
 ```sh
-mtmod release init --repository owner/my-mod --package-id owner.my-mod --target Mods/MyMod
+mtmod release init --repository owner/my-mod --package-id owner.my-mod
 mtmod bundle ./dist
 ```
 
-`dist/` contains the finished build. The recipe controls installation paths, features and dependencies. The CLI writes the package manifests, ZIPs, SPDX inventory, provenance and checksums to `dist/release/`. Supply an external signing key for publication.
+Build your mod into `dist/` before bundling. Keep `creator-release.toml` in the
+mod repository. For a signed standalone release, configure the publisher key
+and public keyring once, then run these two commands per release.
+
+```sh
+mtmod bundle ./dist --previous-release auto
+mtmod publish dist/release --to github --create-release
+```
+
+Keep the build input and release output fresh for each run. Omit
+`--create-release` to attach the bundle to an existing product release.
 
 See [Getting started](docs/getting-started.md), [Release trust](docs/trust.md) and the [runnable inert package example](examples/inert-mod/README.md).
 

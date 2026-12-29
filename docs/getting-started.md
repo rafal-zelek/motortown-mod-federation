@@ -17,13 +17,24 @@ on them.
 
 ```sh
 mtpm init --file server.toml
-mtpm add https://github.com/owner/repository/package-path@1.2.3 \
-  --file server.toml --keyring trusted.json
-mtpm plan --locked --file server.toml --keyring trusted.json
-mtpm install --locked --file server.toml --keyring trusted.json
 ```
 
-Use the package path declared in the signed release. A bare repository URL
+Install the [publisher keyring](trust.md) before contacting the registry.
+With the intended target stopped, add and install the package in one command.
+
+```sh
+mtpm add https://github.com/owner/repository/package-path@1.2.3 \
+  --file server.toml --keyring trusted.json
+```
+
+For packages requiring the shared Federation loader, the pinned UE4SS runtime
+currently supports development installs. Set `[runtime]` with `dev = true`
+in the profile for a staging server. A production install requires a runtime
+build with verified reload-free behavior. Set `MTMOD_UE4SS_ARCHIVE` to a
+local copy of the exact pinned UE4SS ZIP when the staging installer must
+avoid downloading it.
+
+A locked plan or reinstall is optional after `add`. Use the package path declared in the signed release. A bare repository URL
 works for single-package releases. `@latest` and `@latest-compatible` resolve
 to an exact version when adding. `--strict` blocks compatibility warnings.
 Use `--feature name=true` or `--config nested.key=value` to pass overrides
@@ -36,7 +47,6 @@ This requires the historical release and an active trusted publisher key.
 The locked installation uses the lock's versions and configuration and
 preserves the desired file.
 
-Install the [publisher keyring](trust.md) before contacting the registry.
 Set `MOTORTOWN_TRUST_KEYRING` to avoid repeating the keyring option. For a
 private GitHub repository, use `mtpm auth github` or
 `MOTORTOWN_GITHUB_TOKEN`.
@@ -85,48 +95,87 @@ directory's ACL on Windows. The settings remain after uninstall.
 
 ## Package author
 
-Run these commands in the mod's Git checkout. Initialize the repository's recipe once and commit it alongside the source.
+Initialize once from the mod checkout and commit `creator-release.toml` alongside the source.
 
 ```sh
-mtmod release init --repository owner/my-mod --package-id owner.my-mod --target Mods/MyMod
+mtmod release init --repository owner/my-mod --package-id owner.my-mod
+mtmod bundle ./dist
 ```
 
-The generated `creator-release.toml` maps the entire finished build from `dist/` into the package's `payload/` directory and assigns it to the server path `Mods/MyMod`. Edit the package ID, install paths, features or dependencies when they change. Set `[bundle].sign = "required"` in recipes used for publishing and trust the publisher's public keyring separately.
+Use `--lua Scripts/main.lua` or `--native native/mod.dll` to declare entrypoints
+relative to the finished build. The repository option can be omitted for a
+GitHub `origin` in the checkout.
 
-```sh
-mtmod bundle ./dist --key-file /path/to/ed25519.seed --keyring trusted.json
-mtmod release verify --directory dist/release --keyring trusted.json
-```
-
-The output contains the package ZIPs with embedded `mod.toml`, an SPDX 2.3 file inventory, in-toto packaging provenance, the signed root, the registry entry and checksums. Publish the contents of the output directory using your normal release process. The CLI takes no CI account or repository write token. The starter recipe disables VirusTotal. To enable hash lookups for a build pass `--vt lookup-only`.
-
-For a new version use `--version 1.2.0` or change the version in the
-recipe. The output directory must be new or empty. When invoking a
-container with a source snapshot, pass the immutable revision with
-`--commit "$(git rev-parse HEAD)"`. Set `SOURCE_DATE_EPOCH` to control ZIP
+Your existing build produces `dist/`. The recipe declares the package identity,
+base version, installation target and any variant inputs. Bundling writes the
+package ZIPs, SPDX inventory, in-toto packaging provenance, release manifest,
+registry entry and checksums to `dist/release/`. Use `--output` to choose another
+new or empty directory. Keep previous bundles outside the build inputs when
+using a separate output directory. Set `SOURCE_DATE_EPOCH` to control ZIP
 timestamps.
 
-To discover and verify the previous signed GitHub release from a shell
-runner, GitLab CI, or Jenkins, use automatic baseline discovery:
+### CI and production
+
+Use a released `mtmod` binary or pin an image containing the same CLI by digest.
+A build or pull request can bundle the checkout with `mtmod bundle ./dist --snapshot`.
+The snapshot uses `ci-<commit>` as its tag and incorporates the commit into the
+package version. Set `--tag v1.4.0-rc.2` for a release candidate. This uses
+`1.4.0-rc.2` as the product release version and applies `-rc.2` to the package
+base version in `[mod]`. A bundle without a channel flag uses that base version
+for both the package and release.
+
+Configure `MTMOD_SIGNING_KEY_FILE` with the path to an external private key and
+`MTMOD_TRUSTED_KEYRING` with the path to the [public keyring](trust.md). In CI these
+can point to mounted files. For an explicit key path, pass `--key-file` or
+`--keyring`. Run the following from the mod checkout to build a signed release
+and enforce version changes against the latest applicable signed baseline.
 
 ```sh
-mtmod bundle ./dist --version 1.2.0 --keyring trusted.json --previous-release auto --vt off
+mtmod bundle ./dist --previous-release auto
 ```
 
-The creator recipe selects the repository and tag prefix. A private
-repository needs a read-only `MOTORTOWN_GITHUB_TOKEN`. Supply the external
-signing key via `MTMOD_SIGNING_KEY_FILE`. The first release is detected
-automatically. History or signature verification failures stop the build.
+The first release is detected automatically. Discovery or verification errors
+stop the build. Private repositories need a read-only `MOTORTOWN_GITHUB_TOKEN`
+for discovery. VirusTotal is disabled by default in the starter recipe.
+`--vt lookup-only` allows hash lookups for the finished package ZIPs.
 
-To isolate the GitHub token and the signing key into separate jobs, run
-`mtmod release baseline --version 1.2.0 --keyring trusted.json --output previous`
-in the read-only discovery job. Pass the resulting directory as
-`--previous-release previous` to the signing job when it exists. The first
-release leaves the destination uncreated. Bundling with a local baseline
-or without `--previous-release` performs no GitHub queries. Use
-`--previous-release ./auto` for a local directory named `auto`.
+For an offline signing job, use `--previous-release /path/to/verified/release`
+with a local copy of the previous release, or omit `--previous-release` for a
+local smoke test without the historical version comparison. To cache the baseline
+in a separate networked job, use `mtmod release baseline --keyring keyring.json
+--output previous` with the same recipe and candidate version. The first release
+leaves the destination uncreated. On a source export, pass the immutable
+checkout SHA with `--commit`.
 
-For packages sourced from ZIPs, each `[[packages.files]]` chooses an `input` ZIP relative to the bundle directory and a file or directory `source` inside it. `target` is the package-relative destination. Set `also_from = ["other.zip"]` to require identical shared payloads. Declare excluded ZIP members in `[ignore_members]`. Use `input = "."` for raw build files or omit `input` for files relative to the recipe. With multiple packages, `depends_on` lists package paths in the same release. The CLI resolves these to exact IDs and versions. Full package settings such as `engine`, `features`, `config` and `managed_paths` belong in `[packages.manifest]`.
+The same bundle command works in the creator image with the checkout
+mounted at `/work`. For example, an offline smoke test can run with networking
+disabled. Run with the local UID and GID so the output belongs to the caller.
+
+```sh
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD:/work" "$MTMOD_IMAGE" bundle ./dist
+```
+
+### Optional publication
+
+Configure `GH_TOKEN` with contents write permission for the destination
+repository. A standalone mod author can then publish a signed bundle in one
+command after bundling.
+
+```sh
+mtmod publish dist/release --to github --create-release
+```
+
+For a shared product release such as Companion, leave off `--create-release`
+and publish the product release through its own workflow before attaching
+`mtmod-federation.zip`. In either mode the tag must point to the signed
+commit. The standalone mode publishes only after the verified package reaches
+its draft, keeps RCs as prereleases, and resumes a matching draft from the
+same signed output. CI snapshots use CI artifact storage.
+
+Set `MTMOD_TRUSTED_KEYRING` once for both bundling and publication, or pass
+`--keyring`. Preserve the exact signed output for publication and retry. The
+[GitHub Actions adapter](github-actions.md) is optional.
 
 ### Existing low-level manifests
 
@@ -142,8 +191,5 @@ without a shebang, pass `mtmod pack --executable bin/tool` or add
 The paths are relative to the package root. Bundling a prebuilt ZIP
 preserves the original ZIP bytes and modes.
 
-Publish the resulting ZIPs, signed release manifest, detached signature
-and associated files under the matching GitHub Release tag. The bundler
-uses the finished artifacts already present in `./dist`. Set the creator's
-VT policy to `off` when artifacts must stay local. Creator policies
-`if-available` and `required` can upload ZIPs to VirusTotal.
+Set the creator's VirusTotal policy to `off` to keep artifacts local.
+Creator policies `if-available` and `required` can upload ZIPs to VirusTotal.

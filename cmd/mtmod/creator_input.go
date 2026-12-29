@@ -26,7 +26,10 @@ func recipeFlagsWithPrevious(flags *flag.FlagSet, previousHelp string) *release.
 }
 
 func creatorSchema(filename string) (string, error) {
-	var header struct{ Schema string }
+	var header struct {
+		Schema string
+		Mod    map[string]any `toml:"mod"`
+	}
 	raw, err := os.ReadFile(filename)
 	if err != nil {
 		return "", err
@@ -34,13 +37,16 @@ func creatorSchema(filename string) (string, error) {
 	if err := toml.Unmarshal(raw, &header); err != nil {
 		return "", err
 	}
+	if header.Mod != nil {
+		return "motortown/creator/v1", nil
+	}
 	return header.Schema, nil
 }
 
 func loadCreatorInput(filename, input string, opts *release.RecipeOptions) (release.CreatorRelease, func(), error) {
 	schema, err := creatorSchema(filename)
 	if errors.Is(err, os.ErrNotExist) {
-		return release.CreatorRelease{}, nil, fmt.Errorf("%w; initialize a recipe with mtmod release init --package-id ID --repository OWNER/REPO", err)
+		return release.CreatorRelease{}, nil, fmt.Errorf("%w; initialize a recipe with mtmod release init --package-id ID", err)
 	}
 	if err != nil {
 		return release.CreatorRelease{}, nil, err

@@ -46,5 +46,8 @@ func fetchRecipeBaseline(ctx context.Context, filename, version, keyringPath, ou
 		return "", err
 	}
 	client := github.Client{Keyring: history.Keyring}
+	if history.PackageID != "" {
+		return client.FetchPackageBaseline(ctx, history.Repository, history.Version, history.PackageID, history.PackagePath, output)
+	}
 	return client.FetchBaseline(ctx, history.Repository, history.TagPrefix, history.Version, output)
 }
