@@ -131,10 +131,11 @@ func newFixture(t *testing.T) (Service, *fixtureRegistry, string) {
 	}
 	server := httptest.NewServer(registry)
 	t.Cleanup(server.Close)
-	svc := Service{TrustRevision: 1, Source: &github.Client{
-		APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: &signing.Keyring{Revision: 1, Keys: []signing.Key{{
-			ID: id, Repository: fixtureRepo, PublicKey: publicKey, Status: signing.Active, IntroducedRevision: 1,
-		}}},
+	keyring := &signing.Keyring{Revision: 1, Keys: []signing.Key{{
+		ID: id, Repository: fixtureRepo, PublicKey: publicKey, Status: signing.Active, IntroducedRevision: 1,
+	}}}
+	svc := Service{TrustRevision: 1, Keyring: keyring, Source: &github.Client{
+		APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: keyring,
 	}}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -189,6 +190,14 @@ func TestLifecycleRollbackConsentAndCleanup(t *testing.T) {
 	if err := os.WriteFile(lock, oldLock, 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A rollback restores the profile together with its lock.
+	if err := svc.Install(ctx, project, true); err == nil || !strings.Contains(err.Error(), "profile and lock disagree") {
+		t.Fatalf("locked install ignored the profile: %v", err)
+	}
+	if err := os.WriteFile(project, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	updated = before
 	if err := svc.Install(ctx, project, true); err != nil {
 		t.Fatal(err)
 	}

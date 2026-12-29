@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
@@ -26,7 +27,8 @@ const usage = `Usage: mtpm <command> [options]
   add <github-url@selector> [--feature name=bool] [--config key=value] [--accept-finding fingerprint]
   verify [--locked]
   plan [--locked]
-  install [--locked]
+  install [--locked]     --locked never writes the lock and needs no network
+                         while the installation is already current
   update --check
   update <package-id> --to <exact-version>
   outdated
@@ -51,12 +53,18 @@ func (r *repeated) Set(value string) error {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signalContext()
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, termtext.Lines(err.Error()))
 		os.Exit(1)
 	}
+}
+
+// signalContext is cancelled by Ctrl-C and by SIGTERM, which Kubernetes and
+// docker stop send. A cancelled install rolls back or leaves its journal.
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer) error {
@@ -137,6 +145,7 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 				return err
 			}
 			svc.TrustRevision = keyring.PolicyRevision()
+			svc.Keyring = keyring
 			svc.Source = &github.Client{Keyring: keyring}
 		}
 		if fromEnv := os.Getenv("MOTORTOWN_VT_API_KEY"); fromEnv != "" {

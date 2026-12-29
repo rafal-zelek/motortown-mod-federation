@@ -3,12 +3,12 @@ package commands
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
@@ -40,7 +40,10 @@ func writeLegacy(t *testing.T, project, name, content string) {
 	}
 }
 
-// snapshot records content and modification time of everything below Mods.
+// snapshot records the path, type and file bytes of everything below Mods.
+// Modification times are left out on purpose: NTFS refreshes a directory's
+// time, as listed in its parent, only once the directory is opened, so merely
+// reading the tree (this walk included) makes it appear to change on Windows.
 func snapshot(t *testing.T, project string) map[string]string {
 	t.Helper()
 	result := map[string]string{}
@@ -49,15 +52,12 @@ func snapshot(t *testing.T, project string) map[string]string {
 		if err != nil {
 			return err
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
+		value := entry.Type().String()
+		if entry.Type().IsRegular() {
+			data := mustRead(t, name)
+			value += fmt.Sprintf(" %d %s", len(data), data)
 		}
-		var data []byte
-		if !entry.IsDir() {
-			data = mustRead(t, name)
-		}
-		result[name] = info.ModTime().Format(time.RFC3339Nano) + string(data)
+		result[name] = value
 		return nil
 	})
 	if err != nil {
@@ -69,12 +69,14 @@ func snapshot(t *testing.T, project string) map[string]string {
 func assertUnchanged(t *testing.T, project string, before map[string]string) {
 	t.Helper()
 	after := snapshot(t, project)
-	if len(after) != len(before) {
-		t.Fatalf("Mods entries changed: %d != %d", len(after), len(before))
-	}
 	for name, value := range before {
-		if after[name] != value {
-			t.Fatalf("modified %s", name)
+		if got, exists := after[name]; !exists || got != value {
+			t.Fatalf("modified or removed %s", name)
+		}
+	}
+	for name := range after {
+		if _, exists := before[name]; !exists {
+			t.Fatalf("created %s", name)
 		}
 	}
 }

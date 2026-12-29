@@ -108,6 +108,23 @@ func (k *Keyring) PolicyRevision() uint64 {
 	return k.Revision
 }
 
+// Usable reports whether the repository's key is currently trusted: present,
+// active and within its validity window. It verifies no signature.
+func (k *Keyring) Usable(repositoryURL, keyID string) bool {
+	if k.Validate() != nil {
+		return false
+	}
+	now := time.Now()
+	for _, key := range k.Keys {
+		if key.ID == keyID && strings.EqualFold(key.Repository, repositoryURL) {
+			return key.Status == Active &&
+				(key.NotBefore == nil || !now.Before(*key.NotBefore)) &&
+				(key.NotAfter == nil || !now.After(*key.NotAfter))
+		}
+	}
+	return false
+}
+
 func (k *Keyring) Validate() error {
 	if k == nil || k.Revision == 0 || len(k.Keys) == 0 {
 		return errors.New("a trusted keyring with a positive revision is required")

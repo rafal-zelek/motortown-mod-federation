@@ -2,6 +2,7 @@ package install
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -353,4 +354,52 @@ func TestInstallEffectiveConfigWithDisjointMappings(t *testing.T) {
 	absent(t, script)
 	absent(t, wrapper)
 	wantFile(t, configFile, "{\n  \"operator\": true\n}\n")
+}
+
+// expiringContext is cancelled after a number of checks, as a signal can arrive
+// between any two steps of a commit.
+type expiringContext struct {
+	context.Context
+	checks *int
+}
+
+func (c expiringContext) Err() error {
+	if *c.checks--; *c.checks < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestCancelledCommitLeavesNothingHalfDone(t *testing.T) {
+	for allowed := range 20 {
+		root := temp(t)
+		first, second := filepath.Join(root, "a"), filepath.Join(root, "b")
+		put(t, first, "old a")
+		put(t, second, "old b")
+		tx, err := Begin(context.Background(), Target{Root: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := tx.Prepare(nil, nil, ownership.Index{}); err != nil {
+			t.Fatal(err)
+		}
+		checks := allowed
+		tx.ctx = expiringContext{context.Background(), &checks}
+		err = tx.Commit([]MetadataFile{{Path: first, Data: []byte("new a")}, {Path: second, Data: []byte("new b")}})
+		if err := tx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil {
+			wantFile(t, first, "new a")
+			wantFile(t, second, "new b")
+			return
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		wantFile(t, first, "old a")
+		wantFile(t, second, "old b")
+		absent(t, filepath.Join(root, ".mtpm", journalName))
+	}
+	t.Fatal("commit never completed")
 }

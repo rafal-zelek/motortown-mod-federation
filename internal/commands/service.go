@@ -18,6 +18,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
@@ -33,10 +34,13 @@ type Service struct {
 	VT            *vt.Client
 	VTKey         credentials.Secret
 	TrustRevision uint64
-	LockPath      string
-	Strict        bool
-	Output        io.Writer
-	Consent       func(string) (bool, error)
+	// Keyring is the local trust policy. Without it a locked install always
+	// verifies its releases again over the network.
+	Keyring  *signing.Keyring
+	LockPath string
+	Strict   bool
+	Output   io.Writer
+	Consent  func(string) (bool, error)
 }
 
 type profile struct {

@@ -131,19 +131,10 @@ func runtimeDependencies(packages []install.Package) map[string][]string {
 	return result
 }
 
-func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed bool, result *resolution) error {
-	if !needed {
-		if locked && p.lock.Runtime != nil {
-			return errors.New("locked runtime has no requesting package")
-		}
-		result.lock.Runtime = nil
-		return nil
-	}
-	hotReload := p.project.Runtime.HotReload
-	if locked && (p.lock.Runtime == nil || p.lock.Runtime.Version != runtime.Version || p.lock.Runtime.Protocol != runtime.Protocol || p.lock.Runtime.HotReload != hotReload || p.lock.Target.ModLoaderVersion != runtime.Version) {
-		return errors.New("bundled runtime version, protocol or hot_reload setting differs from lock; regenerate the lock with install")
-	}
-	registrationPath, err := ownership.SafePath(p.target.Root, runtimePrefix+"Mods/mods.txt")
+// rejectHostConflict refuses an operator mods.txt line that keeps the Lua host
+// from starting.
+func rejectHostConflict(root string) error {
+	registrationPath, err := ownership.SafePath(root, runtimePrefix+"Mods/mods.txt")
 	if err != nil {
 		return err
 	}
@@ -160,6 +151,24 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 			}
 		}
 	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed bool, result *resolution) error {
+	if !needed {
+		if locked && p.lock.Runtime != nil {
+			return errors.New("locked runtime has no requesting package")
+		}
+		result.lock.Runtime = nil
+		return nil
+	}
+	hotReload := p.project.Runtime.HotReload
+	if locked && (p.lock.Runtime == nil || p.lock.Runtime.Version != runtime.Version || p.lock.Runtime.Protocol != runtime.Protocol || p.lock.Runtime.HotReload != hotReload || p.lock.Target.ModLoaderVersion != runtime.Version) {
+		return errors.New("bundled runtime version, protocol or hot_reload setting differs from lock; regenerate the lock with install")
+	}
+	if err := rejectHostConflict(p.target.Root); err != nil {
 		return err
 	}
 	if err := rejectDebugMods(p.target.Root); err != nil {
