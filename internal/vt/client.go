@@ -12,6 +12,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -58,6 +59,15 @@ func (c Client) base() string {
 	return "https://www.virustotal.com"
 }
 func (c Client) request(ctx context.Context, method, path string, body io.Reader, key credentials.Secret) (*http.Request, error) {
+	base, err := url.Parse(c.base())
+	if err != nil || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.Path != "" {
+		return nil, fmt.Errorf("invalid VT API base URL")
+	}
+	ip := net.ParseIP(base.Hostname())
+	local := strings.EqualFold(base.Hostname(), "localhost") || (ip != nil && ip.IsLoopback())
+	if !(base.Scheme == "https" && base.Host == "www.virustotal.com") && !(c.BaseURL != "" && local && (base.Scheme == "http" || base.Scheme == "https")) {
+		return nil, fmt.Errorf("untrusted VT API base URL")
+	}
 	r, e := http.NewRequestWithContext(ctx, method, c.base()+path, body)
 	if e == nil {
 		r.Header.Set("x-apikey", string(key))
@@ -154,6 +164,9 @@ func (c Client) Upload(ctx context.Context, path string, key credentials.Secret)
 	}
 	if st.Size() > 650<<20 {
 		return out, fmt.Errorf("VT upload exceeds 650 MiB")
+	}
+	if _, e = c.request(ctx, "POST", "/api/v3/files", nil, key); e != nil {
+		return out, e
 	}
 	target := c.base() + "/api/v3/files"
 	if st.Size() > 32<<20 {
