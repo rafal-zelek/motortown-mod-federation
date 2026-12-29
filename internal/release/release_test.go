@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -330,5 +331,38 @@ func TestLookupOnlyAttestationRecordsUnknownWithoutUpload(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestDeclaredExecutableModeSurvivesInstallation(t *testing.T) {
+	spec, _ := releaseFixture(t)
+	spec.Artifacts[0].Executables = []string{"payload.txt"}
+	result, err := Build(spec, BundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Dir(result.ReleaseRootPath)
+	root, err := Inspect(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha := root.Artifacts[0]
+	verified, err := install.VerifyArchive(filepath.Join(output, alpha.Asset), alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := install.Apply(context.Background(), verified, install.Target{Root: target}, install.ConfigValues{}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(target, "plugins", "alpha.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0111 != 0111 {
+		t.Fatalf("installed executable has mode %o", info.Mode().Perm())
 	}
 }

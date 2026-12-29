@@ -122,12 +122,17 @@ func packageCommand(command string, args []string, out, stderr io.Writer) error 
 		output := flags.String("output", "", "output ZIP")
 		asset := flags.String("asset", "", "declared release asset basename")
 		repro := flags.Bool("repro-check", false, "build twice and verify identical bytes")
+		var executables []string
+		flags.Func("executable", "mark a package-relative payload path executable (repeatable)", func(value string) error {
+			executables = append(executables, value)
+			return nil
+		})
 		positional, err := parse(flags, args)
 		if err != nil {
 			return err
 		}
 		if *manifestFile == "" || *root == "" || *output == "" || len(positional) != 0 {
-			return fmt.Errorf("usage: mtmod pack --manifest MANIFEST --root DIR --output ZIP [--repro-check]")
+			return fmt.Errorf("usage: mtmod pack --manifest MANIFEST --root DIR --output ZIP [--repro-check] [--executable PATH]")
 		}
 		if !strings.HasSuffix(strings.ToLower(*output), ".zip") || (*asset != "" && filepath.Base(*output) != *asset) {
 			return fmt.Errorf("output must be a ZIP matching the declared asset basename")
@@ -136,7 +141,7 @@ func packageCommand(command string, args []string, out, stderr io.Writer) error 
 		if err != nil {
 			return err
 		}
-		spec := archive.PackSpec{Root: *root, ManifestFile: *manifestFile, ManifestPath: *manifestPath, Output: *output, Epoch: epoch}
+		spec := archive.PackSpec{Root: *root, ManifestFile: *manifestFile, ManifestPath: *manifestPath, Output: *output, Epoch: epoch, Executables: executables}
 		if *repro {
 			if err := archive.ReproCheck(spec); err != nil {
 				return err

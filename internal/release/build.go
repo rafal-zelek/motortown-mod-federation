@@ -307,7 +307,7 @@ func prepare(spec CreatorRelease, directory, previousOverride string) (prepared,
 		if item.SourceRoot != "" {
 			_, err = archive.Build(archive.PackSpec{
 				Root: spec.resolve(item.SourceRoot), ManifestFile: spec.resolve(item.PackageManifest),
-				ManifestPath: item.ManifestPath, Output: path, Epoch: epoch,
+				ManifestPath: item.ManifestPath, Output: path, Epoch: epoch, Executables: item.Executables,
 			})
 		} else {
 			err = copyAsset(spec.resolve(item.Archive), path)

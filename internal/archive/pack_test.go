@@ -27,14 +27,14 @@ source = "z.sh"
 func TestPackReproducible(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "mod.toml")
-	for name, contents := range map[string]string{"mod.toml": sampleManifest, "z.sh": "fixture\n", "e\u0301.txt": "payload\n"} {
+	for name, contents := range map[string]string{"mod.toml": sampleManifest, "z.sh": "#!/bin/sh\nprintf fixture\n", "e\u0301.txt": "payload\n", "native": "native payload fixture"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	epoch := time.Date(2026, 12, 22, 3, 4, 6, 0, time.UTC)
 	spec := PackSpec{Root: root, ManifestFile: path, ManifestPath: "metadata/mod.toml",
-		Output: filepath.Join(t.TempDir(), "mod.zip"), Epoch: epoch}
+		Output: filepath.Join(t.TempDir(), "mod.zip"), Epoch: epoch, Executables: []string{"native"}}
 	if err := ReproCheck(spec); err != nil {
 		t.Fatal(err)
 	}
@@ -50,15 +50,15 @@ func TestPackReproducible(t *testing.T) {
 	var names []string
 	for _, file := range reader.File {
 		names = append(names, file.Name)
-		want := fs.FileMode(0755)
-		if file.Name == spec.ManifestPath {
-			want = 0644
+		want := fs.FileMode(0644)
+		if file.Name == "z.sh" || file.Name == "native" {
+			want = 0755
 		}
 		if file.Mode() != want || file.Method != zip.Deflate || len(file.Extra) > 0 || !file.Modified.Equal(epoch) {
 			t.Fatalf("entry %s mode %o method %d extra %x timestamp %s", file.Name, file.Mode(), file.Method, file.Extra, file.Modified)
 		}
 	}
-	if want := []string{"metadata/mod.toml", "z.sh", "é.txt"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"metadata/mod.toml", "native", "z.sh", "é.txt"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("entries %q, want %q", names, want)
 	}
 	_, raw, err := ReadPackage(&reader.Reader, spec.ManifestPath)
@@ -70,9 +70,18 @@ func TestPackReproducible(t *testing.T) {
 	}
 	secondPath := filepath.Join(t.TempDir(), "independent.zip")
 	spec.Output = secondPath
+	for _, name := range []string{"mod.toml", "z.sh", "e\u0301.txt", "native"} {
+		if err := os.Chmod(filepath.Join(root, name), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	second, err := Build(spec)
 	if err != nil || second != first {
 		t.Fatalf("independent pack differs: %+v / %+v, %v", first, second, err)
+	}
+	spec.Executables = append(spec.Executables, "absent")
+	if _, err := Build(spec); err == nil {
+		t.Fatal("accepted nonexistent executable entry")
 	}
 	spec.Output = filepath.Join(root, "rejected.zip")
 	if _, err := Build(spec); err == nil {

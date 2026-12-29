@@ -24,6 +24,7 @@ type PackSpec struct {
 	ManifestPath string
 	Output       string
 	Epoch        time.Time
+	Executables  []string
 }
 
 type ArchiveInfo struct {
@@ -142,6 +143,17 @@ func Build(spec PackSpec) (ArchiveInfo, error) {
 	if !stat.IsDir() {
 		return ArchiveInfo{}, fmt.Errorf("package source %q must be a directory", root)
 	}
+	executablePaths := make(map[string]bool, len(spec.Executables))
+	for _, name := range spec.Executables {
+		if err := ValidatePath(name); err != nil {
+			return ArchiveInfo{}, err
+		}
+		if name == spec.ManifestPath || executablePaths[name] {
+			return ArchiveInfo{}, fmt.Errorf("invalid or duplicate executable package entry %q", name)
+		}
+		executablePaths[name] = true
+	}
+
 	all := make(entries)
 	sources := map[string]source{spec.ManifestPath: {}}
 	if err := all.add(spec.ManifestPath, false); err != nil {
@@ -178,11 +190,30 @@ func Build(spec PackSpec) (ArchiveInfo, error) {
 		if info.IsDir() {
 			name += "/"
 		}
-		sources[name] = source{filename, info.IsDir(), info.Mode().Perm()&0111 != 0}
+		executable := executablePaths[name]
+		if !info.IsDir() {
+			if executable {
+				delete(executablePaths, name)
+			} else {
+				executable, err = hasShebang(filename)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		sources[name] = source{filename, info.IsDir(), executable}
 		return nil
 	})
 	if err != nil {
 		return ArchiveInfo{}, err
+	}
+	if len(executablePaths) != 0 {
+		unmatched := make([]string, 0, len(executablePaths))
+		for name := range executablePaths {
+			unmatched = append(unmatched, name)
+		}
+		sort.Strings(unmatched)
+		return ArchiveInfo{}, fmt.Errorf("executable package entries must name existing payload files: %q", unmatched)
 	}
 	if err := os.MkdirAll(filepath.Dir(spec.Output), 0755); err != nil {
 		return ArchiveInfo{}, err
@@ -217,6 +248,22 @@ func Build(spec PackSpec) (ArchiveInfo, error) {
 		return ArchiveInfo{}, err
 	}
 	return info, os.Rename(file.Name(), spec.Output)
+}
+
+func hasShebang(filename string) (bool, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	var prefix [2]byte
+	if _, err := io.ReadFull(file, prefix[:]); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return false, nil
+		}
+		return false, err
+	}
+	return prefix == [2]byte{'#', '!'}, nil
 }
 
 func canonicalManifest(filename string) ([]byte, error) {

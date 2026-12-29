@@ -96,6 +96,16 @@ mtmod bundle ./dist --key-file /path/to/ed25519.seed
 mtmod release verify --directory dist/release --keyring trusted.json
 ```
 
+ZIPs produced by `mtmod pack` and `bundle` from a `source_root` use
+portable permissions. Directories, payloads beginning with a `#!` shebang,
+and explicitly declared executable payloads use mode `0755`. Other files,
+including the embedded package manifest, use `0644`. The builder ignores
+host filesystem mode bits. For a native binary or another executable
+without a shebang, pass `mtmod pack --executable bin/tool` or add
+`executables = ["bin/tool"]` to the corresponding `[[artifacts]]` table.
+The paths are relative to the package root. Bundling a prebuilt ZIP
+preserves the original ZIP bytes and modes.
+
 Publish the resulting ZIPs, signed release manifest, detached signature
 and associated files under the matching GitHub Release tag. The bundler
 uses the finished artifacts already present in `./dist`. Set the creator's

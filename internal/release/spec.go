@@ -60,13 +60,14 @@ type CreatorRelease struct {
 }
 
 type ArtifactSpec struct {
-	PackageManifest string `toml:"package_manifest"`
-	PackagePath     string `toml:"package_path"`
-	ManifestPath    string `toml:"manifest_path"`
-	Archive         string `toml:"archive"`
-	Asset           string `toml:"asset"`
-	SourceRoot      string `toml:"source_root"`
-	Previous        string `toml:"previous"`
+	PackageManifest string   `toml:"package_manifest"`
+	PackagePath     string   `toml:"package_path"`
+	ManifestPath    string   `toml:"manifest_path"`
+	Archive         string   `toml:"archive"`
+	Asset           string   `toml:"asset"`
+	SourceRoot      string   `toml:"source_root"`
+	Previous        string   `toml:"previous"`
+	Executables     []string `toml:"executables"`
 }
 
 type ScanSpec struct {
@@ -192,6 +193,9 @@ func (spec *CreatorRelease) validate(output string) error {
 		item := &spec.Artifacts[i]
 		if item.Archive == "" && item.SourceRoot == "" {
 			return fmt.Errorf("artifact requires archive or source_root")
+		}
+		if len(item.Executables) > 0 && item.SourceRoot == "" {
+			return fmt.Errorf("artifact executables requires source_root")
 		}
 		if item.SourceRoot != "" {
 			if item.PackageManifest == "" {
