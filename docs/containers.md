@@ -91,14 +91,17 @@ restores the previous state first.
 
 | Host | When |
 | --- | --- |
-| `api.github.com`, `*.githubusercontent.com` | downloading mods |
+| `github.com`, `*.githubusercontent.com` | downloading mods and, unless `MTMOD_UE4SS_ARCHIVE` names a local copy, UE4SS |
+| `api.github.com` | commands without `--locked`, private repositories, mods pinned to a commit |
 | `*.blob.core.windows.net` | mods pinned to a commit |
-| `github.com` | the first UE4SS download, unless `MTMOD_UE4SS_ARCHIVE` names a local copy |
 | `www.virustotal.com` | only with a VirusTotal key |
 
-All over HTTPS. Public repositories need no token. The image has no password
-store, so pass `MOTORTOWN_GITHUB_TOKEN` and `MOTORTOWN_VT_API_KEY` as environment
-variables if you need them.
+All over HTTPS. The image has no password store, so pass `MOTORTOWN_GITHUB_TOKEN`
+and `MOTORTOWN_VT_API_KEY` as environment variables if you need them.
+
+`install --locked` needs no GitHub token for public repositories. For `add`,
+`update` and `outdated`, set one if other programs share your network address:
+without a token, GitHub allows 60 API requests per hour for the whole address.
 
 ## Upgrading
 

@@ -233,6 +233,8 @@ type fixture struct {
 	requireToken bool
 	redirect     string
 	commit       string
+	noAPI        bool     // fail the test on any REST API request
+	requests     []string // paths in order
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -305,6 +307,23 @@ func (f *fixture) signProduct(product, version, tag string, tested bool, package
 func (f *fixture) client() *Client {
 	f.t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests = append(f.requests, r.URL.Path)
+		if name, ok := strings.CutPrefix(r.URL.Path, "/acme/game-mod/releases/download/"); ok {
+			if r.Header.Get("Authorization") != "" {
+				f.t.Error("credential sent to the public download")
+			}
+			tag, name, _ := strings.Cut(name, "/")
+			file, err := f.releases[tag].asset(name)
+			if err != nil || f.requireToken {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(f.files[file.ID])
+			return
+		}
+		if f.noAPI {
+			f.t.Errorf("REST API request: %s", r.URL)
+		}
 		if f.requireToken && r.Header.Get("Authorization") != "Bearer test-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return

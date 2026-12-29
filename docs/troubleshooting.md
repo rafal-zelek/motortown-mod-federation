@@ -171,9 +171,23 @@ This server was set up with another settings file. Use the one in the message.
 mtpm install --file /path/from/the/message/motortown.toml
 ```
 
-### `GitHub HTTP status 403`
+### `the hourly GitHub request limit for this network address is used up`
 
-The repository is private, or you made too many requests. Use a token.
+GitHub counts the requests of everyone who shares your address. Wait until the time
+in the message, or use a token. Any valid token works for public repositories; it
+needs no extra permissions.
+
+```sh
+export MOTORTOWN_GITHUB_TOKEN=<token>
+```
+
+`mtpm install --locked` does not use up this limit for public repositories. If it
+shows this message, update `mtpm`.
+
+### `GitHub HTTP status ...: access denied`
+
+The token is wrong, or it may not read this repository. Use a token
+[with read access](mtpm.md#private-repositories).
 
 ```sh
 export MOTORTOWN_GITHUB_TOKEN=<token>

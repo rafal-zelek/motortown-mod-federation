@@ -62,6 +62,7 @@ type network struct {
 	t         *testing.T
 	transport http.RoundTripper
 	offline   bool
+	noAPI     bool // fail the test on any REST API request
 	requests  int
 }
 
@@ -70,6 +71,9 @@ func (n *network) RoundTrip(request *http.Request) (*http.Response, error) {
 	if n.offline {
 		n.t.Errorf("network request: %s", request.URL)
 		return nil, errors.New("offline")
+	}
+	if n.noAPI && strings.HasPrefix(request.URL.Path, "/repos/") {
+		n.t.Errorf("REST API request: %s", request.URL)
 	}
 	return n.transport.RoundTrip(request)
 }
@@ -89,9 +93,12 @@ func observe(t *testing.T, svc *Service) *network {
 }
 
 // lockedInstall runs install --locked and reports whether it used the network.
+// It must never use the REST API.
 func lockedInstall(t *testing.T, svc Service, net *network, project string) (bool, error) {
 	t.Helper()
 	before := net.requests
+	net.noAPI = true
+	defer func() { net.noAPI = false }()
 	err := svc.Install(t.Context(), project, true)
 	return net.requests > before, err
 }
@@ -206,6 +213,35 @@ func TestLockedInstallUsesNetworkAfterChanges(t *testing.T) {
 				expectOffline(t, svc, net, project)
 			}
 		})
+	}
+}
+
+func TestLockedInspectionNeedsNoAPI(t *testing.T) {
+	svc, net, project := installedFixture(t)
+	net.noAPI = true
+	before := net.requests
+	for _, mode := range []struct{ plan, findings bool }{{}, {plan: true}, {findings: true}} {
+		if err := svc.Inspect(t.Context(), project, true, mode.plan, mode.findings); err != nil {
+			t.Fatalf("%+v: %v", mode, err)
+		}
+	}
+	if got := net.requests - before; got != 9 {
+		t.Fatalf("%d requests, want manifest, signature and package for each command", got)
+	}
+}
+
+// The author can sign other contents under the same tag. The pinned manifest
+// digest refuses them, whatever the tag names now.
+func TestLockedInstallRefusesResignedRelease(t *testing.T) {
+	svc, registry, project := newFixture(t)
+	net := observe(t, &svc)
+	if err := addLegacyFixture(t, svc, project); err != nil {
+		t.Fatal(err)
+	}
+	rewritePackages(t, registry, func(pkg *manifest.PackageManifest) { pkg.License = "MIT" })
+	forgetVerification(t, project)
+	if used, err := lockedInstall(t, svc, net, project); !used || err == nil || !strings.Contains(err.Error(), "differs from lock") {
+		t.Fatalf("network=%v: %v", used, err)
 	}
 }
 

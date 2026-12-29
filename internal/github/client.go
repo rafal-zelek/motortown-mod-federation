@@ -1,4 +1,5 @@
-// Package github resolves signed package releases through GitHub's REST API.
+// Package github resolves signed package releases through GitHub's REST API, and
+// locked ones through plain release downloads.
 package github
 
 import (
@@ -23,6 +24,7 @@ const (
 	manifestAsset  = "release-manifest.json"
 	signatureAsset = "release-manifest.sig"
 	maxMetadata    = 16 << 20
+	defaultAPI     = "https://api.github.com"
 )
 
 var errNotFound = errors.New("GitHub release resource not found")
@@ -67,6 +69,21 @@ type session struct {
 	repoPath  string
 	token     string
 	bundle    *zip.Reader
+	// direct sessions read the public release downloads of github.com. They
+	// never carry a credential and do not count against the REST API limit.
+	direct bool
+}
+
+// downloads returns the session that reads the same repository without the REST
+// API. An API at another address, such as a test server, serves both.
+func (s session) downloads() session {
+	if s.baseURL == defaultAPI {
+		s.baseURL = "https://github.com"
+		s.apiOrigin = &url.URL{Scheme: "https", Host: "github.com"}
+	}
+	s.repoPath = strings.TrimPrefix(s.repoPath, "/repos")
+	s.token, s.direct = "", true
+	return s
 }
 
 func (s session) get(ctx context.Context, endpoint, accept string, redirects bool) (io.ReadCloser, error) {
@@ -114,6 +131,9 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 	}
 	if response.StatusCode != http.StatusOK {
 		response.Body.Close()
+		if err := s.rateLimit(response); err != nil {
+			return nil, err
+		}
 		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 			return nil, fmt.Errorf("GitHub HTTP status %d: access denied; set MOTORTOWN_GITHUB_TOKEN with repository Actions read permission and authorize repository/SSO access", response.StatusCode)
 		}
@@ -126,6 +146,50 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 		return nil, fmt.Errorf("GitHub HTTP status %d", response.StatusCode)
 	}
 	return response.Body, nil
+}
+
+// rateLimit explains a refusal that only waiting or a token can lift. It returns
+// nil for every other response.
+func (s session) rateLimit(response *http.Response) error {
+	if response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusTooManyRequests {
+		return nil
+	}
+	retry := response.Header.Get("Retry-After")
+	exhausted := response.Header.Get("X-RateLimit-Remaining") == "0"
+	if !exhausted && retry == "" {
+		return nil
+	}
+	var until time.Time
+	if seconds, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); exhausted && err == nil && seconds > 0 {
+		until = time.Unix(seconds, 0)
+	} else if seconds, err := strconv.ParseInt(retry, 10, 32); err == nil && seconds >= 0 {
+		until = time.Now().Add(time.Duration(seconds) * time.Second)
+	} else if date, err := http.ParseTime(retry); err == nil {
+		until = date
+	}
+	who := "this network address"
+	if s.token != "" {
+		who = "your token"
+	}
+	message := fmt.Sprintf("GitHub HTTP status %d: ", response.StatusCode)
+	if exhausted {
+		message += "the hourly GitHub request limit for " + who + " is used up"
+	} else {
+		message += "GitHub refuses more requests from " + who + " for now"
+	}
+	if !until.IsZero() {
+		when := until.Local().Format("2006-01-02 15:04 MST")
+		if exhausted {
+			message += "; it resets at " + when
+		} else {
+			message += "; try again after " + when
+		}
+	}
+	// Direct downloads never use a token, so one would not help there.
+	if s.token == "" && !s.direct {
+		message += ". A token raises the limit: set MOTORTOWN_GITHUB_TOKEN or run mtpm auth github. Any valid token works for public repositories, without extra permissions"
+	}
+	return errors.New(message)
 }
 
 func (s session) json(ctx context.Context, endpoint string, target any) error {
@@ -144,6 +208,14 @@ func (s session) json(ctx context.Context, endpoint string, target any) error {
 func (s session) download(ctx context.Context, r release, name string) (io.ReadCloser, error) {
 	if s.bundle != nil {
 		return s.bundle.Open(name)
+	}
+	return s.asset(ctx, r, name)
+}
+
+// asset downloads one file attached to the release.
+func (s session) asset(ctx context.Context, r release, name string) (io.ReadCloser, error) {
+	if s.direct {
+		return s.get(ctx, "/releases/download/"+url.PathEscape(r.Tag)+"/"+url.PathEscape(name), "application/octet-stream", true)
 	}
 	a, err := r.asset(name)
 	if err != nil {
@@ -175,7 +247,7 @@ func readLimited(reader io.Reader, limit int64) ([]byte, error) {
 func (c *Client) session(repository string) (session, error) {
 	base := strings.TrimRight(c.APIBaseURL, "/")
 	if base == "" {
-		base = "https://api.github.com"
+		base = defaultAPI
 	}
 	origin, err := url.Parse(base)
 	if err != nil || origin.Host == "" || origin.User != nil || origin.RawQuery != "" ||

@@ -201,6 +201,54 @@ func (c *Client) ResolveTag(ctx context.Context, source resolver.SourceSelector,
 	if err != nil {
 		return nil, err
 	}
+	return c.fetchRelease(ctx, session, source, r)
+}
+
+// ResolveLocked fetches the release a lock pins. It reads the plain release
+// downloads, which need no REST API request, and verifies them like ResolveTag.
+// The caller compares the result with the pin. Only the REST API can read the
+// CI artifact of a commit and, with a token, a private repository.
+//
+// Unlike ResolveTag, it does not ask which commit the tag names now: the pinned
+// digest of the signed release manifest already fixes the commit and all files.
+func (c *Client) ResolveLocked(ctx context.Context, source resolver.SourceSelector, pin manifest.LockedPackage) (*Resolved, error) {
+	if strings.HasPrefix(pin.Release, "ci-") && resolver.IsCommit(strings.TrimPrefix(pin.Release, "ci-")) {
+		return c.ResolveTag(ctx, source, pin.Release)
+	}
+	if !resolver.IsExactVersion(source.Selector) {
+		return nil, errors.New("pinned GitHub release requires an exact package version")
+	}
+	if err := manifest.ValidateReleaseTag(pin.Release); err != nil {
+		return nil, err
+	}
+	api, parsed, err := c.sourceSession(source)
+	if err != nil {
+		return nil, err
+	}
+	// The locked URL tells the one-asset layout from separate release files.
+	r := release{Tag: pin.Release}
+	if strings.HasSuffix(pin.URL, "/"+EnvelopeName) {
+		r.Assets = []asset{{Name: EnvelopeName}}
+	}
+	resolved, err := c.fetchRelease(ctx, api.downloads(), parsed, r)
+	if errors.Is(err, errNotFound) && api.token != "" {
+		return c.ResolveTag(ctx, source, pin.Release)
+	}
+	return resolved, err
+}
+
+// fetchRelease verifies one release and its selected package, downloading a
+// Federation envelope once for both.
+func (c *Client) fetchRelease(ctx context.Context, session session, source resolver.SourceSelector, r release) (*Resolved, error) {
+	if r.hasEnvelope() {
+		var cleanup func()
+		var err error
+		session, cleanup, err = session.releaseEnvelope(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+	}
 	item, err := c.readCandidates(ctx, session, source, r)
 	if err != nil {
 		return nil, err
@@ -271,7 +319,7 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 	if err != nil {
 		return nil, err
 	}
-	if release.hasEnvelope() {
+	if release.hasEnvelope() && !session.direct {
 		var commit struct {
 			SHA string `json:"sha"`
 		}
