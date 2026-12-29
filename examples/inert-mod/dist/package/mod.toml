@@ -19,7 +19,7 @@ schema_sha256 = "c06eff08bd7db7265f885da037277019b37741f02c977338a13e94dcf4d3e2c
 defaults = "config/defaults.toml"
 
 [[config.render]]
-path = "mtpm-example/settings.json"
+path = "mtpm-example-settings.json"
 format = "json"
 keys = { message = "message", interval_seconds = "interval_seconds", verbose = "feature.verbose" }
 
@@ -31,6 +31,6 @@ exclude = ["payload/settings.json"]
 
 [[managed_paths]]
 source = "payload/settings.json"
-target = "mtpm-example/settings.json"
+target = "mtpm-example-settings.json"
 strategy = "json-keys"
 keys = ["/message", "/interval_seconds", "/verbose"]

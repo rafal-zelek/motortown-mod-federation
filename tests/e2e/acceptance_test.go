@@ -1,0 +1,355 @@
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
+)
+
+const repo = "https://github.com/rafal-zelek/motortown-mod-federation"
+
+type published struct {
+	Tag    string  `json:"tag_name"`
+	Assets []asset `json:"assets"`
+}
+type asset struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+type fixture struct {
+	mu       sync.Mutex
+	releases []published
+	assets   map[int][]byte
+}
+
+func (f *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := strings.TrimPrefix(r.URL.Path, "/repos/rafal-zelek/motortown-mod-federation/releases")
+	if r.Header.Get("Authorization") != "" {
+		http.Error(w, "unexpected credential", 400)
+		return
+	}
+	if strings.HasPrefix(p, "/assets/") {
+		id, _ := strconv.Atoi(strings.TrimPrefix(p, "/assets/"))
+		if b, ok := f.assets[id]; ok {
+			w.Write(b)
+			return
+		}
+	}
+	if p == "" {
+		json.NewEncoder(w).Encode(f.releases)
+		return
+	}
+	for _, rel := range f.releases {
+		if p == "/tags/"+rel.Tag {
+			json.NewEncoder(w).Encode(rel)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+func (f *fixture) publish(t *testing.T, dir string) manifest.ReleaseRoot {
+	t.Helper()
+	root, e := release.Inspect(dir)
+	must(t, e)
+	entries, e := os.ReadDir(dir)
+	must(t, e)
+	r := published{Tag: root.Tag}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		id := len(f.assets) + 1
+		f.assets[id] = read(t, filepath.Join(dir, entry.Name()))
+		r.Assets = append(r.Assets, asset{id, entry.Name()})
+	}
+	f.releases = append(f.releases, r)
+	return root
+}
+
+type noCredentials struct{}
+
+func (noCredentials) Get(string, string) ([]byte, error) { return nil, credentials.ErrNotFound }
+func must(t *testing.T, e error) {
+	t.Helper()
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+func read(t *testing.T, p string) []byte     { t.Helper(); b, e := os.ReadFile(p); must(t, e); return b }
+func write(t *testing.T, p string, b []byte) { t.Helper(); must(t, os.WriteFile(p, b, 0600)) }
+func run(t *testing.T, dir, bin string, args ...string) string {
+	t.Helper()
+	c := exec.Command(bin, args...)
+	c.Dir = dir
+	b, e := c.CombinedOutput()
+	if e != nil {
+		t.Fatalf("%s %v: %v\n%s", bin, args, e, b)
+	}
+	return string(b)
+}
+func materialize(t *testing.T, root, helper, mtmod, version string, findings bool) (string, *signing.Keyring) {
+	t.Helper()
+	dir := t.TempDir()
+	run(t, root, helper, filepath.Join(root, "examples/inert-mod"), dir)
+	path := filepath.Join(dir, "dist/package/mod.toml")
+	pkg, e := manifest.ParsePackage(read(t, path))
+	must(t, e)
+	pkg.Version = version
+	b, e := manifest.CanonicalPackage(pkg)
+	must(t, e)
+	write(t, path, b)
+	write(t, filepath.Join(dir, "dist/package/payload/README.txt"), []byte(version))
+	var spec map[string]any
+	must(t, toml.Unmarshal(read(t, filepath.Join(dir, "creator-release.toml")), &spec))
+	spec["release"].(map[string]any)["version"] = version
+	spec["release"].(map[string]any)["tag"] = "federation-v" + version
+	save := func() {
+		b, e := toml.Marshal(spec)
+		must(t, e)
+		write(t, filepath.Join(dir, "creator-release.toml"), b)
+	}
+	save()
+	if version == "1.0.0" {
+		expectFailure := func(want string) {
+			t.Helper()
+			c := exec.Command(mtmod, "bundle", "./dist", "--file", "creator-release.toml", "--key-file", "signing.seed")
+			c.Dir = dir
+			b, e := c.CombinedOutput()
+			if e == nil || !strings.Contains(string(b), want) {
+				t.Fatalf("bundle expected %s failure: %v %s", want, e, b)
+			}
+		}
+		extra := filepath.Join(dir, "dist/undeclared.txt")
+		write(t, extra, []byte("stray artifact"))
+		expectFailure("undeclared")
+		must(t, os.Remove(extra))
+		packageDir := filepath.Join(dir, "dist/package")
+		saved := filepath.Join(dir, "package-saved")
+		must(t, os.Rename(packageDir, saved))
+		expectFailure("")
+		must(t, os.Rename(saved, packageDir))
+	}
+	run(t, dir, mtmod, "bundle", "./dist", "--file", "creator-release.toml", "--key-file", "signing.seed")
+	if findings {
+		initial, e := release.Inspect(filepath.Join(dir, "release"))
+		must(t, e)
+		sha := initial.Artifacts[0].ArchiveSHA256
+		f := security.Finding{Provider: "virustotal", ArtifactSHA256: sha, DetectorID: "fixture", Category: "suspicious", Engine: "FixtureEngine", EngineVersion: "1", Result: "Fixture.Detection", ReportID: sha, ReportTimestamp: "1970-01-01T00:00:01Z"}
+		b, e := json.Marshal(security.Attestation{Provider: "virustotal", ArtifactSHA256: sha, Findings: []security.Finding{f}})
+		must(t, e)
+		write(t, filepath.Join(dir, "dist/scan.json"), b)
+		spec["security"] = map[string]any{"scan_attestations": []any{map[string]any{"provider": "virustotal", "mode": "advisory", "report": "dist/scan.json", "covers_artifacts": []string{"example-inert-1.0.0.zip"}}}}
+		save()
+		must(t, os.RemoveAll(filepath.Join(dir, "release")))
+		run(t, dir, mtmod, "bundle", "./dist", "--file", "creator-release.toml", "--key-file", "signing.seed")
+		// Build is noninteractive and does not gate on publisher detections.
+		run(t, dir, mtmod, "release", "build", "--file", "creator-release.toml", "--output", "unsigned")
+		unsigned, e := release.Inspect(filepath.Join(dir, "unsigned"))
+		must(t, e)
+		if len(unsigned.Security.Findings) != 1 {
+			t.Fatal("build lost publisher detection")
+		}
+	}
+	k, e := signing.LoadKeyring(filepath.Join(dir, "trusted-keyring.json"))
+	must(t, e)
+	run(t, dir, mtmod, "release", "verify", "--directory", "release", "--keyring", "trusted-keyring.json")
+	return filepath.Join(dir, "release"), k
+}
+func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
+	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "")
+	t.Setenv("MOTORTOWN_VT_API_KEY", "")
+	root, e := filepath.Abs("../..")
+	must(t, e)
+	bin := t.TempDir()
+	mtmod := filepath.Join(bin, "mtmod")
+	helper := filepath.Join(bin, "prepare")
+	run(t, root, "go", "build", "-o", mtmod, "./cmd/mtmod")
+	run(t, root, "go", "build", "-o", helper, "./examples/inert-mod/prepare.go")
+	first, k1 := materialize(t, root, helper, mtmod, "1.0.0", false)
+	second, k2 := materialize(t, root, helper, mtmod, "1.1.0", true)
+	k1.Keys = append(k1.Keys, k2.Keys...)
+	reg := &fixture{assets: map[int][]byte{}}
+	root1 := reg.publish(t, first)
+	server := httptest.NewServer(reg)
+	defer server.Close()
+	source := &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: k1, Credentials: noCredentials{}}
+	var output bytes.Buffer
+	svc := commands.Service{Source: source, TrustRevision: 1, Output: &output}
+	ctx := context.Background()
+	profile := func(independent bool) string {
+		d, e := filepath.EvalSymlinks(t.TempDir())
+		must(t, e)
+		p := filepath.Join(d, "motortown.toml")
+		must(t, commands.Init(p))
+		if independent {
+			v, e := manifest.ParseProject(read(t, p))
+			must(t, e)
+			v.Security.RequireIndependent = true
+			b, e := toml.Marshal(v)
+			must(t, e)
+			write(t, p, b)
+		}
+		return p
+	}
+	selector, e := resolver.ParseSourceURL(repo + "/examples/inert-mod@latest")
+	must(t, e)
+	project := profile(false)
+	must(t, svc.Add(ctx, project, selector, commands.Overrides{Features: map[string]bool{"verbose": true}, Config: map[string]any{"message": "Operator", "interval_seconds": int64(60)}}))
+	target := filepath.Join(filepath.Dir(project), "mtpm-example/README.txt")
+	if string(read(t, target)) != "1.0.0" {
+		t.Fatal("installed bytes differ")
+	}
+	settings := read(t, filepath.Join(filepath.Dir(project), "mtpm-example-settings.json"))
+	if !bytes.Contains(settings, []byte("Operator")) || !bytes.Contains(settings, []byte("true")) {
+		t.Fatalf("rendered config %s", settings)
+	}
+	lockPath := strings.TrimSuffix(project, ".toml") + ".lock"
+	lock, e := lockfile.Decode(read(t, lockPath))
+	must(t, e)
+	pin := lock.Packages[0]
+	if pin.Version != "1.0.0" || pin.SHA256 != root1.Artifacts[0].ArchiveSHA256 || pin.ReleaseManifestSHA256 == "" || pin.CompatibilityContractSHA256 == "" || pin.SignatureKey != k1.Keys[0].ID {
+		t.Fatalf("incomplete pins %#v", pin)
+	}
+	root2 := reg.publish(t, second)
+	before := read(t, project)
+	oldLock := read(t, lockPath)
+	if e := svc.UpdateTo(ctx, project, "example.inert", "1.1.0"); e == nil {
+		t.Fatal("publisher finding bypassed operator consent")
+	}
+	if !bytes.Equal(before, read(t, project)) || !bytes.Equal(oldLock, read(t, lockPath)) {
+		t.Fatal("failed consent changed metadata")
+	}
+	prompts := 0
+	svc.Consent = func(string) (bool, error) { prompts++; return true, nil }
+	must(t, svc.UpdateTo(ctx, project, "example.inert", "1.1.0"))
+	if prompts != 1 || string(read(t, target)) != "1.1.0" || !strings.Contains(output.String(), "publisher finding") {
+		t.Fatal("update did not display and consent to exact finding")
+	}
+	lock, e = lockfile.Decode(read(t, lockPath))
+	must(t, e)
+	if len(lock.Packages[0].AcknowledgedFindings) != 1 {
+		t.Fatal("consent not pinned")
+	}
+	write(t, target, []byte("operator changed"))
+	if e := svc.UpdateTo(ctx, project, "example.inert", "1.0.0"); e == nil {
+		t.Fatal("update overwrote changed file")
+	}
+	must(t, svc.Uninstall(ctx, project))
+	if string(read(t, target)) != "operator changed" {
+		t.Fatal("uninstall removed changed file")
+	}
+	t.Run("required independent report", func(t *testing.T) {
+		p := profile(true)
+		if e := svc.Add(ctx, p, selector, commands.Overrides{}); e == nil {
+			t.Fatal("missing independent report accepted")
+		}
+		vtServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("x-apikey") != "fixture-key" {
+				t.Error("fixture credential absent")
+			}
+			sha := root2.Artifacts[0].ArchiveSHA256
+			fmt.Fprintf(w, `{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1,"last_analysis_stats":{"undetected":1},"last_analysis_results":{"E":{"engine_name":"E","category":"undetected"}}}}}`, sha, sha)
+		}))
+		defer vtServer.Close()
+		direct := svc
+		direct.VT = &vt.Client{BaseURL: vtServer.URL, HTTPClient: vtServer.Client()}
+		direct.VTKey = credentials.Secret("fixture-key")
+		must(t, direct.Add(ctx, p, selector, commands.Overrides{}))
+		if !strings.Contains(output.String(), "direct VirusTotal clean") {
+			t.Fatal("missing direct comparison")
+		}
+	})
+	t.Run("mutable asset rejected", func(t *testing.T) {
+		reg.mu.Lock()
+		for _, rel := range reg.releases {
+			if rel.Tag == root1.Tag {
+				for _, a := range rel.Assets {
+					if a.Name == root1.Artifacts[0].Asset {
+						reg.assets[a.ID] = []byte("corrupted replaced ZIP")
+					}
+				}
+			}
+		}
+		reg.mu.Unlock()
+		p := profile(false)
+		before := read(t, p)
+		exact := selector
+		exact.Selector = "1.0.0"
+		if e := svc.Add(ctx, p, exact, commands.Overrides{}); e == nil {
+			t.Fatal("changed signed ZIP accepted")
+		}
+		if !bytes.Equal(before, read(t, p)) {
+			t.Fatal("failed integrity check changed desired profile")
+		}
+		if _, e := os.Stat(strings.TrimSuffix(p, ".toml") + ".lock"); !os.IsNotExist(e) {
+			t.Fatal("failed integrity check created lock")
+		}
+	})
+}
+
+type memoryStore struct {
+	value []byte
+	gets  int
+}
+
+func (s *memoryStore) Get(string, string) ([]byte, error) {
+	s.gets++
+	if len(s.value) == 0 {
+		return nil, credentials.ErrNotFound
+	}
+	return s.value, nil
+}
+func (s *memoryStore) Set(_, _ string, b []byte) error {
+	s.value = append([]byte(nil), b...)
+	return nil
+}
+func (s *memoryStore) Delete(string, string) error { s.value = nil; return nil }
+func (*memoryStore) Backend() string               { return "fixture-platform-store" }
+func TestCredentialSourcesWithoutReadingHostStore(t *testing.T) {
+	store := &memoryStore{}
+	for _, tc := range []struct {
+		name, env string
+		stored    []byte
+		source    credentials.Source
+		want      bool
+	}{{"none", "", nil, credentials.SourceNone, false}, {"platform", "", []byte("fixture-store"), credentials.SourceStore, true}, {"environment", "fixture-env", []byte("fixture-store"), credentials.SourceEnvironment, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			store.value = tc.stored
+			store.gets = 0
+			secret, source, e := credentials.ResolveWith(store, func(string) string { return tc.env }, credentials.ServiceVT, "default")
+			must(t, e)
+			if source != tc.source || (len(secret) > 0) != tc.want {
+				t.Fatal("wrong source")
+			}
+			if tc.env != "" && store.gets != 0 {
+				t.Fatal("read store despite environment precedence")
+			}
+		})
+	}
+}
