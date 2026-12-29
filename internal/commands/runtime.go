@@ -142,6 +142,9 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	if err != nil {
 		return err
 	}
+	if err := checkServer(p.target.Root, files); err != nil {
+		return err
+	}
 	// The provider may reuse internal maps; never mutate it while adding the host.
 	files = maps.Clone(files)
 	host, err := runtime.Files(hotReload)
@@ -259,7 +262,7 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 		locks.FilesSHA256 = ""
 	}
 	if locked && locks != *pin {
-		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock; regenerate the lock with install")
+		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock: the lock is from another mtpm version, or one of the two folders lacks the dedicated server program. This folder gets %s. Run mtpm install without --locked once, in a folder that contains the game's program, and keep the new lock", loaderDLL(slices.Collect(maps.Keys(files))))
 	}
 	verified, err := install.VerifyArchive(filename, manifest.ReleaseArtifact{PackageID: pkg.ID, Version: pkg.Version, Asset: "runtime.zip", ManifestPath: "meta/mod.toml", PackageManifestSize: int64(len(raw)), PackageManifestSHA256: manifest.SHA256(raw), ArchiveSize: int64(len(data)), ArchiveSHA256: digest})
 	if err != nil {

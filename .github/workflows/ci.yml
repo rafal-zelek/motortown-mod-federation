@@ -57,3 +57,31 @@ jobs:
             --mod-dist examples/hello-mod/mod \
             --mod-recipe examples/hello-mod/creator-release.toml | tee "$RUNNER_TEMP/lua-tests.log"
           ! grep 'callback error' "$RUNNER_TEMP/lua-tests.log"
+
+  proxy:
+    name: UE4SS proxy on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: sh runtime/proxy/test/run.sh
+        shell: bash
+
+  proxy-bytes:
+    name: UE4SS proxy matches its source
+    # The committed DLL was built with this same macOS toolchain.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/mingw.tar.xz" \
+            https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz
+          echo "b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c  $RUNNER_TEMP/mingw.tar.xz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/mingw"
+          tar -xf "$RUNNER_TEMP/mingw.tar.xz" -C "$RUNNER_TEMP/mingw" --strip-components=1
+          CC="$RUNNER_TEMP/mingw/bin/x86_64-w64-mingw32-gcc" runtime/proxy/build.sh "$RUNNER_TEMP/version.dll"
+          cmp "$RUNNER_TEMP/version.dll" runtime/proxy/version.dll

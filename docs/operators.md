@@ -27,8 +27,9 @@ Stop the server first. The commands are for Linux; see [Windows](#on-windows).
    ```
 6. Start the server. Under Wine or Proton, set this for it, or no mod starts:
    ```sh
-   export WINEDLLOVERRIDES="dwmapi=n,b"
+   export WINEDLLOVERRIDES="version=n,b"
    ```
+   If you already set `WINEDLLOVERRIDES`, add `;version=n,b` to the end of its value.
 
 The mod's messages are in `UE4SS.log`.
 
@@ -65,6 +66,7 @@ Stop the server first.
 | `mtmod/mods/` | the mods; do not edit |
 | `mtmod/data/` | files the mods save; back this up |
 | `MotorTown/Binaries/Win64/ue4ss/` | UE4SS, the mod loader, installed for you |
+| `MotorTown/Binaries/Win64/version.dll` | starts UE4SS together with the server |
 
 ## On Windows
 

@@ -136,6 +136,9 @@ func (s Service) keepCurrent(p *profile, tx *install.Transaction, index ownershi
 		return true, err
 	}
 	if p.lock.Runtime != nil {
+		if err := checkInstalledServer(p.target.Root, index); err != nil {
+			return true, err
+		}
 		if err := rejectHostConflict(p.target.Root); err != nil {
 			return true, err
 		}

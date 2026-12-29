@@ -11,6 +11,11 @@ import (
 //go:embed lua/*.lua entrypoints/*.lua
 var files embed.FS
 
+// ServerProxy is the version.dll that starts UE4SS in the dedicated server.
+//
+//go:embed proxy/version.dll
+var ServerProxy []byte
+
 // Version and Protocol are the runtime contract declared by the Lua host.
 var (
 	Version  = hostConstant(`VERSION = "([0-9.]+)"`)
