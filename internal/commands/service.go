@@ -13,6 +13,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/gameexe"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
@@ -29,7 +30,8 @@ type ReleaseSource interface {
 }
 
 type Service struct {
-	RuntimeFiles func(context.Context, string, string) (map[string][]byte, error)
+	// RuntimeFiles gets the target, the game root and a local UE4SS archive.
+	RuntimeFiles func(context.Context, string, string, string) (map[string][]byte, error)
 	Source       ReleaseSource
 	// Trust is what Source verifies attestations with. The service tells it
 	// where this installation keeps its Sigstore trusted root.
@@ -155,11 +157,24 @@ func selector(repo, id, packagePath, version string) resolver.SourceSelector {
 	}
 }
 
-func Init(path string) error {
+// Init writes a profile for target, or for the program found beside it when
+// target is empty.
+func Init(path, target string) error {
+	if target == "" {
+		root, err := filepath.Abs(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		if target, err = gameexe.Detect(root); err != nil {
+			return err
+		}
+	} else if _, err := gameexe.For(target); err != nil {
+		return err
+	}
 	project := manifest.Project{
 		Schema:  "motortown/v1",
 		Project: manifest.ProjectInfo{Name: "motortown"},
-		Target:  manifest.Target{Game: "MotorTown", Root: "."},
+		Target:  manifest.Target{Type: target, Game: "MotorTown", Root: "."},
 		Install: manifest.InstallPolicy{RestartPolicy: "report"},
 	}
 	data, err := toml.Marshal(project)

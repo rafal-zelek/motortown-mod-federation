@@ -36,8 +36,8 @@ The same command works for a downloaded archive: give the file name instead of
 ## Kubernetes
 
 1. Create `server.toml` and its lock file on a copy of the server,
-   as in [Install a mod](operators.md). Use `--file server.toml`. The copy must
-   contain `MotorTownServer-Win64-Shipping.exe`, or the lock file will not fit.
+   as in [Install a mod](operators.md). Use `--file server.toml`. The copy should
+   contain `MotorTownServer-Win64-Shipping.exe`, so that `mtpm` can check it.
 2. Set `target.root` in `server.toml` to where the game volume is mounted, here
    `/game`. The lock file does not contain the path, so it stays valid.
 3. Put the two files in a ConfigMap or volume and add this init container:

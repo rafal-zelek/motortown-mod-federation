@@ -3,7 +3,6 @@ package commands
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
@@ -11,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/gameexe"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/runtimevendor"
 )
@@ -37,45 +37,72 @@ func runtimeFiles(index ownership.Index) []string {
 	return files
 }
 
-// checkServer refuses runtime files that cannot start in the dedicated server
-// at root. Without that server there is nothing to check.
-func checkServer(root string, files map[string][]byte) error {
-	if present, err := gameexe.HasServer(root); err != nil || !present {
+// program returns what the profile's target starts.
+func (p *profile) program() (gameexe.Program, error) {
+	return gameexe.For(p.project.Target.Kind())
+}
+
+// checkRoot refuses a game folder that belongs to the other target.
+func (p *profile) checkRoot() error {
+	program, err := p.program()
+	if err != nil {
 		return err
 	}
-	var names []string
+	return program.CheckRoot(p.target.Root)
+}
+
+// gameTarget is the declared target together with the build of the client in
+// its folder.
+func (p *profile) gameTarget() (manifest.Target, error) {
+	target := p.project.Target
+	target.Type = target.Kind()
+	if target.Type != manifest.Client {
+		return target, nil
+	}
+	program, err := p.program()
+	if err != nil {
+		return target, err
+	}
+	target.ClientEXESHA256, err = program.SHA256(p.target.Root)
+	return target, err
+}
+
+// checkProgram refuses runtime files that cannot start in the game's program.
+// Without that program there is nothing to check.
+func (p *profile) checkProgram(files map[string][]byte) error {
+	program, err := p.program()
+	if err != nil {
+		return err
+	}
+	if present, err := program.Present(p.target.Root); err != nil || !present {
+		return err
+	}
 	signatures := make(map[string][]byte)
 	for name, data := range files {
-		names = append(names, name)
 		if script, ok := strings.CutPrefix(name, signaturePrefix); ok {
 			signatures[script] = data
 		}
 	}
-	return gameexe.CheckServer(root, loaderDLL(names), signatures)
+	return program.Check(p.target.Root, signatures)
 }
 
-// checkInstalledServer repeats checkServer for the installed files, because a
+// checkInstalledProgram repeats checkProgram for the installed files, because a
 // game update can replace the program under an unchanged installation.
-func checkInstalledServer(root string, index ownership.Index) error {
+func (p *profile) checkInstalledProgram(index ownership.Index) error {
 	files := make(map[string][]byte)
 	for _, name := range runtimeFiles(index) {
-		files[name] = nil
 		if strings.HasPrefix(name, signaturePrefix) {
-			data, _, err := readSmallFile(root, name)
+			data, _, err := readSmallFile(p.target.Root, name)
 			if err != nil {
 				return err
 			}
 			files[name] = data
 		}
 	}
-	err := checkServer(root, files)
-	if err != nil && loaderDLL(runtimeFiles(index)) != runtimevendor.ServerProxy {
-		return fmt.Errorf("%w\nThe mods were installed before the server program was there. Run mtpm install without --locked once", err)
-	}
-	return err
+	return p.checkProgram(files)
 }
 
-// loaderProblems reports whether UE4SS started since the last install. A server
+// loaderProblems reports whether UE4SS started since the last install. A game
 // that was not started yet is not a problem.
 func (s Service) loaderProblems(p *profile, index ownership.Index) ([]string, error) {
 	dll := loaderDLL(runtimeFiles(index))
@@ -124,7 +151,7 @@ func (s Service) loaderProblems(p *profile, index ownership.Index) ([]string, er
 		return nil, err
 	}
 	if data == nil {
-		s.printf("%s is missing or older than the last install: the server was not started since, or it did not load UE4SS\n", ue4ssLog)
+		s.printf("%s is missing or older than the last install: the game was not started since, or it did not load UE4SS\n", ue4ssLog)
 	} else if bytes.Contains(data, []byte("AOB scans could not be completed")) {
 		problems = append(problems, ue4ssLog+": UE4SS does not know this game version (AOB scans could not be completed), so no mod runs")
 	}

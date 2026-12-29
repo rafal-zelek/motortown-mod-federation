@@ -51,8 +51,8 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 	name := flags.String("name", "", "display name (defaults to the package ID)")
 	repo := flags.String("repository", "", "GitHub owner/repository or HTTPS URL")
 	version := flags.String("version", "0.1.0", "exact package and release version")
-	target := flags.String("target", "dedicated", "package target, or a server directory for an explicit recipe")
-	lua := flags.String("lua", "", "Lua entrypoint path within the finished build (required for a dedicated mod)")
+	target := flags.String("target", "dedicated", "dedicated, client or client,dedicated; or a directory in the game folder for an explicit recipe")
+	lua := flags.String("lua", "", "Lua entrypoint path within the finished build (required unless --target is a directory)")
 	native := flags.String("native", "", "native entrypoint path within the finished build")
 	positional, err := parse(flags, args)
 	if err != nil {
@@ -68,7 +68,8 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 	if repository != "" {
 		repository = "https://github.com/" + repository
 	}
-	customTarget := *target != "dedicated"
+	targets, err := manifest.ParseTargets(strings.Split(*target, ","))
+	customTarget := err != nil
 	if customTarget && (repository == "" || *lua != "" || *native != "" || *name != "") {
 		return errors.New("a custom --target requires --repository and supports the explicit recipe fields")
 	}
@@ -107,11 +108,14 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 		if strings.TrimSpace(*name) != *name || strings.ContainsFunc(*name, unicode.IsControl) {
 			return errors.New("invalid mod name")
 		}
-		mod := map[string]string{"id": *id, "name": *name, "target": *target, "version": *version}
+		mod := map[string]any{"id": *id, "name": *name, "target": targets[0], "version": *version}
+		if len(targets) > 1 {
+			mod["target"] = targets
+		}
 		if repository != "" {
 			mod["repository"] = repository
 		}
-		document := map[string]map[string]string{"mod": mod}
+		document := map[string]any{"mod": mod}
 		entrypoints := map[string]string{"lua": *lua}
 		if *native != "" {
 			entrypoints["native"] = *native

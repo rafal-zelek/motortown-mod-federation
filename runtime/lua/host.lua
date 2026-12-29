@@ -3,7 +3,7 @@ local Host = {}
 Host.__index = Host
 -- The runtime contract mods and mtmod reload see. The Go side reads both values
 -- from these lines, so they are declared nowhere else.
-Host.VERSION = "1.0.0"
+Host.VERSION = "1.1.0"
 Host.PROTOCOL = 1
 local function read(path)
     local f = assert(io.open(path, "rb"), "cannot read " .. path)
@@ -25,15 +25,30 @@ local function id(value)
         and not value:find("..", 1, true)
         and value:sub(-1) ~= "."
 end
+-- The mod's target is one name or a list. Without one it is for the dedicated server.
+local function supports(declared, target)
+    if type(declared) ~= "table" then
+        return (declared or "dedicated") == target
+    end
+    for _, name in ipairs(declared) do
+        if name == target then
+            return true
+        end
+    end
+    return false
+end
 function Host.new(root, json, api, nativeLoader)
     local host = { root = root, json = json, api = api or _G, owners = {}, failed = {}, nativeLoader = nativeLoader }
+    -- start() replaces it with the target of the installation.
+    host.target = "dedicated"
     return setmetatable(host, Host)
 end
 function Host:prepare(name, previous, token)
     assert(id(name), "invalid mod id")
     local root = self.root .. "/mtmod/mods/" .. name
     local descriptor = self.json.decode(read(root .. "/mtmod-runtime.json"))
-    assert(descriptor.id == name and descriptor.target == "dedicated", "invalid runtime descriptor")
+    assert(descriptor.id == name, "invalid runtime descriptor")
+    assert(supports(descriptor.target, self.target), "the mod is not for target " .. self.target)
     assert(type(descriptor.entrypoints) == "table" and relative(descriptor.entrypoints.lua), "invalid Lua entrypoint")
     local effective = self.json.decode(read(self.root .. "/mtmod/config/" .. name .. ".json"))
     assert(type(effective.features) == "table" and type(effective.config) == "table", "invalid effective config")
@@ -73,6 +88,10 @@ function Host:prepare(name, previous, token)
         config = effective.config,
         mod_root = root,
         game_root = self.root,
+        -- "client" or "dedicated".
+        target = self.target,
+        -- The declared DLL, the only one package.loadlib accepts; nil without one.
+        native_path = relative(descriptor.entrypoints.native) and root .. "/" .. descriptor.entrypoints.native or nil,
         -- Created by mtpm and owned by the operator. Plain Lua cannot create
         -- directories, so a missing one surfaces as the mod's own IO error.
         data_root = self.root .. "/mtmod/data/" .. name,
@@ -262,6 +281,9 @@ end
 function Host:start()
     local index = self.json.decode(read(self.root .. "/mtmod/runtime-index.json"))
     assert(index.version == 1 and type(index.mods) == "table", "invalid runtime index")
+    local target = index.target or "dedicated"
+    assert(target == "client" or target == "dedicated", "invalid runtime target")
+    self.target = target
     local dependencies = index.dependencies or {}
     assert(type(dependencies) == "table", "invalid runtime index dependencies")
     local seen = {}

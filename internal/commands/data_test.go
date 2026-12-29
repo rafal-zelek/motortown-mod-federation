@@ -103,7 +103,7 @@ func TestRuntimeUnusableDataPathChangesNothing(t *testing.T) {
 	if string(mustRead(t, project)) != string(before) {
 		t.Fatal("failed add changed project")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "MotorTown", "Binaries", "Win64", "dwmapi.dll")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "MotorTown", "Binaries", "Win64", "version.dll")); !os.IsNotExist(err) {
 		t.Fatal("failed add wrote runtime")
 	}
 }

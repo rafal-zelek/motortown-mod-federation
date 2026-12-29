@@ -8,7 +8,7 @@ type = "github-release"
 repository = "rafal-zelek/motortown-companion"
 
 [target]
-type = "local-wine"
+type = "dedicated"
 game = "MotorTown"
 game_build = "0.7.21-B1194"
 loader = "ue4ss"

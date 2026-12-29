@@ -16,7 +16,18 @@ import (
 // the game folder root.
 func WriteServer(t testing.TB, root string, code []byte, imports ...string) {
 	t.Helper()
-	name := filepath.Join(root, filepath.FromSlash(gameexe.Server))
+	write(t, root, gameexe.Server, code, imports)
+}
+
+// WriteClient is WriteServer for the game client.
+func WriteClient(t testing.TB, root string, code []byte, imports ...string) {
+	t.Helper()
+	write(t, root, gameexe.Client, code, imports)
+}
+
+func write(t testing.TB, root, program string, code []byte, imports []string) {
+	t.Helper()
+	name := filepath.Join(root, filepath.FromSlash(program))
 	if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 		t.Fatal(err)
 	}

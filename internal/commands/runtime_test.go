@@ -23,8 +23,8 @@ func runtimeFixture(t *testing.T, hotReload bool) (Service, string) {
 	t.Helper()
 	svc, registry, project := newFixture(t)
 	rewritePackages(t, registry, func(pkg *manifest.PackageManifest) { pkg.Engine.ModLoader = ">=1.0.0 <2.0.0" })
-	svc.RuntimeFiles = func(context.Context, string, string) (map[string][]byte, error) {
-		return map[string][]byte{"MotorTown/Binaries/Win64/dwmapi.dll": []byte("verified vendor fixture"), runtimePrefix + "UE4SS.dll": []byte("verified runtime fixture")}, nil
+	svc.RuntimeFiles = func(context.Context, string, string, string) (map[string][]byte, error) {
+		return map[string][]byte{"MotorTown/Binaries/Win64/version.dll": []byte("verified vendor fixture"), runtimePrefix + "UE4SS.dll": []byte("verified runtime fixture")}, nil
 	}
 	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.HotReload = hotReload })
 	return svc, project
@@ -193,7 +193,7 @@ func TestRuntimeOwnedInstallLockedAndRemove(t *testing.T) {
 	if err = svc.Remove(t.Context(), project, fixtureID); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"MotorTown/Binaries/Win64/dwmapi.dll", runtimePrefix + "UE4SS.dll", runtimePrefix + "Mods/MTModHost/Scripts/dev.lua", "mtmod/runtime-index.json"} {
+	for _, path := range []string{"MotorTown/Binaries/Win64/version.dll", runtimePrefix + "UE4SS.dll", runtimePrefix + "Mods/MTModHost/Scripts/dev.lua", "mtmod/runtime-index.json"} {
 		if _, err = os.Stat(filepath.Join(dir, filepath.FromSlash(path))); !os.IsNotExist(err) {
 			t.Fatalf("runtime file survived removal: %s (%v)", path, err)
 		}
@@ -218,7 +218,7 @@ func TestRuntimeVersionFailsBeforeMutation(t *testing.T) {
 		if !bytes.Equal(before, mustRead(t, project)) {
 			t.Fatal("failed add changed project")
 		}
-		if _, err := os.Stat(filepath.Dir(project) + "/MotorTown/Binaries/Win64/dwmapi.dll"); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Dir(project) + "/MotorTown/Binaries/Win64/version.dll"); !os.IsNotExist(err) {
 			t.Fatal("failed add wrote runtime")
 		}
 	}
@@ -353,7 +353,7 @@ func TestRuntimeRefusesDebugMods(t *testing.T) {
 			if err := addRuntimeFixture(t, svc, project); err == nil || !strings.Contains(err.Error(), "built-in mod") {
 				t.Fatalf("debug mod accepted: %v", err)
 			}
-			if _, err := os.Stat(dir + "/MotorTown/Binaries/Win64/dwmapi.dll"); !os.IsNotExist(err) {
+			if _, err := os.Stat(dir + "/MotorTown/Binaries/Win64/version.dll"); !os.IsNotExist(err) {
 				t.Fatal("failed add wrote runtime")
 			}
 		})
@@ -433,7 +433,7 @@ func TestRuntimeProtectsForeignAndModifiedFiles(t *testing.T) {
 		t.Run(map[bool]string{true: "foreign", false: "modified"}[foreign], func(t *testing.T) {
 			svc, project := runtimeFixture(t, true)
 			dir := filepath.Dir(project)
-			target := dir + "/MotorTown/Binaries/Win64/dwmapi.dll"
+			target := dir + "/MotorTown/Binaries/Win64/version.dll"
 			if foreign {
 				if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 					t.Fatal(err)
@@ -491,7 +491,7 @@ func TestRuntimeIndexRetainsResolvedDependencyOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(raw) != "{\"version\":1,\"mods\":[\"z.dependency\",\"a.dependent\"],\"dependencies\":{\"a.dependent\":[\"z.dependency\"]}}\n" {
+	if string(raw) != "{\"version\":1,\"target\":\"dedicated\",\"mods\":[\"z.dependency\",\"a.dependent\"],\"dependencies\":{\"a.dependent\":[\"z.dependency\"]}}\n" {
 		t.Fatalf("dependency order lost: %s", raw)
 	}
 	control, err := reader.Open("mtmod/control/.keep")

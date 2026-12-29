@@ -138,12 +138,19 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	if provider == nil {
 		provider = runtimevendor.Files
 	}
-	files, err := provider(ctx, p.target.Root, os.Getenv("MTMOD_UE4SS_ARCHIVE"))
+	files, err := provider(ctx, p.project.Target.Kind(), p.target.Root, os.Getenv("MTMOD_UE4SS_ARCHIVE"))
 	if err != nil {
 		return err
 	}
-	if err := checkServer(p.target.Root, files); err != nil {
+	if err := p.checkProgram(files); err != nil {
 		return err
+	}
+	if program, err := p.program(); err != nil {
+		return err
+	} else if present, err := program.Present(p.target.Root); err != nil {
+		return err
+	} else if !present {
+		s.printf("WARNING: %s is not in this folder, so nothing checked that it can start UE4SS\n", program.Path)
 	}
 	// The provider may reuse internal maps; never mutate it while adding the host.
 	files = maps.Clone(files)
@@ -162,9 +169,10 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	mods := runtimeMods(result.packages)
 	index, err := json.Marshal(struct {
 		Version      int                 `json:"version"`
+		Target       string              `json:"target"`
 		Mods         []string            `json:"mods"`
 		Dependencies map[string][]string `json:"dependencies,omitempty"`
-	}{1, mods, runtimeDependencies(result.packages)})
+	}{1, p.project.Target.Kind(), mods, runtimeDependencies(result.packages)})
 	if err != nil {
 		return err
 	}
@@ -262,7 +270,7 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 		locks.FilesSHA256 = ""
 	}
 	if locked && locks != *pin {
-		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock: the lock is from another mtpm version, or one of the two folders lacks the dedicated server program. This folder gets %s. Run mtpm install without --locked once, in a folder that contains the game's program, and keep the new lock", loaderDLL(slices.Collect(maps.Keys(files))))
+		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock: the lock is from another mtpm version. This folder gets %s. Run mtpm install without --locked once, and keep the new lock", loaderDLL(slices.Collect(maps.Keys(files))))
 	}
 	verified, err := install.VerifyArchive(filename, manifest.ReleaseArtifact{PackageID: pkg.ID, Version: pkg.Version, Asset: "runtime.zip", ManifestPath: "meta/mod.toml", PackageManifestSize: int64(len(raw)), PackageManifestSHA256: manifest.SHA256(raw), ArchiveSize: int64(len(data)), ArchiveSHA256: digest})
 	if err != nil {
@@ -272,9 +280,9 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	result.packages = append(result.packages, install.Package{Archive: verified})
 	result.lock.Runtime = pin
 	if hotReload {
-		s.printf("Hot reload is on (runtime.hot_reload = true): the host accepts local mtmod reload requests. UE4SS %s consoles and its own reload triggers stay disabled. Mods run with the server's full privileges.\n", runtimevendor.Version)
+		s.printf("Hot reload is on (runtime.hot_reload = true): the host accepts local mtmod reload requests. UE4SS %s consoles and its own reload triggers stay disabled. Mods run with the game's full privileges.\n", runtimevendor.Version)
 	} else {
-		s.printf("Hot reload is off (runtime.hot_reload = false): official UE4SS %s with its reload triggers and consoles disabled by configuration. The reload code remains in the DLL, and mods run with the server's full privileges.\n", runtimevendor.Version)
+		s.printf("Hot reload is off (runtime.hot_reload = false): official UE4SS %s with its reload triggers and consoles disabled by configuration. The reload code remains in the DLL, and mods run with the game's full privileges.\n", runtimevendor.Version)
 	}
 	ok = true
 	return nil

@@ -55,6 +55,15 @@ Creates `motortown.toml` for the current folder. Prints nothing if it worked.
 mtpm init
 ```
 
+It looks for the game's program there: a folder with
+`MotorTownServer-Win64-Shipping.exe` becomes a `dedicated` target, one with
+`MotorTown-Win64-Shipping.exe` a `client` target. If it finds both or neither, say
+which one you want:
+
+```sh
+mtpm init --target client
+```
+
 ### `add`
 
 Adds a mod to the settings file and installs it.
@@ -253,6 +262,7 @@ schema = "motortown/v1"
 name = "motortown"
 
 [target]
+type = "dedicated"
 game = "MotorTown"
 root = "."
 game_build = "0.7.21-B1194"
@@ -281,9 +291,10 @@ comments, quotes and order stay. If it cannot do that, it stops and changes noth
 | --- | --- | --- |
 | `schema` | required | `"motortown/v1"` |
 | `project.name` | required | any name; written to the lock file |
+| `target.type` | `"dedicated"` | `"dedicated"` for a server, `"client"` for the game itself; `init` fills it in |
 | `target.game` | required | `"MotorTown"` |
 | `target.root` | `"."` from `init` | server folder; a relative path starts at the settings file |
-| `target.game_build` | none | your game build; lets `mtpm` say if a mod was tested on it |
+| `target.game_build` | none | your game build; lets `mtpm` say if a mod was tested on it. On a client, `mtpm` checks the EXE itself |
 | `target.platform`, `target.loader`, `target.loader_version` | none | compared with what a mod asks for, if it asks |
 | `target.mod_loader_version` | set for you | leave it out |
 | `runtime.hot_reload` | `false` | allow [`mtmod reload`](lua-api.md#reload-while-you-develop) |
@@ -480,9 +491,9 @@ the UE4SS consoles, key bindings and reload functions. Your other settings in
 
 - On a dedicated server, `version.dll` starts UE4SS. `mtpm` installs its own; do not
   delete it. Under Wine, `WINEDLLOVERRIDES` must include `version=n,b`.
-- In a folder without `MotorTownServer-Win64-Shipping.exe`, `mtpm` installs the
-  official `dwmapi.dll` instead. This is for the game client and is not tested.
-- `mtpm` checks that the server can load UE4SS before it installs anything, and at
+- On the game client (`target.type = "client"`), UE4SS's own `dwmapi.dll` starts
+  UE4SS. Nobody has run this in the real game yet.
+- `mtpm` checks that the game can load UE4SS before it installs anything, and at
   every `install --locked`.
 - Files of another UE4SS version must be moved away first.
 - The built-in mods `CheatManagerEnablerMod`, `ConsoleCommandsMod`,

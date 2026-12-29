@@ -146,7 +146,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				needsRuntime = true
 			}
 		}
-		effectiveTarget := p.project.Target
+		effectiveTarget, err := p.gameTarget()
+		if err != nil {
+			return err
+		}
 		if needsRuntime {
 			if effectiveTarget.ModLoaderVersion != "" && effectiveTarget.ModLoaderVersion != runtime.Version {
 				return fmt.Errorf("target.mod_loader_version %s differs from bundled runtime %s", effectiveTarget.ModLoaderVersion, runtime.Version)
@@ -164,6 +167,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			release := cache[request.ID]
 			pkg := release.Package
 			pin, pinned := pins[request.ID]
+			if err := pkg.CheckTarget(effectiveTarget); err != nil && !findingsOnly {
+				return fmt.Errorf("%s@%s: %w; nothing was installed", pkg.ID, pkg.Version, err)
+			}
 			rating := compatibility.Evaluate(pkg, effectiveTarget)
 			s.printf("%s@%s compatibility %s: %s\n", pkg.ID, pkg.Version, rating.Status, rating.Reason)
 			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {

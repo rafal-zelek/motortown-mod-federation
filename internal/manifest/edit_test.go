@@ -213,3 +213,31 @@ func TestEditProjectRefusesToLoseComments(t *testing.T) {
 		t.Fatalf("%q, %v", got, err)
 	}
 }
+
+func TestEditProjectTargetType(t *testing.T) {
+	edit := func(text, target string) string {
+		t.Helper()
+		project, err := ParseProject([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		project.Target.Type = target
+		// Measured from the installed game, never written.
+		project.Target.ClientEXESHA256 = sha
+		got, err := EditProject([]byte(text), project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got)
+	}
+	if got := edit(handWritten, ""); got != handWritten {
+		t.Fatalf("unchanged target rewrote the file:\n%s", got)
+	}
+	if got, want := edit(handWritten, Client), replaced(t, handWritten, "root = \".\"\n", "root = \".\"\ntype = \"client\"\n"); got != want {
+		t.Fatalf("adding a type:\n%s", got)
+	}
+	server := replaced(t, handWritten, "[target]\n", "[target]\ntype = \"dedicated\" # our server\n")
+	if got, want := edit(server, Client), replaced(t, server, `"dedicated" # our server`, `"client" # our server`); got != want {
+		t.Fatalf("changing a type:\n%s", got)
+	}
+}

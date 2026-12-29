@@ -106,7 +106,7 @@ func expectOffline(t *testing.T, svc Service, net *network, project string) stri
 	out := &bytes.Buffer{}
 	svc.Output, svc.VTKey = out, []byte("fixture-key")
 	provider := svc.RuntimeFiles
-	svc.RuntimeFiles = func(context.Context, string, string) (map[string][]byte, error) {
+	svc.RuntimeFiles = func(context.Context, string, string, string) (map[string][]byte, error) {
 		t.Error("UE4SS requested by an unchanged install")
 		return nil, errors.New("offline")
 	}

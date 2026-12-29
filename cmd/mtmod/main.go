@@ -319,6 +319,7 @@ func compatibilityCommand(args []string, out, stderr io.Writer) error {
 	loader := flags.String("loader", "", "target loader")
 	loaderVersion := flags.String("loader-version", "", "target loader version")
 	platform := flags.String("platform", "", "target platform")
+	target := flags.String("target", manifest.Dedicated, "client or dedicated")
 	strict := flags.Bool("strict", false, "fail on compatibility warnings")
 	positional, err := parse(flags, args[1:])
 	if err != nil {
@@ -348,7 +349,7 @@ func compatibilityCommand(args []string, out, stderr io.Writer) error {
 		return showJSON(out, change)
 	}
 	result := compatibility.Evaluate(candidate, manifest.Target{
-		Game: *game, GameBuild: *build, Loader: *loader, LoaderVersion: *loaderVersion, Platform: *platform,
+		Type: *target, Game: *game, GameBuild: *build, Loader: *loader, LoaderVersion: *loaderVersion, Platform: *platform,
 	})
 	if err := showJSON(out, result); err != nil {
 		return err

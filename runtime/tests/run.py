@@ -90,7 +90,7 @@ def mod_fixture(root, payload, recipe_file, every_feature):
     mod = root / "mtmod/mods" / name
     shutil.copytree(payload, mod)
     descriptor = {
-        "id": name, "target": "dedicated", "version": recipe["mod"]["version"],
+        "id": name, "target": recipe["mod"].get("target", "dedicated"), "version": recipe["mod"]["version"],
         "entrypoints": recipe["entrypoints"],
     }
     if "native_reload" in recipe:
@@ -105,7 +105,8 @@ def mod_fixture(root, payload, recipe_file, every_feature):
         },
         "config": recipe_settings(recipe.get("config", {})),
     }))
-    (root / "mtmod/runtime-index.json").write_text(json.dumps({"version": 1, "mods": [name]}))
+    target = descriptor["target"] if isinstance(descriptor["target"], str) else descriptor["target"][0]
+    (root / "mtmod/runtime-index.json").write_text(json.dumps({"version": 1, "target": target, "mods": [name]}))
     execute("mod.lua", root.as_posix(), SCRIPTS, name)
 
 
@@ -199,6 +200,39 @@ refusal = why
     execute("isolation.lua", root.as_posix(), SCRIPTS)
 
 
+def target_fixture(root):
+    """Mods for the client, the server and both, some with a DLL."""
+    mods = {
+        "for.client": ("client", "native/client.dll"),
+        "for.both": (["dedicated", "client"], None),
+        "for.dedicated": ("dedicated", None),
+        "for.unstated": (None, None),
+        # Loads a DLL that it ships but does not declare.
+        "undeclared.dll": (["client", "dedicated"], None),
+    }
+    (root / "mtmod/config").mkdir(parents=True)
+    for name, (target, native) in mods.items():
+        mod = root / "mtmod/mods" / name
+        (mod / "Scripts").mkdir(parents=True)
+        (mod / "native").mkdir()
+        (mod / "native/client.dll").write_text("harmless fixture bytes")
+        descriptor = {"id": name, "version": "1.0.0", "entrypoints": {"lua": "Scripts/main.lua"}}
+        if target:
+            descriptor["target"] = target
+        if native:
+            descriptor["entrypoints"]["native"] = native
+        (mod / "mtmod-runtime.json").write_text(json.dumps(descriptor))
+        (mod / "Scripts/part.lua").write_text("return mtmod_context.target\n")
+        source = 'assert(require("part") == mtmod_context.target)\n'
+        if native:
+            source += 'LoopInGameThreadWithDelay(10, assert(package.loadlib(mtmod_context.native_path, "sample")))\n'
+        if name == "undeclared.dll":
+            source += 'assert(package.loadlib(mtmod_context.mod_root .. "/native/client.dll", "sample"))\n'
+        (mod / "Scripts/main.lua").write_text(source)
+        (root / f"mtmod/config/{name}.json").write_text('{"features":{},"config":{}}')
+    execute("target.lua", root.as_posix(), SCRIPTS, *mods)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mod-dist", "--companion-dist", type=Path, help="built mod payload directory")
@@ -213,6 +247,8 @@ if __name__ == "__main__":
         loader_fixture(Path(work))
     with tempfile.TemporaryDirectory() as work:
         isolation_fixture(Path(work))
+    with tempfile.TemporaryDirectory() as work:
+        target_fixture(Path(work))
     # native_fixture builds its libraries with GCC/Clang flags. A missing
     # compiler elsewhere stays a failure.
     if sys.platform == "win32":

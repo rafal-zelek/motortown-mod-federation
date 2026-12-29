@@ -27,6 +27,8 @@ type Target struct {
 	LoaderVersion    string `toml:"loader_version,omitempty"`
 	Platform         string `toml:"platform,omitempty"`
 	Root             string `toml:"root,omitempty"`
+	// ClientEXESHA256 is measured from the installed game client. It is not a setting.
+	ClientEXESHA256 string `toml:"-"`
 }
 type RuntimePolicy struct {
 	HotReload bool `toml:"hot_reload,omitempty"`
@@ -124,6 +126,9 @@ type PackageManifest struct {
 	Features                     map[string]Feature `toml:"features,omitempty"`
 	Config                       PackageConfig      `toml:"config,omitempty"`
 	ManagedPaths                 []ManagedPath      `toml:"managed_paths,omitempty"`
+	// Targets is left out by a package for the dedicated server only.
+	Targets          []string `toml:"targets,omitempty"`
+	TestedClientEXEs []string `toml:"tested_client_exes,omitempty"`
 }
 type Engine struct {
 	ModLoader     string   `toml:"mod_loader,omitempty"`

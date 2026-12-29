@@ -23,7 +23,8 @@ import (
 
 const usage = `Usage: mtpm <command> [options]
 
-  init
+  init [--target client|dedicated]
+                         the default is the program found in the folder
   add <github-url@selector> [--feature name=bool] [--config key=value] [--allow fingerprint|no-scan]
   verify [--locked]
   plan [--locked]
@@ -86,14 +87,16 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 	flags.Bool("non-interactive", false, "accepted for older scripts; mtpm never asks")
 	stdinVT := flags.Bool("vt-key-stdin", false, "use a one-time VirusTotal credential")
 	var locked, check, pruneProfile *bool
-	var to *string
+	var to, target *string
 	var features, config, allow repeated
 	allowFlag := func() {
 		flags.Var(&allow, "allow", "accept a scan result by its fingerprint, or no-scan")
 		flags.Var(&allow, "accept-finding", "older name of --allow")
 	}
 	switch command {
-	case "init", "outdated", "remove", "uninstall", "doctor":
+	case "init":
+		target = flags.String("target", "", "client or dedicated")
+	case "outdated", "remove", "uninstall", "doctor":
 	case "add":
 		flags.Var(&features, "feature", "feature override")
 		flags.Var(&config, "config", "config override")
@@ -141,7 +144,7 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 		return errors.New("--allow records a decision in the settings file; use it without --locked and --check")
 	}
 	if command == "init" {
-		return commands.Init(*path)
+		return commands.Init(*path, *target)
 	}
 	svc := commands.Service{LockPath: *lock, Output: out, Strict: *strict, Allow: allow}
 	network := command != "uninstall" && command != "prune" && command != "doctor"

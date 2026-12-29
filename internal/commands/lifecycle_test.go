@@ -174,7 +174,7 @@ func newFixture(t *testing.T) (Service, *fixtureRegistry, string) {
 		t.Fatal(err)
 	}
 	project := filepath.Join(dir, "server.toml")
-	if err := Init(project); err != nil {
+	if err := Init(project, manifest.Dedicated); err != nil {
 		t.Fatal(err)
 	}
 	return svc, registry, project
