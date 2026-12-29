@@ -32,11 +32,11 @@ type publishStatusError int
 
 func (e publishStatusError) Error() string { return fmt.Sprintf("GitHub HTTP %d", e) }
 
-func (a *publishAPI) releaseForPublish(ctx context.Context, root manifest.ReleaseRoot, sum string, create bool) (publishRelease, error) {
+func (a *publishAPI) releaseForPublish(ctx context.Context, root manifest.ReleaseRoot, sum string, create bool, beforeWrite func() error) (publishRelease, error) {
 	var release publishRelease
 	err := a.getJSON(ctx, "/releases/tags/"+url.PathEscape(root.Tag), &release)
 	if errors.Is(err, publishStatusError(http.StatusNotFound)) && create {
-		release, err = a.findOrCreateDraft(ctx, root, sum)
+		release, err = a.findOrCreateDraft(ctx, root, sum, beforeWrite)
 	}
 	if err != nil {
 		return release, fmt.Errorf("find GitHub Release %s: %w", root.Tag, err)
@@ -82,7 +82,7 @@ func checkDraft(release publishRelease, root manifest.ReleaseRoot, sum string) e
 	return nil
 }
 
-func (a *publishAPI) findOrCreateDraft(ctx context.Context, root manifest.ReleaseRoot, sum string) (publishRelease, error) {
+func (a *publishAPI) findOrCreateDraft(ctx context.Context, root manifest.ReleaseRoot, sum string, beforeWrite func() error) (publishRelease, error) {
 	var match publishRelease
 	for page := 1; ; page++ {
 		var releases []publishRelease
@@ -104,6 +104,9 @@ func (a *publishAPI) findOrCreateDraft(ctx context.Context, root manifest.Releas
 	}
 	if match.ID != 0 {
 		return match, nil
+	}
+	if err := beforeWrite(); err != nil {
+		return match, err
 	}
 	tagExists, err := a.checkTag(ctx, root, true)
 	if err != nil {

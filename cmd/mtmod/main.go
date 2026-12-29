@@ -199,6 +199,9 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 		if recipe.Snapshot || recipe.Tag == "" {
 			return fmt.Errorf("--from-candidate requires a stable --tag and cannot be a snapshot")
 		}
+		if *output == "" {
+			return fmt.Errorf("--from-candidate requires --output DIR outside the temporary candidate input")
+		}
 		candidateInput, cleanupCandidate, err := fetchCandidateInput(ctx, *filename, *fromCandidate, recipe)
 		if err != nil {
 			return err

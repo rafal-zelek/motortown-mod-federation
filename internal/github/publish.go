@@ -15,10 +15,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 )
 
 // EnvelopeName is the single Federation asset on a shared Companion release.
@@ -70,7 +74,15 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 	if err != nil {
 		return PublishResult{}, err
 	}
-	release, err := api.releaseForPublish(ctx, root, sum, create)
+	// Runs at most once, and always before the first write to GitHub. Only an
+	// identical, already published envelope skips it.
+	history := sync.OnceValue(func() error {
+		if err := c.checkPublishedHistory(ctx, api.token, verified); err != nil {
+			return fmt.Errorf("refusing to publish: compare with previous signed releases: %w", err)
+		}
+		return nil
+	})
+	release, err := api.releaseForPublish(ctx, root, sum, create, history)
 	if err != nil {
 		return PublishResult{}, err
 	}
@@ -80,6 +92,9 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 	}
 	if exists && !release.Draft {
 		return PublishResult{Status: "already-published", Tag: root.Tag, SHA256: sum}, nil
+	}
+	if err := history(); err != nil {
+		return PublishResult{}, err
 	}
 	if !exists {
 		if err := api.uploadEnvelope(ctx, release, file); err != nil {
@@ -92,6 +107,63 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 		}
 	}
 	return PublishResult{Status: "published", Tag: root.Tag, SHA256: sum}, nil
+}
+
+// checkPublishedHistory enforces for every package what bundle --previous-release
+// enforces, since a bundle may have been built without it.
+func (c *Client) checkPublishedHistory(ctx context.Context, token string, candidate fedrelease.Verified) error {
+	queries := make([]packageQuery, len(candidate.Root.Artifacts))
+	for i := range candidate.Root.Artifacts {
+		artifact := &candidate.Root.Artifacts[i]
+		version, err := semver.StrictNewVersion(artifact.Version)
+		if err != nil {
+			return fmt.Errorf("package %s: %w", artifact.PackageID, err)
+		}
+		queries[i] = packageQuery{id: artifact.PackageID, path: artifact.PackagePath, version: version, publishing: artifact}
+	}
+	s, source, err := c.sourceSession(resolver.SourceSelector{RepositoryURL: candidate.Root.Repository, Selector: candidate.Root.Release})
+	if err != nil {
+		return err
+	}
+	// Read history with the publishing credential, so private repositories work.
+	s.token = token
+	found, err := c.selectPackageBaselines(ctx, s, source.RepositoryURL, queries)
+	if err != nil {
+		return err
+	}
+	workspace, err := os.MkdirTemp("", ".mtmod-publish-history-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(workspace)
+	staged := make(map[string]fedrelease.Verified)
+	for i, baseline := range found {
+		tag := baseline.release.Tag
+		if tag == "" {
+			continue
+		}
+		previous, ok := staged[tag]
+		if !ok {
+			directory := filepath.Join(workspace, fmt.Sprint(len(staged)))
+			if err := c.stagePackageBaseline(ctx, s, source.RepositoryURL, baseline, directory); err != nil {
+				return fmt.Errorf("baseline %s: %w", tag, err)
+			}
+			previous, err = fedrelease.Verify(filepath.Join(directory, fedrelease.RootName), c.Keyring)
+			if err != nil {
+				return fmt.Errorf("baseline %s: %w", tag, err)
+			}
+			staged[tag] = previous
+		}
+		for j, artifact := range previous.Root.Artifacts {
+			if artifact.PackageID != queries[i].id || artifact.PackagePath != baseline.path {
+				continue
+			}
+			if _, err := compatibility.CompareContract(previous.Packages[j], candidate.Packages[i]); err != nil {
+				return fmt.Errorf("package %s against %s: %w", queries[i].id, tag, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (a *publishAPI) matchEnvelope(ctx context.Context, release publishRelease, sum string) (bool, error) {

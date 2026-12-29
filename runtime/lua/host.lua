@@ -34,6 +34,25 @@ function Host:prepare(name, previous, token)
     local env = {}
     setmetatable(env, { __index = self.api })
     env._G = env
+    -- Keep ordinary library mutations within this mod's environment as well.
+    for _, name in ipairs({ "io", "os", "string", "table", "math", "utf8", "debug" }) do
+        local copy = {}
+        for key, value in pairs(self.api[name] or {}) do
+            copy[key] = value
+        end
+        env[name] = copy
+    end
+    env.load = function(chunk, name, mode)
+        return load(chunk, name, mode or "t", env)
+    end
+    env.loadfile = function(path, mode)
+        assert(type(path) == "string" and path:sub(1, #root + 1) == root .. "/", "loadfile outside mod root")
+        assert(relative(path:sub(#root + 2)), "invalid mod file path")
+        return loadfile(path, mode or "t", env)
+    end
+    env.dofile = function(path)
+        return assert(env.loadfile(path))()
+    end
     env.mtmod_context = {
         features = effective.features,
         config = effective.config,
@@ -217,10 +236,23 @@ function Host:start()
     local index = self.json.decode(read(self.root .. "/mtmod/runtime-index.json"))
     assert(index.version == 1 and type(index.mods) == "table", "invalid runtime index")
     local seen = {}
-    for _, name in ipairs(index.mods) do
-        assert(not seen[name], "duplicate runtime mod")
-        seen[name] = true
-        self:activate(self:prepare(name))
+    local started = {}
+    local ok, err = pcall(function()
+        for _, name in ipairs(index.mods) do
+            assert(not seen[name], "duplicate runtime mod")
+            seen[name] = true
+            local owner = self:prepare(name)
+            self:activate(owner)
+            started[#started + 1] = owner
+        end
+    end)
+    if not ok then
+        for index = #started, 1, -1 do
+            self:close(started[index])
+            self.owners[started[index].name] = nil
+        end
+        error(err, 0)
     end
 end
+
 return Host

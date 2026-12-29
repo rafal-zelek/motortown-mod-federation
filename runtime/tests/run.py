@@ -65,10 +65,42 @@ def companion_fixture(root, payload):
     execute("companion.lua", root, SCRIPTS)
 
 
+def profile_fixture(root, profile):
+    name = "fixture.profile"
+    mod = root / "mtmod/mods" / name
+    (mod / "Scripts").mkdir(parents=True)
+    (mod / "native").mkdir()
+    settings(root, name)
+    # This file models the installer's transaction-owned directory creation.
+    (root / "mtmod/control/.keep").write_text("")
+    (root / "mtmod/runtime-index.json").write_text(json.dumps({"version": 1, "mods": [name]}))
+    (mod / "mtmod-runtime.json").write_text(json.dumps({
+        "id": name, "target": "dedicated", "version": "1.0.0",
+        "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
+        "native_reload": {"contract": "stateless-sampler-v1", "symbol": "fixture_sample"},
+    }))
+    (mod / "native/sample.dll").write_text("harmless fixture bytes")
+    (mod / "Scripts/main.lua").write_text('''local sample=assert(package.loadlib(
+    mtmod_context.mod_root.."/native/sample.dll","fixture_sample"))
+LoopInGameThreadWithDelay(10,sample)
+''')
+    installed = root / "MotorTown/Binaries/Win64/ue4ss/Mods/MTModHost/Scripts"
+    installed.mkdir(parents=True)
+    for name in ("host.lua", "json.lua", "dev.lua", "native-dev.lua"):
+        if profile == "prod" and name in ("dev.lua", "native-dev.lua"):
+            continue
+        shutil.copyfile(SCRIPTS / name, installed / name)
+    shutil.copyfile(SCRIPTS.parent / "profiles" / profile / "main.lua", installed / "main.lua")
+    execute("profile.lua", installed / "main.lua", profile)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--companion-dist", type=Path)
     args = parser.parse_args()
+    for profile in ("prod", "dev"):
+        with tempfile.TemporaryDirectory() as work:
+            profile_fixture(Path(work), profile)
     with tempfile.TemporaryDirectory() as work:
         native_fixture(Path(work))
     if args.companion_dist:

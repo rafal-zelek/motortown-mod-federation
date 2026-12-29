@@ -184,108 +184,153 @@ func (c *Client) FetchPackageBaseline(ctx context.Context, repository, version, 
 	if err != nil {
 		return "", err
 	}
-	var selected release
-	var best *semver.Version
-	var bestAsset, bestManifest string
-	var bestRoot [32]byte
+	found, err := c.selectPackageBaselines(ctx, s, source.RepositoryURL, []packageQuery{{id: packageID, path: packagePath, version: want}})
+	if err != nil || found[0].release.Tag == "" {
+		return "", err
+	}
+	if err := c.stagePackageBaseline(ctx, s, source.RepositoryURL, found[0], output); err != nil {
+		return "", err
+	}
+	return found[0].release.Tag, nil
+}
+
+type packageQuery struct {
+	id, path string
+	version  *semver.Version
+	// publishing is the signed artifact about to be published. It matches the
+	// package by ID at any path, ignores product tag naming, and additionally
+	// rejects different bytes under an already published package version.
+	publishing *manifest.ReleaseArtifact
+}
+
+type packageBaseline struct {
+	release release
+	version *semver.Version
+	path    string
+	asset   string
+	pkg     string
+	root    [32]byte
+}
+
+// selectPackageBaselines walks the whole published history once and returns,
+// for each query, the newest stable predecessor (zero value if there is none).
+func (c *Client) selectPackageBaselines(ctx context.Context, s session, repository string, queries []packageQuery) ([]packageBaseline, error) {
+	publishing := len(queries) > 0 && queries[0].publishing != nil
+	found := make([]packageBaseline, len(queries))
 	for page := 1; ; page++ {
 		var releases []release
 		if err := s.json(ctx, fmt.Sprintf("/releases?per_page=100&page=%d", page), &releases); err != nil {
-			return "", fmt.Errorf("read published release history: %w", err)
+			return nil, fmt.Errorf("read published release history: %w", err)
 		}
 		if releases == nil {
-			return "", errors.New("invalid GitHub release history")
+			return nil, errors.New("invalid GitHub release history")
 		}
 		for _, r := range releases {
-			if r.Draft || r.Prerelease || !r.publishedPackageRelease() {
+			if r.Draft || r.Prerelease && !publishing || !r.publishedPackageRelease() {
 				continue
 			}
 			product := versionFromTag(r.Tag)
-			if product == nil || product.Prerelease() != "" {
+			if !publishing && (product == nil || product.Prerelease() != "") {
 				continue
 			}
 			rs := s
 			cleanup := func() {}
+			var err error
 			if r.hasEnvelope() {
 				rs, cleanup, err = s.releaseEnvelope(ctx, r)
 				if err != nil {
-					return "", fmt.Errorf("baseline %s: %w", r.Tag, err)
+					return nil, fmt.Errorf("baseline %s: %w", r.Tag, err)
 				}
 			}
-			signed, readErr := c.readSignedRoot(ctx, rs, source.RepositoryURL, r)
+			signed, readErr := c.readSignedRoot(ctx, rs, repository, r)
 			cleanup()
 			if readErr != nil {
-				return "", fmt.Errorf("baseline %s: %w", r.Tag, readErr)
+				return nil, fmt.Errorf("baseline %s: %w", r.Tag, readErr)
 			}
-			if signed.root.Tag != r.Tag || signed.root.Release != product.String() {
-				return "", fmt.Errorf("signed baseline identity differs from tag %q", r.Tag)
+			if signed.root.Tag != r.Tag || !publishing && signed.root.Release != product.String() {
+				return nil, fmt.Errorf("signed baseline identity differs from tag %q", r.Tag)
 			}
-			for _, a := range signed.root.Artifacts {
-				if a.PackageID != packageID || a.PackagePath != packagePath {
-					continue
-				}
-				v, err := semver.StrictNewVersion(a.Version)
+			stable := !r.Prerelease
+			if publishing {
+				product, err = semver.StrictNewVersion(signed.root.Release)
 				if err != nil {
-					return "", err
+					return nil, fmt.Errorf("baseline %s: %w", r.Tag, err)
 				}
-				if v.Prerelease() != "" {
-					continue
-				}
-				core, _ := semver.StrictNewVersion(fmt.Sprintf("%d.%d.%d", want.Major(), want.Minor(), want.Patch()))
-				if v.GreaterThan(core) || want.Prerelease() != "" && v.Equal(core) {
-					return "", fmt.Errorf("candidate package %s predates published stable package %s in %s; bump [mod].version", version, v, r.Tag)
-				}
-				if best == nil || v.GreaterThan(best) {
-					selected, best, bestAsset, bestManifest = r, v, a.ArchiveSHA256, a.PackageManifestSHA256
-					bestRoot = sha256.Sum256(signed.payload)
-				} else if v.Equal(best) && (a.ArchiveSHA256 != bestAsset || a.PackageManifestSHA256 != bestManifest) {
-					return "", fmt.Errorf("published package %s has conflicting bytes for version %s", packageID, v)
+				stable = stable && product.Prerelease() == ""
+			}
+			for i, q := range queries {
+				for _, a := range signed.root.Artifacts {
+					if a.PackageID != q.id || !publishing && a.PackagePath != q.path {
+						continue
+					}
+					v, err := semver.StrictNewVersion(a.Version)
+					if err != nil {
+						return nil, err
+					}
+					if publishing && v.Equal(q.version) && (a.ArchiveSHA256 != q.publishing.ArchiveSHA256 || a.PackageManifestSHA256 != q.publishing.PackageManifestSHA256) {
+						return nil, fmt.Errorf("package %s version %s is already published in %s with different bytes; bump the package version", q.id, v, r.Tag)
+					}
+					if !stable || v.Prerelease() != "" {
+						continue
+					}
+					want := q.version
+					core, _ := semver.StrictNewVersion(fmt.Sprintf("%d.%d.%d", want.Major(), want.Minor(), want.Patch()))
+					if v.GreaterThan(core) || want.Prerelease() != "" && v.Equal(core) {
+						return nil, fmt.Errorf("candidate package %s predates published stable package %s in %s; bump [mod].version", want, v, r.Tag)
+					}
+					best := &found[i]
+					if best.version == nil || v.GreaterThan(best.version) {
+						*best = packageBaseline{release: r, version: v, path: a.PackagePath, asset: a.ArchiveSHA256, pkg: a.PackageManifestSHA256, root: sha256.Sum256(signed.payload)}
+					} else if v.Equal(best.version) && (a.ArchiveSHA256 != best.asset || a.PackageManifestSHA256 != best.pkg) {
+						return nil, fmt.Errorf("published package %s has conflicting bytes for version %s", q.id, v)
+					}
 				}
 			}
 		}
 		if len(releases) < 100 {
-			break
+			return found, nil
 		}
 	}
-	if selected.Tag == "" {
-		return "", nil
-	}
+}
+
+// stagePackageBaseline materializes and verifies a selected predecessor in a
+// new directory.
+func (c *Client) stagePackageBaseline(ctx context.Context, s session, repository string, selected packageBaseline, output string) error {
+	r := selected.release
 	rs := s
 	cleanup := func() {}
-	if selected.hasEnvelope() {
-		rs, cleanup, err = s.releaseEnvelope(ctx, selected)
+	if r.hasEnvelope() {
+		var err error
+		rs, cleanup, err = s.releaseEnvelope(ctx, r)
 		if err != nil {
-			return "", err
+			return err
 		}
 	}
 	defer cleanup()
-	signed, err := c.readSignedRoot(ctx, rs, source.RepositoryURL, selected)
+	signed, err := c.readSignedRoot(ctx, rs, repository, r)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if sha256.Sum256(signed.payload) != bestRoot {
-		return "", fmt.Errorf("signed baseline %s changed during discovery; retry", selected.Tag)
+	if sha256.Sum256(signed.payload) != selected.root {
+		return fmt.Errorf("signed baseline %s changed during discovery; retry", r.Tag)
 	}
 	var commit struct{ SHA string }
-	if err := s.json(ctx, "/commits/"+url.PathEscape("refs/tags/"+selected.Tag), &commit); err != nil {
-		return "", err
+	if err := s.json(ctx, "/commits/"+url.PathEscape("refs/tags/"+r.Tag), &commit); err != nil {
+		return err
 	}
 	if signed.root.Commit != commit.SHA {
-		return "", fmt.Errorf("signed baseline commit differs from GitHub tag %q", selected.Tag)
+		return fmt.Errorf("signed baseline commit differs from GitHub tag %q", r.Tag)
 	}
 	staging, err := os.MkdirTemp(filepath.Dir(output), ".mtmod-baseline-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.RemoveAll(staging)
-	if err := rs.stageBaseline(ctx, selected, signed, staging); err != nil {
-		return "", err
+	if err := rs.stageBaseline(ctx, r, signed, staging); err != nil {
+		return err
 	}
 	if _, err := fedrelease.Verify(filepath.Join(staging, fedrelease.RootName), c.Keyring); err != nil {
-		return "", err
+		return err
 	}
-	if err := os.Rename(staging, output); err != nil {
-		return "", err
-	}
-	return selected.Tag, nil
+	return os.Rename(staging, output)
 }

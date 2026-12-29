@@ -55,7 +55,11 @@ func TestSignedCommitArtifactAndLockedReinstall(t *testing.T) {
 					if r.URL.Query().Get("name") != "mtmod-federation-"+tc.requested {
 						t.Error("incorrect artifact discovery name")
 					}
-					json.NewEncoder(w).Encode(map[string]any{"artifacts": []any{map[string]any{"id": selectedID.Load(), "name": "mtmod-federation-" + tc.requested, "expired": tc.expired, "workflow_run": map[string]string{"head_sha": tc.requested}}}})
+					artifacts := []any{map[string]any{"id": selectedID.Load(), "name": "mtmod-federation-" + tc.requested, "expired": tc.expired, "workflow_run": map[string]string{"head_sha": tc.requested}}}
+					if selectedID.Load() == 43 {
+						artifacts = append(artifacts, map[string]any{"id": 42, "name": "mtmod-federation-" + tc.requested, "expired": true, "workflow_run": map[string]string{"head_sha": tc.requested}})
+					}
+					json.NewEncoder(w).Encode(map[string]any{"artifacts": artifacts})
 				case "/repos/acme/game-mod/actions/artifacts/42/zip", "/repos/acme/game-mod/actions/artifacts/43/zip":
 					w.Write(envelope.Bytes())
 				default:

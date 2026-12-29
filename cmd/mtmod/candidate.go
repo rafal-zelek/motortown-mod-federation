@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -13,6 +14,10 @@ import (
 )
 
 func fetchCandidateInput(ctx context.Context, filename, tag string, opts *release.RecipeOptions) (string, func(), error) {
+	return fetchCandidateInputWithClient(ctx, filename, tag, opts, &github.Client{})
+}
+
+func fetchCandidateInputWithClient(ctx context.Context, filename, tag string, opts *release.RecipeOptions, client *github.Client) (string, func(), error) {
 	base, err := semver.StrictNewVersion(opts.ProductVersion)
 	if err != nil || base.Prerelease() != "" || base.Metadata() != "" {
 		return "", nil, fmt.Errorf("--from-candidate requires a stable product --tag")
@@ -37,13 +42,17 @@ func fetchCandidateInput(ctx context.Context, filename, tag string, opts *releas
 	if opts.Commit != "" && !strings.EqualFold(opts.Commit, commit) {
 		return "", nil, fmt.Errorf("requested commit differs from checked-out HEAD")
 	}
+	if err := requireCommittedRecipe(filename); err != nil {
+		return "", nil, err
+	}
 	temp, err := os.MkdirTemp("", "mtmod-candidate-*")
 	if err != nil {
 		return "", nil, err
 	}
 	cleanup := func() { os.RemoveAll(temp) }
 	directory := filepath.Join(temp, "release")
-	verified, err := (&github.Client{Keyring: history.Keyring}).FetchRelease(ctx, history.Repository, tag, directory)
+	client.Keyring = history.Keyring
+	verified, err := client.FetchRelease(ctx, history.Repository, tag, directory)
 	if err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("fetch signed candidate: %w", err)
@@ -53,7 +62,7 @@ func fetchCandidateInput(ctx context.Context, filename, tag string, opts *releas
 		return "", nil, fmt.Errorf("candidate release version or commit differs from the requested stable release")
 	}
 	input := filepath.Join(temp, "input")
-	artifact, err := release.ExtractCandidateInput(directory, verified, history.PackagePath, history.PackageID, input)
+	artifact, executables, err := release.ExtractCandidateInput(directory, verified, history.PackagePath, history.PackageID, input)
 	if err != nil {
 		cleanup()
 		return "", nil, err
@@ -67,5 +76,37 @@ func fetchCandidateInput(ctx context.Context, filename, tag string, opts *releas
 		cleanup()
 		return "", nil, fmt.Errorf("candidate package version %s does not match expected %s-%s", artifact.Version, packageCore, candidate.Prerelease())
 	}
+	opts.InputExecutables = executables
 	return input, cleanup, nil
+}
+
+func requireCommittedRecipe(filename string) error {
+	abs, err := filepath.Abs(filename)
+	if err != nil {
+		return err
+	}
+	abs, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return err
+	}
+	// "HEAD:./name" lets git locate the file, avoiding a comparison of its path
+	// spelling with ours (they can differ on Windows). hash-object applies the
+	// checkout filters, so CRLF conversion alone is not reported as a change.
+	git := func(args ...string) (string, error) {
+		out, err := exec.Command("git", append([]string{"-C", filepath.Dir(abs)}, args...)...).Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	name := filepath.Base(abs)
+	committed, err := git("rev-parse", "--verify", "HEAD:./"+name)
+	if err != nil {
+		return fmt.Errorf("candidate recipe is not committed at HEAD: %w", err)
+	}
+	working, err := git("hash-object", "--", name)
+	if err != nil {
+		return fmt.Errorf("hash candidate recipe: %w", err)
+	}
+	if committed != working {
+		return fmt.Errorf("candidate recipe differs from the checked-out source commit")
+	}
+	return nil
 }
