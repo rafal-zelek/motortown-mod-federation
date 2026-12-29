@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,7 @@ func TestResolveSignedReleaseAndRejectChangedZIP(t *testing.T) {
 		}
 	}
 	source := resolver.SourceSelector{RepositoryURL: fixtureRepository, Selector: "1.2.3"}
-	if _, err := client.Resolve(t.Context(), source, manifest.Target{}); err == nil || !strings.Contains(err.Error(), "multiple packages") {
+	if _, err := client.Resolve(t.Context(), source, manifest.Target{}); !errors.Is(err, resolver.ErrAmbiguousPackage) {
 		t.Fatalf("expected ambiguity, got %v", err)
 	}
 	source.PackagePath, source.Selector = "dedicated-prod", resolver.Latest
@@ -62,6 +63,22 @@ func TestResolveSignedReleaseAndRejectChangedZIP(t *testing.T) {
 	source.Selector = "1.2.3"
 	if _, err := client.ResolveTag(t.Context(), source, r.Tag); err == nil || !strings.Contains(err.Error(), "signed size or SHA-256") {
 		t.Fatalf("expected rejection before ZIP parsing, got %v", err)
+	}
+}
+
+func TestLatestBareRepositoryChecksSelectedRelease(t *testing.T) {
+	f := newFixture(t)
+	f.sign("1.2.3", "federation-v1.2.3", false, "dedicated-prod", "memory-bridge")
+	f.sign("1.3.0", "federation-v1.3.0", false, "dedicated-prod")
+	client := f.client()
+	source := resolver.SourceSelector{RepositoryURL: fixtureRepository, Selector: resolver.Latest}
+	resolved, err := client.Resolve(t.Context(), source, manifest.Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resolved.Close()
+	if resolved.Root.Release != "1.3.0" {
+		t.Fatalf("selected release %s, expected 1.3.0", resolved.Root.Release)
 	}
 }
 

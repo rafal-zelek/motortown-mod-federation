@@ -54,10 +54,11 @@ func (r *Resolved) Close() error {
 }
 
 type candidate struct {
-	release  release
-	root     manifest.ReleaseRoot
-	rootHash string
-	artifact manifest.ReleaseArtifact
+	release        release
+	root           manifest.ReleaseRoot
+	rootHash       string
+	artifact       manifest.ReleaseArtifact
+	selectionError error
 }
 
 const federationPrefix = "federation-"
@@ -118,6 +119,13 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, _ := semver.StrictNewVersion(candidates[i].artifact.Version)
 		b, _ := semver.StrictNewVersion(candidates[j].artifact.Version)
+		if source.PackagePath == "" && source.PackageID == "" {
+			aRelease, _ := semver.StrictNewVersion(candidates[i].root.Release)
+			bRelease, _ := semver.StrictNewVersion(candidates[j].root.Release)
+			if relation := aRelease.Compare(bRelease); relation != 0 {
+				return relation > 0
+			}
+		}
 		if relation := a.Compare(b); relation != 0 {
 			return relation > 0
 		}
@@ -240,10 +248,16 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 		return nil, errors.New("signed release version does not match release tag")
 	}
 	artifacts, err := resolver.SelectSourceArtifacts(root, source)
+	rootHash := manifest.SHA256(rootBytes)
+	if errors.Is(err, resolver.ErrAmbiguousPackage) {
+		return []candidate{{
+			release: release, root: root, rootHash: rootHash, selectionError: err,
+			artifact: manifest.ReleaseArtifact{Version: root.Release},
+		}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	rootHash := manifest.SHA256(rootBytes)
 	results := make([]candidate, 0, len(artifacts))
 	for _, artifact := range artifacts {
 		results = append(results, candidate{release: release, root: root, rootHash: rootHash, artifact: artifact})
@@ -297,6 +311,9 @@ func fetchCompatible(ctx context.Context, session session, candidates []candidat
 }
 
 func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, resultErr error) {
+	if c.selectionError != nil {
+		return nil, c.selectionError
+	}
 	body, err := session.download(ctx, c.release, c.artifact.Asset)
 	if err != nil {
 		return nil, err

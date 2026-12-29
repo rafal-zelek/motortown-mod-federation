@@ -16,9 +16,10 @@ const (
 )
 
 var (
-	ownerPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
-	pathPattern        = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	ErrPackageNotFound = errors.New("package absent from release")
+	ownerPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+	pathPattern         = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	ErrPackageNotFound  = errors.New("package absent from release")
+	ErrAmbiguousPackage = errors.New("release has multiple matching packages; specify a package path")
 )
 
 type SourceSelector struct {
@@ -78,13 +79,7 @@ func SelectSourceArtifact(root manifest.ReleaseRoot, source SourceSelector) (man
 func SelectSourceArtifacts(root manifest.ReleaseRoot, source SourceSelector) ([]manifest.ReleaseArtifact, error) {
 	var results []manifest.ReleaseArtifact
 	exact := IsExactVersion(source.Selector)
-	if source.PackageID == "" && source.PackagePath == "" && len(root.Artifacts) > 0 {
-		for _, artifact := range root.Artifacts[1:] {
-			if artifact.PackageID != root.Artifacts[0].PackageID {
-				return nil, errors.New("release has multiple packages; specify a package path")
-			}
-		}
-	}
+
 	for _, artifact := range root.Artifacts {
 		if exact && artifact.Version != source.Selector {
 			continue
@@ -98,12 +93,19 @@ func SelectSourceArtifacts(root manifest.ReleaseRoot, source SourceSelector) ([]
 			continue
 		}
 		if len(results) != 0 && results[0].PackageID != artifact.PackageID {
-			return nil, errors.New("release has multiple matching packages; specify a package path")
+			return nil, ErrAmbiguousPackage
 		}
 		results = append(results, artifact)
 	}
 	if len(results) == 0 {
 		return nil, fmt.Errorf("%w (path %q, ID %q)", ErrPackageNotFound, source.PackagePath, source.PackageID)
+	}
+	if source.PackagePath == "" && source.PackageID == "" {
+		for _, artifact := range root.Artifacts {
+			if artifact.PackageID != results[0].PackageID {
+				return nil, ErrAmbiguousPackage
+			}
+		}
 	}
 	return results, nil
 }
