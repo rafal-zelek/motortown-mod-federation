@@ -21,7 +21,7 @@ func TestDirectStates(t *testing.T) {
 		body    string
 		state   State
 		wantErr bool
-	}{{"unauthorized", 401, "", Unavailable, true}, {"rate", 429, "", Unavailable, true}, {"absent", 404, "", Absent, false}, {"malformed", 200, `{}`, Unavailable, true}, {"mismatch", 200, fmt.Sprintf(`{"data":{"id":"other","attributes":{"sha256":%q}}}`, sha), Unavailable, true}, {"clean", 200, fmt.Sprintf(`{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1,"last_analysis_results":{}}}}`, sha, sha), Clean, false}, {"findings", 200, fmt.Sprintf(`{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1,"last_analysis_results":{"E":{"category":"malicious","engine_name":"E","engine_version":"1","result":"Trojan"}}}}}`, sha, sha), Findings, false}} {
+	}{{"unauthorized", 401, "", Unavailable, true}, {"rate", 429, "", Unavailable, true}, {"absent", 404, "", Absent, false}, {"malformed", 200, `{}`, Unavailable, true}, {"mismatch", 200, fmt.Sprintf(`{"data":{"id":"other","attributes":{"sha256":%q}}}`, sha), Unavailable, true}, {"clean", 200, fmt.Sprintf(`{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1,"last_analysis_stats":{"undetected":1},"last_analysis_results":{"E":{"category":"undetected","engine_name":"E"}}}}}`, sha, sha), Clean, false}, {"findings", 200, fmt.Sprintf(`{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1,"last_analysis_stats":{"malicious":1},"last_analysis_results":{"E":{"category":"malicious","engine_name":"E","engine_version":"1","result":"Trojan"}}}}}`, sha, sha), Findings, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/api/v3/files/"+sha {
@@ -126,5 +126,27 @@ func TestLargeUploadAndRedirectProtection(t *testing.T) {
 	}
 	if leaked {
 		t.Fatal("foreign upload contacted")
+	}
+}
+
+func TestReportCannotClaimCleanFromInconclusiveOrInconsistentData(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	for _, attrs := range []string{
+		`"last_analysis_stats":{},"last_analysis_results":{}`,
+		`"last_analysis_stats":{"timeout":1},"last_analysis_results":{"E":{"category":"timeout","engine_name":"E"}}`,
+		`"last_analysis_stats":{"malicious":1},"last_analysis_results":{"E":{"category":"undetected","engine_name":"E"}}`,
+		`"last_analysis_stats":{"undetected":-1},"last_analysis_results":{"E":{"category":"undetected","engine_name":"E"}}`,
+		`"last_analysis_results":{"E":{"category":"undetected","engine_name":"E"}}`,
+	} {
+		body := fmt.Sprintf(`{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1,%s}}}`, sha, sha, attrs)
+		r, e := ParseReport(strings.NewReader(body), "")
+		if e == nil || r.State != Unavailable {
+			t.Fatalf("accepted inconclusive report: %s %v", body, e)
+		}
+	}
+	body := fmt.Sprintf(`{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1,"last_analysis_stats":{"undetected":1},"last_analysis_results":{"E":{"category":"undetected","engine_name":"E"}}}}}`, sha, sha)
+	r, e := ParseReport(strings.NewReader(body), "")
+	if e != nil || r.State != Clean || r.ArtifactSHA256 != sha {
+		t.Fatal(r, e)
 	}
 }

@@ -103,12 +103,19 @@ func (c Client) GetFile(ctx context.Context, sha string, key credentials.Secret)
 	if resp.StatusCode != 200 {
 		return out, fmt.Errorf("VT HTTP status %d", resp.StatusCode)
 	}
+	return ParseReport(resp.Body, sha)
+}
+
+// ParseReport validates a public VT file response without making any network request.
+func ParseReport(reader io.Reader, sha string) (VTReport, error) {
+	out := VTReport{State: Unavailable, ArtifactSHA256: sha}
 	var wire struct {
 		Data struct {
 			ID         string `json:"id"`
 			Attributes struct {
-				SHA256  string `json:"sha256"`
-				Date    int64  `json:"last_analysis_date"`
+				SHA256  string         `json:"sha256"`
+				Date    int64          `json:"last_analysis_date"`
+				Stats   map[string]int `json:"last_analysis_stats"`
 				Results map[string]struct {
 					Category string `json:"category"`
 					Engine   string `json:"engine_name"`
@@ -118,14 +125,45 @@ func (c Client) GetFile(ctx context.Context, sha string, key credentials.Secret)
 			} `json:"attributes"`
 		} `json:"data"`
 	}
-	if e = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&wire); e != nil {
+	if e := json.NewDecoder(io.LimitReader(reader, 8<<20)).Decode(&wire); e != nil {
 		return out, fmt.Errorf("invalid VT response")
 	}
-	if wire.Data.ID != sha || wire.Data.Attributes.SHA256 != sha {
+	if sha == "" {
+		sha = wire.Data.ID
+		out.ArtifactSHA256 = sha
+	}
+	if !security.ValidSHA256(sha) || wire.Data.ID != sha || wire.Data.Attributes.SHA256 != sha {
 		return out, fmt.Errorf("VT response artifact identity mismatch")
 	}
-	if wire.Data.Attributes.Date <= 0 || wire.Data.Attributes.Results == nil {
+	if wire.Data.Attributes.Date <= 0 || len(wire.Data.Attributes.Results) == 0 || len(wire.Data.Attributes.Stats) == 0 {
 		return out, fmt.Errorf("VT report unavailable")
+	}
+	counts := map[string]int{}
+	substantive := 0
+	for id, r := range wire.Data.Attributes.Results {
+		if id == "" || r.Engine == "" {
+			return out, fmt.Errorf("invalid VT detector identity")
+		}
+		switch r.Category {
+		case "harmless", "undetected", "malicious", "suspicious":
+			substantive++
+		case "timeout", "confirmed-timeout", "failure", "type-unsupported":
+		default:
+			return out, fmt.Errorf("unknown VT detector category")
+		}
+		if (r.Category == "malicious" || r.Category == "suspicious") && r.Result == "" {
+			return out, fmt.Errorf("missing VT detector result")
+		}
+		counts[r.Category]++
+	}
+	for category, count := range wire.Data.Attributes.Stats {
+		if count < 0 || counts[category] != count {
+			return out, fmt.Errorf("inconsistent VT analysis statistics")
+		}
+		delete(counts, category)
+	}
+	if len(counts) > 0 || substantive == 0 {
+		return out, fmt.Errorf("VT report inconclusive")
 	}
 	out.ReportID = wire.Data.ID
 	out.ReportTimestamp = time.Unix(wire.Data.Attributes.Date, 0).UTC().Format(time.RFC3339)
