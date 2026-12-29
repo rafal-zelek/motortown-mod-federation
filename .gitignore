@@ -1,0 +1,13 @@
+/bin/
+/dist/
+/mtpm
+/mtmod
+/mtpm.exe
+/mtmod.exe
+/.mtpm/
+/.ai-cache/
+/.superpowers/
+.env
+.env.local
+*.seed
+*-private.pem
