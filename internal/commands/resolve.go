@@ -166,8 +166,22 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {
 				return fmt.Errorf("%s: %w", pkg.ID, err)
 			}
-			if len(pkg.Replaces) > 0 {
-				s.printf("%s@%s replaces standalone UE4SS mods: %s (refused while UE4SS would load one)\n", pkg.ID, pkg.Version, strings.Join(pkg.Replaces, ", "))
+			// keep_replaced comes from the profile; lockDisagreement holds the
+			// lock to it.
+			keep := p.project.Dependencies[pkg.ID].KeepReplaced
+			var replaces, kept []string
+			for _, name := range pkg.Replaces {
+				if containsName(keep, name) {
+					kept = append(kept, name)
+				} else {
+					replaces = append(replaces, name)
+				}
+			}
+			if len(replaces) > 0 {
+				s.printf("%s@%s replaces standalone UE4SS mods: %s (refused while UE4SS would load one)\n", pkg.ID, pkg.Version, strings.Join(replaces, ", "))
+			}
+			if len(kept) > 0 {
+				s.printf("%s@%s leaves standalone UE4SS mods to the operator, keep_replaced: %s\n", pkg.ID, pkg.Version, strings.Join(kept, ", "))
 			}
 			contract, err := compatibility.ContractSHA256(pkg)
 			if err != nil {
@@ -248,8 +262,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 					Features: enabled, FeatureValues: effective.Features, Config: dependency.Config, ConfigSHA256: digest,
 					DependsOn: dependencies, CompatibilityStatus: string(rating.Status), CompatibilityReason: rating.Reason,
 					CompatibilityContractSHA256: contract, AcknowledgedFindings: acknowledged,
+					Replaces: replaces, KeepReplaced: dependency.KeepReplaced,
 				})
 			}
+			archive.Manifest.Replaces = replaces
 			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
 		}
 		if !findingsOnly {

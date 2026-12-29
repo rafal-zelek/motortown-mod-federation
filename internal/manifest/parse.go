@@ -141,6 +141,9 @@ func ParseProject(data []byte) (Project, error) {
 				return project, fmt.Errorf("dependencies.%s.asset: %w", id, err)
 			}
 		}
+		if err := ValidateReplaces(dep.KeepReplaced); err != nil {
+			return project, fmt.Errorf("dependencies.%s.keep_replaced%w", id, err)
+		}
 	}
 	return project, nil
 }
@@ -174,6 +177,12 @@ func ParseLock(data []byte) (Lock, error) {
 			return lock, fmt.Errorf("%s.id: duplicate package %q", field, p.ID)
 		}
 		seen[p.ID] = p.Version
+		if err := ValidateReplaces(p.Replaces); err != nil {
+			return lock, fmt.Errorf("%s.replaces%w", field, err)
+		}
+		if err := ValidateReplaces(p.KeepReplaced); err != nil {
+			return lock, fmt.Errorf("%s.keep_replaced%w", field, err)
+		}
 		if err := validateRepository(p.Source); err != nil {
 			return lock, fmt.Errorf("%s.source: %w", field, err)
 		}

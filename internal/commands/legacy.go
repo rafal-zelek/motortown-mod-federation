@@ -33,60 +33,65 @@ func (s Service) rejectLegacyMods(root string, replaces map[string][]string) err
 	if len(replaces) == 0 {
 		return nil
 	}
-	modsDir, err := ownership.SafePath(root, runtimePrefix+"Mods")
-	if err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(modsDir)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	registrations, _, err := readModsFile(root, "mods.txt")
+	folders, lists, err := modSources(root)
 	if err != nil {
 		return err
 	}
 	var offenders []string
-	for _, id := range slices.Sorted(maps.Keys(replaces)) {
-		// The ownership index is a local file, so check its names again.
-		if err := manifest.ValidateReplaces(replaces[id]); err != nil {
-			return fmt.Errorf("%s: replaces%w", termtext.Line(id), err)
+	for _, folder := range folders {
+		modsDir, err := ownership.SafePath(root, folder)
+		if err != nil {
+			return err
 		}
-		for _, name := range replaces[id] {
-			// Names are only compared; the paths use what the directory lists.
-			for _, entry := range entries {
-				if !strings.EqualFold(entry.Name(), name) {
-					continue
-				}
-				// UE4SS follows a symlinked mod directory, so Stat does too.
-				dir := filepath.Join(modsDir, entry.Name())
-				info, err := os.Stat(dir)
-				if os.IsNotExist(err) || err == nil && !info.IsDir() {
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				var reasons []string
-				for _, line := range modsTxtLines(registrations, name) {
-					reasons = append(reasons, fmt.Sprintf("%sMods/mods.txt line %d (%s : 1)", runtimePrefix, line, name))
-				}
-				files, err := os.ReadDir(dir)
-				if err != nil {
-					return err
-				}
-				for _, file := range files {
-					if strings.EqualFold(file.Name(), "enabled.txt") {
-						reasons = append(reasons, runtimePrefix+"Mods/"+entry.Name()+"/"+file.Name())
+		entries, err := os.ReadDir(modsDir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, id := range slices.Sorted(maps.Keys(replaces)) {
+			// The lock and the ownership index are local files, so check their
+			// names again.
+			if err := manifest.ValidateReplaces(replaces[id]); err != nil {
+				return fmt.Errorf("%s: replaces%w", termtext.Line(id), err)
+			}
+			for _, name := range replaces[id] {
+				// Names are only compared; the paths use what the directory lists.
+				for _, entry := range entries {
+					if !strings.EqualFold(entry.Name(), name) {
+						continue
 					}
+					// UE4SS follows a symlinked mod directory, so Stat does too.
+					dir := filepath.Join(modsDir, entry.Name())
+					info, err := os.Stat(dir)
+					if os.IsNotExist(err) || err == nil && !info.IsDir() {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					var reasons []string
+					for _, list := range lists {
+						for _, line := range modsTxtLines(list.data, name) {
+							reasons = append(reasons, fmt.Sprintf("%s line %d (%s : 1)", list.name, line, name))
+						}
+					}
+					files, err := os.ReadDir(dir)
+					if err != nil {
+						return err
+					}
+					for _, file := range files {
+						if strings.EqualFold(file.Name(), "enabled.txt") {
+							reasons = append(reasons, folder+"/"+entry.Name()+"/"+file.Name())
+						}
+					}
+					if len(reasons) == 0 {
+						s.printf("Notice: %s/%s, replaced by %s, is still present but disabled\n", folder, entry.Name(), id)
+						continue
+					}
+					offenders = append(offenders, termtext.Line(fmt.Sprintf("  %s replaces %s, enabled by %s", id, entry.Name(), strings.Join(reasons, " and "))))
 				}
-				if len(reasons) == 0 {
-					s.printf("Notice: %sMods/%s, replaced by %s, is still present but disabled\n", runtimePrefix, entry.Name(), id)
-					continue
-				}
-				offenders = append(offenders, termtext.Line(fmt.Sprintf("  %s replaces %s, enabled by %s", id, entry.Name(), strings.Join(reasons, " and "))))
 			}
 		}
 	}
@@ -95,5 +100,5 @@ func (s Service) rejectLegacyMods(root string, replaces map[string][]string) err
 	}
 	return errors.New("UE4SS would load legacy standalone mods next to the packages that replace them, so they would run twice:\n" +
 		strings.Join(offenders, "\n") +
-		"\nStop the server. For each mod listed, remove its directory under " + runtimePrefix + "Mods, or set \"<name> : 0\" in mods.txt and delete its enabled.txt. Then run the command again. mtpm does not change these files.")
+		"\nStop the server. For each mod listed, remove its directory, or set \"<name> : 0\" in mods.txt and delete its enabled.txt. To run one next to the package on purpose, add keep_replaced = [\"<name>\"] to that package's dependency table in the profile and run install. Then run the command again. mtpm does not change these files.")
 }

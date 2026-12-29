@@ -697,6 +697,7 @@ func (p *plan) reconcileShared(relative string, old []ownership.Claim, edits []s
 			changed = true
 		}
 		claim.SHA256 = ownership.Hash(edit.value)
+		claim.Spelling = edit.spelling
 		result = append(result, claim)
 	}
 	if changed {

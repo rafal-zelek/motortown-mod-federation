@@ -48,6 +48,9 @@ type Dependency struct {
 	Features    map[string]bool `toml:"features,omitempty"`
 	Config      map[string]any  `toml:"config,omitempty"`
 	Security    SecurityPolicy  `toml:"security,omitempty"`
+	// KeepReplaced names standalone mods the operator runs on purpose although
+	// the package replaces them.
+	KeepReplaced []string `toml:"keep_replaced,omitempty"`
 }
 type LockedRuntime struct {
 	VendorVersion string `toml:"vendor_version"`
@@ -56,6 +59,8 @@ type LockedRuntime struct {
 	Protocol      int    `toml:"protocol"`
 	HotReload     bool   `toml:"hot_reload"`
 	SHA256        string `toml:"sha256"`
+	// FilesSHA256 is the digest of what the runtime owns in the target.
+	FilesSHA256 string `toml:"files_sha256,omitempty"`
 }
 type Lock struct {
 	TrustPolicyRevision uint64          `toml:"trust_policy_revision,omitempty"`
@@ -87,6 +92,12 @@ type LockedPackage struct {
 	CompatibilityReason         string          `toml:"compatibility_reason"`
 	CompatibilityContractSHA256 string          `toml:"compatibility_contract_sha256"`
 	AcknowledgedFindings        []string        `toml:"acknowledged_findings,omitempty"`
+	// FilesSHA256 is the digest of what the package owns in the target, and
+	// Replaces the standalone mods refused next to it. A locked install checks
+	// the target against them without the release.
+	FilesSHA256  string   `toml:"files_sha256,omitempty"`
+	Replaces     []string `toml:"replaces,omitempty"`
+	KeepReplaced []string `toml:"keep_replaced,omitempty"`
 }
 type PackageManifest struct {
 	Schema                       string             `toml:"schema"`

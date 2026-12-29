@@ -151,6 +151,22 @@
             "items": {
               "type": "string"
             }
+          },
+          "files_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "replaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keep_replaced": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -195,6 +211,10 @@
           "minLength": 1
         },
         "vendor_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "files_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         }

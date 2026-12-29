@@ -60,14 +60,24 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if err != nil {
 			return err
 		}
-		if locked && p.lockBytes != nil {
-			if index.Verified != nil && s.TrustRevision < index.Verified.TrustRevision {
-				return fmt.Errorf("trust policy revision %d is below revision %d already used on this target", s.TrustRevision, index.Verified.TrustRevision)
+		state, err := loadState(p)
+		if err != nil {
+			return err
+		}
+		if s.TrustRevision < state.TrustRevision {
+			return fmt.Errorf("trust policy revision %d is below revision %d already used on this target", s.TrustRevision, state.TrustRevision)
+		}
+		if locked && edit == nil && p.lockBytes != nil {
+			if done, err := s.keepCurrent(p, tx, index, state); done || err != nil {
+				return err
 			}
-			if edit == nil {
-				if done, err := s.keepCurrent(p, tx, index); done || err != nil {
-					return err
-				}
+		}
+		// Recorded before the releases are checked: a policy that revokes a key
+		// must hold even when it makes this install fail.
+		if s.TrustRevision > state.TrustRevision {
+			state.TrustRevision = s.TrustRevision
+			if err := saveState(p, state); err != nil {
+				return err
 			}
 		}
 		var seed *github.Resolved
@@ -112,7 +122,21 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		// --locked installs from the lock and never writes it, so the profile
 		// files may be mounted read-only.
 		lock := p.lockBytes
-		if !locked {
+		digest := fileDigests(updated.Claims)
+		refresh := false
+		if locked {
+			expected, complete := lockedDigests(p.lock)
+			for id, want := range expected {
+				refresh = refresh || want != digest(id)
+			}
+			refresh = refresh || !complete
+		} else {
+			for i := range resolved.lock.Packages {
+				resolved.lock.Packages[i].FilesSHA256 = digest(resolved.lock.Packages[i].ID)
+			}
+			if resolved.lock.Runtime != nil {
+				resolved.lock.Runtime.FilesSHA256 = digest(runtimePackageID)
+			}
 			if lock, err = lockfile.Encode(resolved.lock); err != nil {
 				return err
 			}
@@ -127,7 +151,6 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		updated.ProjectPath = p.projectPath
 		updated.LockSHA256 = hash(lock)
 		updated.DesiredSHA256 = hash(p.desiredBytes)
-		updated.Verified = s.verification()
 		ownershipFile, err := indexFile(p.ownershipPath, updated)
 		if err != nil {
 			return err
@@ -141,8 +164,23 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if err := tx.EnsureDataDirs(runtimeMods(resolved.packages)); err != nil {
 			return err
 		}
+		// An install checked differently counts only once it is committed.
+		now := s.verification()
+		if state.Verified != nil && (now == nil || *state.Verified != *now) {
+			state.Verified = nil
+			if err := saveState(p, state); err != nil {
+				return err
+			}
+		}
 		if err := tx.Commit(append(metadata, ownershipFile)); err != nil {
 			return err
+		}
+		state.Verified = now
+		if err := saveState(p, state); err != nil {
+			return err
+		}
+		if refresh {
+			s.printf("Offline starts are off for this lock: %s\n", refreshLock)
 		}
 		s.reportRestart(p, restart)
 		return nil
@@ -338,14 +376,22 @@ func (s Service) Uninstall(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
-		// Nothing is installed now, whatever the profile and lock still say.
-		updated.Verified = nil
 		file, err := indexFile(p.ownershipPath, updated)
 		if err != nil {
 			return err
 		}
 		packageChanges, err := tx.HasPackageChanges()
 		if err != nil {
+			return err
+		}
+		// Nothing is installed now, whatever the profile and lock still say. The
+		// trust revision stays.
+		state, err := loadState(p)
+		if err != nil {
+			return err
+		}
+		state.Verified = nil
+		if err := saveState(p, state); err != nil {
 			return err
 		}
 		if err := tx.Commit([]install.MetadataFile{file}); err != nil {
