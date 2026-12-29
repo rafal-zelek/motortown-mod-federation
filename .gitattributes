@@ -1,0 +1,8 @@
+# Archive/config identities bind bytes. Keep text inputs stable across checkouts.
+* text=auto eol=lf
+*.zip binary
+*.dll binary
+*.exe binary
+*.pak binary
+*.sig binary
+*.seed binary
