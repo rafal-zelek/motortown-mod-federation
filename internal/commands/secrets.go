@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -127,6 +128,10 @@ func secretValue(reference string) ([]byte, error) {
 		}
 		data = []byte(value)
 	case "file":
+		if runtime.GOOS == "windows" && len(source) >= 4 && source[0] == '/' && source[2:4] == ":/" {
+			source = source[1:]
+		}
+		source = filepath.FromSlash(source)
 		if !filepath.IsAbs(source) {
 			return nil, errors.New("secret source requires an absolute file path")
 		}

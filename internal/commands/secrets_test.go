@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -25,9 +26,13 @@ func TestOperatorSecretsStayInTargetConfig(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte(`{"unchanged":9007199254740993,"auth":{"token":"old credential"}}`), 0644); err != nil {
 		t.Fatal(err)
 	}
+	fileReference := filepath.ToSlash(source)
+	if !strings.HasPrefix(fileReference, "/") {
+		fileReference = "/" + fileReference
+	}
 	desired := string(mustRead(t, project)) + "\n[secrets]\n" +
 		"\"settings.json#/auth/token\" = \"env:MTPM_TEST_TOKEN\"\n" +
-		"\"settings.json#/auth/file\" = " + quote("file:"+source) + "\n"
+		"\"settings.json#/auth/file\" = " + quote("file:"+fileReference) + "\n"
 	if err := os.WriteFile(project, []byte(desired), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +56,7 @@ func TestOperatorSecretsStayInTargetConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0077 != 0 {
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		t.Fatalf("secret destination mode %o exposes it to other users", info.Mode().Perm())
 	}
 	for _, location := range []string{project, filepath.Join(root, "server.lock"), filepath.Join(root, ".mtpm", "ownership.json")} {

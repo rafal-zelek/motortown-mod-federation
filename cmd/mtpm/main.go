@@ -138,16 +138,15 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 			svc.TrustRevision = keyring.PolicyRevision()
 			svc.Source = &github.Client{Keyring: keyring}
 		}
-		if *stdinVT {
+		if fromEnv := os.Getenv("MOTORTOWN_VT_API_KEY"); fromEnv != "" {
+			svc.VTKey = credentials.Secret(fromEnv)
+		} else if *stdinVT {
 			provided, err := credentials.ReadStdin(in)
 			if err != nil {
 				return err
 			}
 			svc.VTKey = provided
-		}
-		if fromEnv := os.Getenv("MOTORTOWN_VT_API_KEY"); fromEnv != "" {
-			svc.VTKey = credentials.Secret(fromEnv)
-		} else if !*stdinVT {
+		} else {
 			svc.VTKey, _, _ = credentials.Resolve(credentials.ServiceVT, "default")
 		}
 		defer clear(svc.VTKey)
