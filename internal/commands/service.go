@@ -26,6 +26,7 @@ import (
 type ReleaseSource interface {
 	Resolve(context.Context, resolver.SourceSelector, manifest.Target) (*github.Resolved, error)
 	ResolveTag(context.Context, resolver.SourceSelector, string) (*github.Resolved, error)
+	ResolveLocked(context.Context, resolver.SourceSelector, manifest.LockedPackage) (*github.Resolved, error)
 }
 
 type Service struct {

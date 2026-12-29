@@ -74,6 +74,14 @@ func newModRepository(t *testing.T) *modRepository {
 			return map[string]any{"id": i + 1, "tag_name": tag, "prerelease": strings.Contains(tag, "-rc."), "assets": assets,
 				"upload_url": m.server.URL + path + "/releases/" + id + "/assets{?name,label}"}
 		}
+		if file, ok := strings.CutPrefix(r.URL.Path, "/demo/mod/releases/download/"); ok {
+			for i, tag := range m.tags {
+				if file == tag+"/"+github.EnvelopeName {
+					_, _ = w.Write(m.files[strconv.Itoa(i+1)])
+					return
+				}
+			}
+		}
 		route := strings.TrimPrefix(r.URL.Path, path)
 		switch {
 		case route == "/releases":

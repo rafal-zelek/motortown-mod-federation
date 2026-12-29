@@ -101,7 +101,11 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				}
 				var fetchErr error
 				if pinned {
-					release, fetchErr = s.Source.ResolveTag(ctx, selection, pin.Release)
+					if locked {
+						release, fetchErr = s.Source.ResolveLocked(ctx, selection, pin)
+					} else {
+						release, fetchErr = s.Source.ResolveTag(ctx, selection, pin.Release)
+					}
 					// A commit dependency names its build, so only a rebuild replaces it.
 					if retiredKey(fetchErr) && p.project.Dependencies[request.ID].Commit == "" {
 						if locked {

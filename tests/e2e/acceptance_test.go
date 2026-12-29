@@ -44,6 +44,7 @@ type fixture struct {
 	mu       sync.Mutex
 	releases []published
 	assets   map[int][]byte
+	noAPI    func(string) // called for REST API requests when set
 }
 
 func (f *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +54,21 @@ func (f *fixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "" {
 		http.Error(w, "unexpected credential", 400)
 		return
+	}
+	if file, ok := strings.CutPrefix(r.URL.Path, "/rafal-zelek/motortown-mod-federation/releases/download/"); ok {
+		for _, rel := range f.releases {
+			for _, a := range rel.Assets {
+				if file == rel.Tag+"/"+a.Name {
+					w.Write(f.assets[a.ID])
+					return
+				}
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if f.noAPI != nil {
+		f.noAPI(r.URL.Path)
 	}
 	if strings.HasPrefix(p, "/assets/") {
 		id, _ := strconv.Atoi(strings.TrimPrefix(p, "/assets/"))
@@ -242,6 +258,19 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	if pin.Version != "1.0.0" || pin.SHA256 != root1.Artifacts[0].ArchiveSHA256 || pin.ReleaseManifestSHA256 == "" || pin.CompatibilityContractSHA256 == "" || pin.SignatureKey != k1.Keys[0].ID {
 		t.Fatalf("incomplete pins %#v", pin)
 	}
+	t.Run("locked install on a new server without the API", func(t *testing.T) {
+		p := profile(false)
+		write(t, p, read(t, project))
+		write(t, strings.TrimSuffix(p, ".toml")+".lock", read(t, lockPath))
+		reg.mu.Lock()
+		reg.noAPI = func(path string) { t.Errorf("REST API request: %s", path) }
+		reg.mu.Unlock()
+		defer func() { reg.mu.Lock(); reg.noAPI = nil; reg.mu.Unlock() }()
+		must(t, svc.Install(ctx, p, true))
+		if string(read(t, filepath.Join(filepath.Dir(p), "mtpm-example/README.txt"))) != "1.0.0" {
+			t.Fatal("installed bytes differ")
+		}
+	})
 	t.Run("strict and default compatibility policy", func(t *testing.T) {
 		strict := svc
 		strict.Strict = true

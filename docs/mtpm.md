@@ -366,6 +366,14 @@ either file.
 
 "No network" also means no check for new versions or new scan results.
 
+When `--locked` does need the network, it downloads the locked release files of a
+public repository directly. That needs no token and does not count against GitHub's
+hourly API limit. Private repositories and mods pinned to a commit still use the API.
+
+The signature, the key and all hashes are checked as always. Only commands without
+`--locked` also check that the release tag still points to the signed commit. A moved
+tag cannot change what `--locked` installs.
+
 A lock file from an older `mtpm` has no file hashes, so it always needs the
 network. Run `mtpm install` once to refresh it. An older `mtpm` cannot read the
 refreshed lock file.

@@ -49,6 +49,9 @@ func (s *snapshotSource) ResolveTag(ctx context.Context, source resolver.SourceS
 	source.Selector = s.commit
 	return s.Resolve(ctx, source, manifest.Target{})
 }
+func (s *snapshotSource) ResolveLocked(ctx context.Context, source resolver.SourceSelector, pin manifest.LockedPackage) (*github.Resolved, error) {
+	return s.ResolveTag(ctx, source, pin.Release)
+}
 func TestAddCommitRetainsSelectorWhenLockRemoved(t *testing.T) {
 	svc, _, project := newFixture(t)
 	snap := &snapshotSource{ReleaseSource: svc.Source, commit: strings.Repeat("a", 40)}

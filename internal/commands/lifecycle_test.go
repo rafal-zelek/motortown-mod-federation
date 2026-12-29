@@ -57,6 +57,17 @@ func (r *fixtureRegistry) ServeHTTP(out http.ResponseWriter, req *http.Request) 
 			return
 		}
 	}
+	if file, ok := strings.CutPrefix(req.URL.Path, "/publisher/repository/releases/download/"); ok {
+		for _, release := range r.releases {
+			for _, asset := range release.Assets {
+				if file == release.Tag+"/"+asset.Name {
+					r.downloads[asset.ID]++
+					out.Write(r.assets[asset.ID])
+					return
+				}
+			}
+		}
+	}
 	for _, release := range r.releases {
 		if path == "/tags/"+release.Tag {
 			json.NewEncoder(out).Encode(release)
