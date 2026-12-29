@@ -138,7 +138,8 @@ func (a *publishAPI) checkTag(ctx context.Context, root manifest.ReleaseRoot, al
 		SHA string `json:"sha"`
 	}
 	err := a.getJSON(ctx, "/commits/"+url.PathEscape("refs/tags/"+root.Tag), &commit)
-	if allowAbsent && errors.Is(err, publishStatusError(http.StatusNotFound)) {
+	// GitHub answers 422 "No commit found for SHA", not 404, for a ref that does not exist.
+	if allowAbsent && (errors.Is(err, publishStatusError(http.StatusNotFound)) || errors.Is(err, publishStatusError(http.StatusUnprocessableEntity))) {
 		return false, nil
 	}
 	if err != nil {
