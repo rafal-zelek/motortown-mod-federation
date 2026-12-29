@@ -118,7 +118,9 @@ func (s session) previousReleases(ctx context.Context, prefix string, want *semv
 				return nil, errors.New("missing GitHub release tag in release history")
 			}
 			raw, matches := strings.CutPrefix(r.Tag, prefix)
-			if r.Draft || r.Prerelease || !matches {
+			// GitHub's prerelease flag is not signed; the tag, which the signed
+			// root must match, decides the channel.
+			if r.Draft || !matches {
 				continue
 			}
 			version, err := semver.StrictNewVersion(raw)
@@ -132,7 +134,7 @@ func (s session) previousReleases(ctx context.Context, prefix string, want *semv
 			if version.GreaterThan(core) || want.Prerelease() != "" && version.Equal(core) {
 				return nil, fmt.Errorf("candidate %s predates published release %s", want, r.Tag)
 			}
-			if version.LessThan(core) && r.publishedPackageRelease() {
+			if version.LessThan(core) && r.publishedPackageRelease() && r.hasSignedFiles() {
 				previous = append(previous, r)
 			}
 		}
@@ -255,7 +257,7 @@ func (c *Client) selectPackageBaselines(ctx context.Context, s session, reposito
 		}
 		for _, r := range releases {
 			// GitHub's prerelease flag is not signed, so it never decides the channel.
-			if r.Draft || !r.publishedPackageRelease() || ownTag != "" && r.Tag == ownTag {
+			if r.Draft || !r.publishedPackageRelease() || !r.hasSignedFiles() || ownTag != "" && r.Tag == ownTag {
 				continue
 			}
 			rs := s

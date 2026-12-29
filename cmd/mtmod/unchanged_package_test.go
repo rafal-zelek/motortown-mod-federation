@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +15,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
+	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
 const unchangedRecipe = `[mod]
@@ -259,6 +265,34 @@ func TestUnchangedPackageAcrossProductReleases(t *testing.T) {
 func TestBundleAndPublishAcrossKeyRotation(t *testing.T) {
 	m := newModRepository(t)
 	first := m.release("v1.0.0", "key", "1.0.0")
+	service := func() commands.Service {
+		return commands.Service{Source: m.client, TrustRevision: m.keyring.Revision, RuntimeFiles: func(context.Context, string, string) (map[string][]byte, error) {
+			return map[string][]byte{"MotorTown/Binaries/Win64/ue4ss/UE4SS.dll": []byte("runtime fixture")}, nil
+		}}
+	}
+	server, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, lockPath := filepath.Join(server, "server.toml"), filepath.Join(server, "server.lock")
+	if err := commands.Init(project); err != nil {
+		t.Fatal(err)
+	}
+	source := resolver.SourceSelector{RepositoryURL: "https://github.com/demo/mod", Selector: "1.0.0"}
+	if err := service().Add(t.Context(), project, source, commands.Overrides{}); err != nil {
+		t.Fatal(err)
+	}
+	locked := func(tag string) {
+		t.Helper()
+		data, err := os.ReadFile(lockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock, err := lockfile.Decode(data)
+		if err != nil || len(lock.Packages) != 1 || lock.Packages[0].Release != tag || lock.Packages[0].SHA256 != first {
+			t.Fatalf("lock, expected %s with %s: %+v, %v", tag, first, lock.Packages, err)
+		}
+	}
 	m.addKey("next-key")
 	// Reusing the package under the new key keeps it available after revocation.
 	if got := m.release("v2.0.0", "next-key", "1.0.0"); got != first {
@@ -267,6 +301,28 @@ func TestBundleAndPublishAcrossKeyRotation(t *testing.T) {
 	m.keyring.Revision++
 	m.keyring.Keys[0].Status = signing.Revoked
 	m.saveKeyring()
+	for _, selector := range []string{"1.0.0", resolver.Latest, resolver.LatestCompatible} {
+		source.Selector = selector
+		resolved, err := m.client.Resolve(t.Context(), source, manifest.Target{Game: "MotorTown", ModLoaderVersion: runtime.Version})
+		if err != nil {
+			t.Fatalf("%s after revocation: %v", selector, err)
+		}
+		if resolved.Root.Tag != "v2.0.0" || resolved.Artifact.ArchiveSHA256 != first {
+			t.Fatalf("%s after revocation: %+v", selector, resolved.Root)
+		}
+		resolved.Close()
+	}
+	if err := service().Install(t.Context(), project, true); !errors.Is(err, signing.ErrRevokedKey) || !strings.Contains(err.Error(), "without --locked") {
+		t.Fatalf("locked install of a revoked release: %v", err)
+	}
+	locked("v1.0.0")
+	if err := service().Install(t.Context(), project, false); err != nil {
+		t.Fatalf("install after revocation: %v", err)
+	}
+	locked("v2.0.0")
+	if err := service().Install(t.Context(), project, true); err != nil {
+		t.Fatalf("locked install after revocation: %v", err)
+	}
 	if _, err := m.bundle("v3.0.0", "key"); err == nil || !strings.Contains(err.Error(), "not a currently active key") {
 		t.Fatalf("signed with a revoked key: %v", err)
 	}

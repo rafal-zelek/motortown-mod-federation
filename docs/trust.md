@@ -52,15 +52,18 @@ found in several releases resolves when their package ID, path, archive
 SHA-256 and package manifest SHA-256 all match. Resolution picks a stable
 product release before a prerelease, by the signed release version, then
 the oldest one, then orders by version text and tag. Every release in the
-search must pass signature verification, and differing contents stop
-resolution. A release tagged `federation-v<version>`, `v<version>` or
+search must have a valid signature by a key in the keyring, and differing
+contents stop resolution. Releases signed by a revoked or expired key are never
+installed; [Rotation and revocation](#rotation-and-revocation) describes how the
+search treats them. A release tagged `federation-v<version>`, `v<version>` or
 `<version>` after the requested package version is used directly, without
-the search.
+the search, unless its key is revoked or expired.
 
 Use a `federation-v<version>` tag for a signed release published alongside
 ordinary GitHub releases. Releases in the `federation-` namespace require
-both trust files. Ordinary tags participate in package resolution when
-they publish a detached release signature.
+both trust files; one with only some of them stops the search, and one with
+no Federation files at all is ignored. Ordinary tags participate in package
+resolution when they publish a detached release signature.
 
 Supply a signing key through `--key-file` on `mtmod` signing commands or
 `MTMOD_SIGNING_KEY_FILE`. The external file accepts exactly 32 raw Ed25519
@@ -101,7 +104,8 @@ To rotate a publisher key:
    the repository in the trusted keyring.
 3. Publish a release signed with the new key while the old key is still active.
    An unchanged package keeps its version and bytes with
-   `--previous-release auto`, and stays installable after the next step.
+   `--previous-release auto`, and stays installable after the next step. A
+   package version that no release carries under the new key does not.
 4. Increase the revision again, mark the old key `revoked` and distribute the
    keyring.
 
@@ -115,7 +119,9 @@ trusted policy revision in their lock and reject older local policies.
 Historical releases can still verify while their signing key is active and
 within its validity window. To revoke a key, increase the policy revision
 and mark its status `revoked`. Revocation applies to all releases signed by
-that key, including locked releases and roots signed before the change.
+that key, including locked releases and roots signed before the change. The same
+package bytes can still be installed from another release signed by a currently
+valid key.
 Distribution and protection of the keyring are operator responsibilities.
 
 When `mtmod` checks a new release against the published history, a release with a
@@ -127,9 +133,46 @@ currently valid key, and without one no contract comparison takes place. Keep
 retired keys in the keyring. A history release signed by a key missing from it,
 or with an invalid signature, stops publication.
 
-Discovery reports skipped revoked or expired releases when a trusted
-eligible release and package are both newer. A release must have an
-authentic root and a versioned tag to qualify for this skip. A corrupt
-signature, an unversioned tag with a revoked key, or a revoked newer
-release stops discovery. Exact and locked selection reject revoked and
-expired signatures.
+### Installing after a revocation
+
+`mtpm` installs a package only from a release whose signature is currently valid.
+A release with a valid signature by a revoked or expired key in the keyring only
+restricts the choice:
+
+- An exact version ignores the release if it does not carry that version, or
+  carries it with the same package ID, path, archive SHA-256 and package manifest
+  SHA-256 as the validly signed release. Different contents stop resolution. If
+  only such releases carry the version, it must be re-published under a current
+  key.
+- `latest` and `latest-compatible` skip the release if it has a versioned tag, and
+  each matching package in it is either older than the selected package or also
+  signed with identical contents by a current key. The product release with the
+  selected or identical package must be newer than the skipped one. Otherwise
+  discovery stops, because the release may hide a newer package.
+
+`add` and `update --check` report the skipped releases. Without a package path, a
+revoked release that has the requested version and several packages makes an exact
+version ambiguous; specify the path.
+
+When the release recorded in the lock is signed by a revoked or expired key:
+
+- `mtpm install` looks for a validly signed release with the package version,
+  path, size, archive hash and manifest hash from the lock. It prints a warning
+  and changes the package's `release`, `url`, `release_manifest_sha256` and
+  `signature_key` in the lock, and `asset` if the file is named differently.
+  Package hashes stay the same. The lock also records the current trust policy
+  revision, and findings signed into the new release are reviewed as usual.
+- `mtpm install --locked` fails and leaves the lock unchanged. Run `mtpm install`
+  without `--locked` to move it.
+- A dependency on a commit is not moved. Rebuild that commit under a current key.
+
+An unknown key, an invalid signature or a malformed release stops the search.
+
+Someone who holds a revoked key and can publish to the repository cannot get a
+package installed, but can block resolution. A release with a higher package
+version, or a newer product release, stops `latest` and `latest-compatible`. A
+release with different contents under an existing package version also stops that
+exact version, unless the first release found by a package version tag, in the
+order listed above, is validly signed. A lock that points to a validly signed release keeps working. Delete the hostile release to
+recover. Repository write access alone also allows deleting releases or marking
+them as prereleases, which hides them from `latest`.

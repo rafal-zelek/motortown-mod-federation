@@ -42,13 +42,21 @@ function Host:prepare(name, previous, token)
         end
         env[name] = copy
     end
-    env.load = function(chunk, name, mode)
-        return load(chunk, name, mode or "t", env)
+    -- Like stock Lua, an environment the caller passes is used even when it is
+    -- nil. Without one, chunks run in the mod environment.
+    local function chunkEnv(...)
+        if select("#", ...) > 0 then
+            return (...)
+        end
+        return env
     end
-    env.loadfile = function(path, mode)
+    env.load = function(chunk, name, mode, ...)
+        return load(chunk, name, mode or "t", chunkEnv(...))
+    end
+    env.loadfile = function(path, mode, ...)
         assert(type(path) == "string" and path:sub(1, #root + 1) == root .. "/", "loadfile outside mod root")
         assert(relative(path:sub(#root + 2)), "invalid mod file path")
-        return loadfile(path, mode or "t", env)
+        return loadfile(path, mode or "t", chunkEnv(...))
     end
     env.dofile = function(path)
         return assert(env.loadfile(path))()
@@ -78,8 +86,10 @@ function Host:prepare(name, previous, token)
         assert(not owner.loading or not owner.loading[module], "cyclic isolated require")
         owner.loading = owner.loading or {}
         owner.loading[module] = true
-        local chunk = assert(loadfile(root .. "/Scripts/" .. module .. ".lua", "t", env))
-        local result = chunk()
+        local path = root .. "/Scripts/" .. module .. ".lua"
+        local chunk = assert(loadfile(path, "t", env))
+        -- Stock require passes the module name and file to the chunk.
+        local result = chunk(module, path)
         owner.loading[module] = nil
         packageCopy.loaded[module] = result == nil and true or result
         return packageCopy.loaded[module]

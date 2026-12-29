@@ -56,15 +56,16 @@ func interchangeable(version string, candidates []candidate) error {
 	return nil
 }
 
-// newestCarrier is the highest product version signed with the selected package.
-// Rollback checks use it, not the older release chosen for download.
-func newestCarrier(candidates []candidate, selected *Resolved) *semver.Version {
-	newest, _ := semver.StrictNewVersion(selected.Root.Release)
+// newestCarrier is the highest product version among the validly signed releases
+// of these package bytes, or nil if there is none. Rollback checks use it, not
+// the older release chosen for download.
+func newestCarrier(candidates []candidate, artifact manifest.ReleaseArtifact) *semver.Version {
+	var newest *semver.Version
 	for _, item := range candidates {
-		if item.selectionError != nil || identityOf(item.artifact) != identityOf(selected.Artifact) {
+		if item.selectionError != nil || identityOf(item.artifact) != identityOf(artifact) {
 			continue
 		}
-		if version, err := semver.StrictNewVersion(item.root.Release); err == nil && version.GreaterThan(newest) {
+		if version, err := semver.StrictNewVersion(item.root.Release); err == nil && (newest == nil || version.GreaterThan(newest)) {
 			newest = version
 		}
 	}

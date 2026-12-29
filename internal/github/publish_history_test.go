@@ -451,3 +451,83 @@ func TestPublishReportsConflictOnSharedRelease(t *testing.T) {
 		t.Fatalf("competing release: %v", err)
 	}
 }
+
+// tags of the federation- namespace are signed releases even before their
+// assets exist, so the default publish mode must be able to fill an empty one.
+func TestPublishFillsEmptyFederationRelease(t *testing.T) {
+	h, c := newPublishHistory(t)
+	// An author's placeholders, one of them with unrelated assets only.
+	h.tags = append(h.tags, "federation-v9.0.0", "federation-v0.1.0")
+	h.assets["federation-v0.1.0"] = []asset{{ID: 700, Name: "companion.zip"}}
+	first := h.bundle(t, "1.10.0", "federation-v1.10.0", historyOldLoader, "one")
+	if result := h.publish(t, c, first); result.Status != "published" {
+		t.Fatalf("first release: %+v", result)
+	}
+	// The target's own Release may already carry unrelated assets.
+	next := h.bundle(t, "1.11.0", "federation-v1.11.0", historyOldLoader, "two")
+	h.assets["federation-v1.11.0"] = []asset{{ID: 701, Name: "companion.zip"}}
+	if result := h.publish(t, c, next); result.Status != "published" || h.uploads != 2 {
+		t.Fatalf("shared release: %+v, uploads %d", result, h.uploads)
+	}
+	// Signed history is still enforced, and so is the envelope already there.
+	h.reject(t, c, h.bundle(t, "1.12.0", "federation-v1.12.0", historyNarrow, "three"), "requires version 2.0.0")
+	h.reject(t, c, h.bundle(t, "1.11.0", "federation-v1.11.0", historyOldLoader, "changed"), "different bytes")
+
+	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "fixture-token")
+	// Bundling compares with the same history before anything is published.
+	tag, err := c.FetchPackageBaseline(t.Context(), fixtureRepository, "1.12.0", "test.core", "core", filepath.Join(t.TempDir(), "package"))
+	if err != nil || tag != "federation-v1.11.0" {
+		t.Fatalf("package baseline = %q, %v", tag, err)
+	}
+	// Product tags still bound the candidate version, empty or not, so the
+	// higher placeholder is renamed before asking for a product baseline.
+	h.tags[0] = "federation-v1.11.5"
+	tag, err = c.FetchBaseline(t.Context(), fixtureRepository, "federation-v", "1.12.0", filepath.Join(t.TempDir(), "product"))
+	if err != nil || tag != "federation-v1.11.0" {
+		t.Fatalf("baseline = %q, %v", tag, err)
+	}
+}
+
+func TestPublishFailsClosedOnUnreadableSignedAssets(t *testing.T) {
+	for name, assets := range map[string][]asset{
+		"root only":      {{ID: 700, Name: manifestAsset}},
+		"signature only": {{ID: 701, Name: signatureAsset}},
+		"invalid pair":   {{ID: 700, Name: manifestAsset}, {ID: 701, Name: signatureAsset}},
+		"envelope":       {{ID: 700, Name: EnvelopeName}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, own := range []bool{false, true} {
+				// A broken envelope on the target is a different envelope,
+				// which the comparison with the candidate rejects.
+				if own && name == "envelope" {
+					continue
+				}
+				h, c := newPublishHistory(t)
+				h.files[700], h.files[701] = []byte("not a root"), make([]byte, ed25519.SignatureSize)
+				next := h.bundle(t, "1.11.0", "federation-v1.11.0", historyOldLoader, "two")
+				broken := "federation-v1.11.0"
+				if !own {
+					broken = "federation-v1.0.0"
+					h.tags = append(h.tags, broken)
+				}
+				h.assets[broken] = assets
+				h.reject(t, c, next, "baseline "+broken)
+			}
+		})
+	}
+}
+
+func TestFetchBaselineIgnoresUnsignedPrereleaseFlag(t *testing.T) {
+	h, c := newPublishHistory(t)
+	h.publish(t, c, h.bundle(t, "1.10.0", "mods-v1.10.0", historyOldLoader, "one"))
+	// Anyone with write access can flip this flag; the signed root says stable.
+	h.flagged = map[string]bool{"mods-v1.10.0": true}
+	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "fixture-token")
+	baseline := filepath.Join(t.TempDir(), "baseline")
+	if _, err := c.FetchBaseline(t.Context(), fixtureRepository, "mods-v", "1.9.0", baseline); err == nil || !strings.Contains(err.Error(), "predates published release") {
+		t.Fatalf("older candidate: %v", err)
+	}
+	if tag, err := c.FetchBaseline(t.Context(), fixtureRepository, "mods-v", "1.11.0", baseline); err != nil || tag != "mods-v1.10.0" {
+		t.Fatalf("baseline = %q, %v", tag, err)
+	}
+}

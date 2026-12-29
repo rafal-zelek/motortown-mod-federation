@@ -98,9 +98,29 @@ func TestLatestCompatibleAndFederationFailure(t *testing.T) {
 		t.Fatalf("resolved version %s, expected older tested version", result.Package.Version)
 	}
 
-	f.releases["federation-v3.0.0"] = release{Tag: "federation-v3.0.0"}
-	if _, err := client.Resolve(t.Context(), source, manifest.Target{}); err == nil {
-		t.Fatal("expected failure on malformed federation release")
+	for _, name := range []string{manifestAsset, signatureAsset, EnvelopeName} {
+		f.releases["federation-v3.0.0"] = release{Tag: "federation-v3.0.0", Assets: []asset{{99999, name}}}
+		for _, selector := range []string{"2.5.0", resolver.Latest, resolver.LatestCompatible} {
+			source.Selector = selector
+			if _, err := client.Resolve(t.Context(), source, manifest.Target{}); err == nil || errors.Is(err, resolver.ErrPackageNotFound) {
+				t.Fatalf("%s beside a federation release with only %s: %v", selector, name, err)
+			}
+		}
+	}
+}
+
+func TestEmptyFederationReleaseIsIgnored(t *testing.T) {
+	f := newFixture(t)
+	f.signProduct("2.0.0", "1.0.0", "v2.0.0", true, "memory-bridge")
+	// Placeholders under the package version tag and a newer product tag.
+	for _, tag := range []string{"federation-v1.0.0", "federation-v3.0.0"} {
+		f.releases[tag] = release{Tag: tag}
+	}
+	for _, selector := range []string{"1.0.0", resolver.Latest, resolver.LatestCompatible} {
+		wantTag(t, f.client(), selector, "v2.0.0")
+	}
+	if _, err := f.client().ResolveTag(t.Context(), bridge("1.0.0"), "federation-v1.0.0"); err == nil {
+		t.Fatal("pinned placeholder resolved")
 	}
 }
 

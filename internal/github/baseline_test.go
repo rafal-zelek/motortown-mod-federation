@@ -46,7 +46,6 @@ func TestFetchBaselineAsVerifiedBundleInput(t *testing.T) {
 	f.releases["mods-v1.9.4"] = release{Tag: "mods-v1.9.4"}
 	f.releases["mods-v1.11.0"] = release{Tag: "mods-v1.11.0"} // exact candidate retry
 	f.releases["mods-v5.0.0"] = release{Tag: "mods-v5.0.0", Draft: true}
-	f.releases["mods-v4.0.0"] = release{Tag: "mods-v4.0.0", Prerelease: true}
 	f.releases["mods-v4.0.0-rc.2"] = release{Tag: "mods-v4.0.0-rc.2"}
 	f.releases["v7.0.0"] = release{Tag: "v7.0.0"}
 	work := t.TempDir()

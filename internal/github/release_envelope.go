@@ -16,6 +16,20 @@ func (r release) hasEnvelope() bool {
 	return false
 }
 
+// hasSignedFiles reports whether a Release carries anything history can verify.
+// A federation- tag alone, such as an author's empty placeholder or the Release
+// still waiting for its envelope, does not. Partial trust files do count, so
+// that reading them fails closed.
+func (r release) hasSignedFiles() bool {
+	for _, asset := range r.Assets {
+		switch asset.Name {
+		case EnvelopeName, manifestAsset, signatureAsset:
+			return true
+		}
+	}
+	return false
+}
+
 // releaseEnvelope returns a copy of the session reading files from the one
 // Federation asset. Call cleanup after all reads from that copy finish.
 func (s session) releaseEnvelope(ctx context.Context, r release) (session, func(), error) {
