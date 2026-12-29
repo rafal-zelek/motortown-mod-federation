@@ -45,6 +45,15 @@ binding mod is enabled; see [the runtime notes](../runtime/README.md). Set
 `MTMOD_UE4SS_ARCHIVE` to a local copy of the exact pinned UE4SS ZIP when the
 installer must avoid downloading it.
 
+`mtpm` loads UE4SS into the game through the `dwmapi.dll` proxy that it installs
+in `MotorTown/Binaries/Win64`. Under Wine or Proton the game process must be
+started with a DLL override for it, for example `WINEDLLOVERRIDES="dwmapi=n,b"`
+(add it to any overrides you already set). Without the override Wine loads its
+own `dwmapi` and no mod starts. An older hand-made UE4SS installation may have
+used another proxy name, such as `version.dll` or `xinput1_3.dll`. `mtpm` does
+not detect or remove those files, so delete that proxy yourself before the first
+start.
+
 A locked plan or reinstall is optional after `add`. Use the package path declared in the signed release. A bare repository URL
 works for single-package releases. `@latest` and `@latest-compatible` resolve
 to an exact version when adding. `--strict` blocks compatibility warnings.
@@ -53,10 +62,26 @@ validated against the package manifest.
 
 The lock defaults to `server.lock` beside `server.toml`. Preserve the desired
 file and lock together for routine deployment. To reinstall a previous
-resolution, pass the saved lock with `--lockfile` and run `install --locked`.
-This requires the historical release and an active trusted publisher key.
-The locked installation uses the lock's versions and configuration and
-preserves the desired file.
+resolution, restore the saved profile and lock together and run
+`install --locked`. This requires the historical release and an active trusted
+publisher key.
+
+`install --locked` installs exactly what the lock records and writes neither the
+profile nor the lock. It fails when they disagree: a direct dependency added or
+removed, or a different version, source, package path, asset, commit, feature or
+config value. Run `install` without `--locked` to move the lock to the profile.
+
+When nothing changed since the last successful install, `install --locked`
+prints `Installation is already current` and makes no network request. That
+requires the same profile and lock bytes, the same `mtpm` executable, the same
+keyring revision and `--strict` setting, every locked signing key still active
+and unexpired, and no file or setting owned by `mtpm` missing or modified (what
+`doctor` checks). The legacy and built-in mod checks still run, missing mod data
+directories are recreated and changed secret values are written. Anything else
+takes the normal path, which contacts GitHub (and VirusTotal when a key is set):
+it restores a missing owned file and refuses to overwrite a modified one. An
+unchanged installation is therefore not checked against new releases or new
+VirusTotal findings.
 
 Set `MOTORTOWN_TRUST_KEYRING` to avoid repeating the keyring option. For a
 private GitHub repository, use `mtpm auth github` or
@@ -134,6 +159,80 @@ discard a removed mod's data, delete `mtmod/data/<mod-id>` yourself.
 - `uninstall` removes eligible package-owned paths and preserves modified
   files and the profile. After uninstall, `prune` clears the generated
   lock and ownership index. Add `--profile` to remove the desired file too.
+
+## Running in a container or Kubernetes
+
+`docker/mtpm/Dockerfile` packages a released Linux binary. No workflow in this
+repository publishes the image. Build it from the release archives, whose
+checksums you have verified:
+
+```sh
+mkdir -p image
+for arch in amd64 arm64; do
+  tar -xzf "motortown-federation-linux-$arch.tar.gz" -O \
+    "motortown-federation-linux-$arch/mtpm" > "image/mtpm-$arch"
+done
+cp LICENSE image/
+docker buildx build --platform linux/amd64,linux/arm64 -f docker/mtpm/Dockerfile \
+  --build-arg VERSION="$VERSION" --build-arg REVISION="$(git rev-parse HEAD)" \
+  --tag "$MTPM_IMAGE" --push image
+```
+
+Run `mtpm` as an init container before the game container:
+
+```yaml
+initContainers:
+  - name: mtpm
+    image: registry.example/mtpm@sha256:<digest>
+    args: [install, --locked, --non-interactive, --file, /profile/server.toml,
+           --lockfile, /profile/server.lock, --keyring, /profile/keyring.json]
+    securityContext:
+      runAsUser: 1000 # the UID the game server runs as
+      runAsNonRoot: true
+      readOnlyRootFilesystem: true
+    volumeMounts:
+      - { name: profile, mountPath: /profile, readOnly: true }
+      - { name: game, mountPath: /game }
+      - { name: tmp, mountPath: /tmp }
+volumes:
+  - { name: tmp, emptyDir: {} }
+```
+
+- **Profile.** `target.root` must be the absolute path of the game volume
+  (`/game` above): a relative root resolves beside the profile. Keep the profile
+  path stable, because the installation records it. Create the lock beforehand
+  with `add` or `install` against a copy of the server; the lock does not contain
+  the root.
+- **User.** Use the game's UID. `<game-root>/.mtpm` must be owned by that UID with
+  no group or other permissions, and secret files are written with mode `0600`.
+  If Kubernetes applies `fsGroup` to the game volume, it adds group permissions
+  and `mtpm` then refuses `.mtpm`.
+- **Writable paths.** `<game-root>/.mtpm` (state and journal), `<game-root>/mtmod`,
+  `<game-root>/MotorTown/Binaries/Win64` (`dwmapi.dll` and `ue4ss/`), any other
+  path a package installs into, and the parents of those paths, where `mtpm`
+  stages replacements. The simplest setup is a game volume writable by that UID.
+  `/tmp` (or `TMPDIR`) holds downloaded packages and the runtime archive of about
+  21 MB. The profile mount can stay read-only with `--locked`.
+- **What is read from where.** `--locked` takes packages, versions, releases,
+  features and config from the lock and fails if the profile disagrees. The
+  target, secrets, security policy, `install` settings and the hot reload setting
+  come from the profile. Non-interactive runs need the
+  `security.acknowledge_findings` entries for any finding.
+- **Network.** None while the installation is current. Otherwise HTTPS to
+  `api.github.com` and GitHub's asset hosts (`*.githubusercontent.com`, and
+  `*.blob.core.windows.net` for CI artifacts), `github.com` for the first UE4SS
+  download unless `MTMOD_UE4SS_ARCHIVE` names a local copy, and
+  `www.virustotal.com` when a key is set.
+- **Credentials.** A public repository needs none. There is no credential store
+  in the image; pass `MOTORTOWN_GITHUB_TOKEN` or `MOTORTOWN_VT_API_KEY` in the
+  environment when needed.
+- **Stopped server.** The game must not be running while `mtpm` changes files;
+  `mtpm` does not check this. An init container ordering covers one pod only, so
+  make sure no other pod uses the volume (for a Deployment, use the `Recreate`
+  strategy).
+- **Interruption.** `SIGTERM` cancels the install like Ctrl-C. An interrupted
+  commit, including one killed outright, is rolled back by the next run.
+- **Wine.** Set the `dwmapi` DLL override described above on the game container.
 
 ## Package author
 

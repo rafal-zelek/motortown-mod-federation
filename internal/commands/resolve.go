@@ -59,6 +59,11 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if p.lockBytes == nil {
 				return errors.New("install --locked requires an existing lockfile")
 			}
+			if !findingsOnly {
+				if err := lockDisagreement(p.project, p.lock); err != nil {
+					return err
+				}
+			}
 			for _, pin := range p.lock.Packages {
 				requests = append(requests, resolver.DependencyRequest{ID: pin.ID, Version: pin.Version, Source: resolver.RepositoryName(pin.Source), Path: pin.PackagePath})
 			}
@@ -191,6 +196,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				values.Schema = release.ConfigSchema
 			}
 			if locked {
+				// A removed override shows only against the package defaults.
+				if declared, err := config.Digest(pkg, values); !findingsOnly && (err != nil || declared != pin.ConfigSHA256) {
+					return disagreement(pkg.ID + ": features or config differ")
+				}
 				values.Features, values.Values = pin.FeatureValues, pin.Config
 			}
 			effective, err := config.Resolve(pkg, values)
@@ -240,13 +249,6 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 					DependsOn: dependencies, CompatibilityStatus: string(rating.Status), CompatibilityReason: rating.Reason,
 					CompatibilityContractSHA256: contract, AcknowledgedFindings: acknowledged,
 				})
-			} else if accept {
-				for i := range result.lock.Packages {
-					if result.lock.Packages[i].ID == pkg.ID {
-						result.lock.Packages[i].AcknowledgedFindings = acknowledged
-						break
-					}
-				}
 			}
 			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
 		}
@@ -255,13 +257,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				return err
 			}
 		}
-		if err := s.resolveRuntime(ctx, p, locked, needsRuntime, &result); err != nil {
-			return err
-		}
-		if locked && accept {
-			result.lock.TrustPolicyRevision = s.TrustRevision
-		}
-		return nil
+		return s.resolveRuntime(ctx, p, locked, needsRuntime, &result)
 	}
 	err := run()
 	return result, cleanup, err

@@ -169,6 +169,7 @@ func TestLockMovesFromRetiredReleaseToSameBytes(t *testing.T) {
 			if !reflect.DeepEqual(old, moved) {
 				t.Fatalf("lock changed beyond its source:\n%+v\n%+v", old, moved)
 			}
+			forgetVerification(t, project)
 			if err := svc.Install(t.Context(), project, true); err != nil {
 				t.Fatalf("locked install after the move: %v", err)
 			}
@@ -180,6 +181,7 @@ func TestLockMovesFromRetiredReleaseToSameBytes(t *testing.T) {
 			carryAs(t, registry, "1.2.0", 1, retired)
 			carryAs(t, registry, "1.3.0", 4, retired)
 			for _, locked := range []bool{true, false} {
+				forgetVerification(t, project)
 				if err := svc.Install(t.Context(), project, locked); err != nil {
 					t.Fatalf("install locked=%v beside hostile releases: %v", locked, err)
 				}

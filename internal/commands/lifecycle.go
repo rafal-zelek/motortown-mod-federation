@@ -60,6 +60,16 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if err != nil {
 			return err
 		}
+		if locked && p.lockBytes != nil {
+			if index.Verified != nil && s.TrustRevision < index.Verified.TrustRevision {
+				return fmt.Errorf("trust policy revision %d is below revision %d already used on this target", s.TrustRevision, index.Verified.TrustRevision)
+			}
+			if edit == nil {
+				if done, err := s.keepCurrent(p, tx, index); done || err != nil {
+					return err
+				}
+			}
+		}
 		var seed *github.Resolved
 		if edit != nil {
 			seed, err = edit(p)
@@ -99,29 +109,25 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 				metadata = append(metadata, install.MetadataFile{Path: p.projectPath, Data: desired, ExpectedSHA256: &expected})
 			}
 		}
-		lock, err := lockfile.Encode(resolved.lock)
-		if err != nil {
-			return err
-		}
-		if locked {
-			oldCanonical, err := lockfile.Encode(p.lock)
-			if err != nil {
+		// --locked installs from the lock and never writes it, so the profile
+		// files may be mounted read-only.
+		lock := p.lockBytes
+		if !locked {
+			if lock, err = lockfile.Encode(resolved.lock); err != nil {
 				return err
 			}
-			if bytes.Equal(lock, oldCanonical) {
-				lock = p.lockBytes
+			if !bytes.Equal(lock, p.lockBytes) {
+				var expected string
+				if p.lockBytes != nil {
+					expected = hash(p.lockBytes)
+				}
+				metadata = append(metadata, install.MetadataFile{Path: p.lockPath, Data: lock, ExpectedSHA256: &expected})
 			}
-		}
-		if !bytes.Equal(lock, p.lockBytes) {
-			var expected string
-			if p.lockBytes != nil {
-				expected = hash(p.lockBytes)
-			}
-			metadata = append(metadata, install.MetadataFile{Path: p.lockPath, Data: lock, ExpectedSHA256: &expected})
 		}
 		updated.ProjectPath = p.projectPath
 		updated.LockSHA256 = hash(lock)
 		updated.DesiredSHA256 = hash(p.desiredBytes)
+		updated.Verified = s.verification()
 		ownershipFile, err := indexFile(p.ownershipPath, updated)
 		if err != nil {
 			return err
@@ -332,6 +338,8 @@ func (s Service) Uninstall(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
+		// Nothing is installed now, whatever the profile and lock still say.
+		updated.Verified = nil
 		file, err := indexFile(p.ownershipPath, updated)
 		if err != nil {
 			return err

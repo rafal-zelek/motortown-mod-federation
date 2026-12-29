@@ -114,7 +114,9 @@ earlier package can then be reused, so raise `[mod].version`.
 
 `mtmod` writes the current `policyRevision` into each signed root. Verification accepts policy revisions from that key's
 introduction through the current keyring revision. Projects record the
-trusted policy revision in their lock and reject older local policies.
+trusted policy revision in their lock and reject older local policies. `install --locked` does not write the lock. It records the
+revision in the target's `.mtpm` state instead, rejects an older keyring there,
+and verifies the releases again when the revision changes.
 
 Historical releases can still verify while their signing key is active and
 within its validity window. To revoke a key, increase the policy revision
