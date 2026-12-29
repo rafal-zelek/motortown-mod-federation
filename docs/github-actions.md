@@ -89,6 +89,7 @@ run starts.
 | `input-artifact` | none | uploaded artifact with the mod's files; leave out with `promote-from` |
 | `recipe` | `creator-release.toml` | path of the recipe |
 | `create-release` | `false` | create the GitHub release if there is none |
+| `make-latest` | `true` | `false`: this release never becomes the repository's latest release |
 | `vt_lookup` | `false` | only look the files up on VirusTotal, never upload them; needs `VT_API_KEY` |
 
 | Secret | Meaning |
@@ -99,6 +100,14 @@ run starts.
 | --- | --- |
 | `tag` | tag of the bundle |
 | `artifact_id`, `artifact_digest` | the uploaded bundle, with its attestation if it has one |
+
+If the repository also releases an application whose updater reads the latest
+release, set `make-latest: false` in the job that calls the workflow:
+
+```yaml
+    with:
+      make-latest: false
+```
 
 `promote-from` must be on the default branch and must be a test release of the same
 version: `v1.2.3-rc.1` for `v1.2.3`.

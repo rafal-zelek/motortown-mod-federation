@@ -187,7 +187,7 @@ func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, 
 		return err
 	}
 	latest := "legacy"
-	if current.Prerelease {
+	if current.Prerelease || a.neverLatest {
 		latest = "false"
 	}
 	params := map[string]any{"draft": false, "make_latest": latest, "body": current.Body + "\n\n" + notes}
@@ -223,7 +223,8 @@ func scanNotes(directory string, root manifest.ReleaseRoot) (string, error) {
 }
 
 // addNotes appends the scan result to the notes of a published release, which
-// belong to the author, unless it is already there.
+// belong to the author, unless it is already there. With neverLatest it also
+// tells GitHub not to make that release the latest one.
 func (a *publishAPI) addNotes(ctx context.Context, release publishRelease, notes string) error {
 	endpoint := fmt.Sprintf("/releases/%d", release.ID)
 	var current publishRelease
@@ -233,18 +234,24 @@ func (a *publishAPI) addNotes(ctx context.Context, release publishRelease, notes
 	}
 	if err == nil {
 		// GitHub may store the notes with CRLF line ends.
+		params := map[string]any{}
 		body := strings.ReplaceAll(current.Body, "\r\n", "\n")
-		if strings.Contains("\n"+body+"\n", "\n"+notes+"\n") {
+		if !strings.Contains("\n"+body+"\n", "\n"+notes+"\n") {
+			if body = strings.TrimRight(body, "\n "); body != "" {
+				body += "\n\n"
+			}
+			params["body"] = body + notes
+		}
+		if a.neverLatest {
+			params["make_latest"] = "false"
+		}
+		if len(params) == 0 {
 			return nil
 		}
-		if body = strings.TrimRight(body, "\n "); body != "" {
-			body += "\n\n"
-		}
-		body += notes
-		err = a.writeJSON(ctx, http.MethodPatch, endpoint, map[string]any{"body": body}, &current, http.StatusOK)
+		err = a.writeJSON(ctx, http.MethodPatch, endpoint, params, &current, http.StatusOK)
 	}
 	if err != nil {
-		return fmt.Errorf("the package is published, but the VirusTotal line is missing from the notes of release %s; run publish again: %w", release.Tag, err)
+		return fmt.Errorf("the package is published, but the notes or latest setting of release %s could not be updated; run publish again: %w", release.Tag, err)
 	}
 	return nil
 }

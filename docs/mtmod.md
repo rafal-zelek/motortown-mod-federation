@@ -298,6 +298,8 @@ GitHub.
   missing or wrong, it stops.
 - `--create-release` makes the tag and the release. Without it the release must
   already exist, with its tag on the same commit.
+- `--make-latest=false` stops the release from becoming the repository's latest
+  release. The default is `true`.
 - If it fails halfway, run `publish` again with the same `dist`.
 - `publish` uploads one file, `mtmod-federation.zip`.
 - It adds a line to the release notes: the [VirusTotal](#virustotal) result with its

@@ -32,6 +32,10 @@ on:
         description: Create the GitHub Release if it does not exist
         type: boolean
         default: false
+      make-latest:
+        description: "false: this release never becomes the repository's latest release"
+        type: boolean
+        default: true
       vt_lookup:
         description: Only look files up on VirusTotal by hash, never upload them
         type: boolean
@@ -428,9 +432,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CREATE_RELEASE: ${{ inputs.create-release }}
+          MAKE_LATEST: ${{ inputs.make-latest }}
         run: |
           set -euo pipefail
           args=()
           [[ "$CREATE_RELEASE" != true ]] || args+=(--create-release)
+          [[ "$MAKE_LATEST" != false ]] || args+=(--make-latest=false)
           "$RUNNER_TEMP/mtmod" publish "$RUNNER_TEMP/federation-publish" --to github \
             ${args[@]+"${args[@]}"}

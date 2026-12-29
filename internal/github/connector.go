@@ -32,6 +32,8 @@ type Client struct {
 	Credentials credentialStore
 	// Trust verifies the attestation of every release that is read.
 	Trust *attest.Verifier
+	// NeverLatest stops publish from making a release the repository's latest one.
+	NeverLatest bool
 }
 
 type Resolved struct {

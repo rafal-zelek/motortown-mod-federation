@@ -278,6 +278,7 @@ type publishAPI struct {
 	client            *http.Client
 	base, repo, token string
 	origin            *url.URL
+	neverLatest       bool
 }
 
 func newPublishAPI(c *Client, repository string) (*publishAPI, error) {
@@ -306,7 +307,7 @@ func newPublishAPI(c *Client, repository string) (*publishAPI, error) {
 	copyClient := *client
 	copyClient.Jar = nil
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("GitHub publish API redirect refused") }
-	return &publishAPI{client: &copyClient, base: base, repo: strings.TrimPrefix(repository, "https://github.com/"), token: token, origin: origin}, nil
+	return &publishAPI{client: &copyClient, base: base, repo: strings.TrimPrefix(repository, "https://github.com/"), token: token, origin: origin, neverLatest: c.NeverLatest}, nil
 }
 
 func (a *publishAPI) get(ctx context.Context, endpoint, accept string) (io.ReadCloser, error) {
