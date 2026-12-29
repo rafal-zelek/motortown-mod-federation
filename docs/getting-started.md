@@ -203,9 +203,31 @@ discard a removed mod's data, delete `mtmod/data/<mod-id>` yourself.
 
 ## Running in a container or Kubernetes
 
-`docker/mtpm/Dockerfile` packages a released Linux binary. No workflow in this
-repository publishes the image. Build it from the release archives, whose
-checksums you have verified:
+Each tagged release publishes two multi-arch (`linux/amd64`, `linux/arm64`)
+images that contain the same binaries as its Linux archives:
+
+- `ghcr.io/rafal-zelek/motortown-mod-federation/mtpm`, for server operators;
+- `ghcr.io/rafal-zelek/motortown-mod-federation/mtmod`, for mod authors' CI.
+
+The image tag is the release tag, such as `v0.0.1-rc.3`. `latest` exists only
+once there has been a release without a prerelease suffix. Pin by digest: the
+release's `IMAGES` file, also covered by `SHA256SUMS`, has one
+`name:tag@sha256:digest` line per image. Both images and the release archives
+carry build provenance, which the GitHub CLI checks:
+
+```sh
+gh attestation verify "oci://ghcr.io/rafal-zelek/motortown-mod-federation/mtpm@sha256:<digest>" \
+  --repo rafal-zelek/motortown-mod-federation
+gh attestation verify motortown-federation-linux-amd64.tar.gz \
+  --repo rafal-zelek/motortown-mod-federation
+```
+
+Maintainer note: GHCR can create a new package as private. After the first
+publication, check each package's settings and set its visibility to public once,
+or anonymous pulls fail.
+
+To build an image yourself, use the release archives, whose checksums you have
+verified, and the release's source checkout:
 
 ```sh
 mkdir -p image
@@ -224,7 +246,7 @@ Run `mtpm` as an init container before the game container:
 ```yaml
 initContainers:
   - name: mtpm
-    image: registry.example/mtpm@sha256:<digest>
+    image: ghcr.io/rafal-zelek/motortown-mod-federation/mtpm@sha256:<digest>
     args: [install, --locked, --non-interactive, --file, /profile/server.toml,
            --lockfile, /profile/server.lock, --keyring, /profile/keyring.json]
     securityContext:
@@ -319,7 +341,9 @@ timestamps.
 
 ### CI and production
 
-Use a released `mtmod` binary or pin an image containing the same CLI by digest.
+Use a released `mtmod` binary, or the
+`ghcr.io/rafal-zelek/motortown-mod-federation/mtmod` image pinned by digest (from
+the release's `IMAGES` file).
 A build or pull request can bundle the checkout with `mtmod bundle ./dist --snapshot`.
 Add `--unsigned` where no signing key is available, such as a fork pull request.
 The snapshot uses `ci-<commit>` as its tag and incorporates the commit into the
@@ -354,7 +378,8 @@ in a separate networked job, use `mtmod release baseline --keyring keyring.json
 leaves the destination uncreated. On a source export, pass the immutable
 checkout SHA with `--commit`.
 
-The same bundle command works in the creator image with the checkout
+The same bundle command works in the creator image (set `MTMOD_IMAGE` to the
+pinned reference above) with the checkout
 mounted at `/work`. For example, an offline smoke test can run with networking
 disabled. Run with the local UID and GID so the output belongs to the caller.
 
