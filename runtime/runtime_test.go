@@ -6,26 +6,23 @@ import (
 	"testing"
 )
 
-func TestProfilesKeepDevelopmentCodeOutOfProduction(t *testing.T) {
-	prod, err := Files("prod")
+func TestReloadCodeShipsOnlyWithHotReload(t *testing.T) {
+	off, err := Files(false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev, err := Files("dev")
+	on, err := Files(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	prefix := "Mods/MTModHost/Scripts/"
-	for _, name := range []string{"dev.lua", "native-dev.lua"} {
-		if _, ok := prod[prefix+name]; ok {
-			t.Fatalf("production contains %s", name)
+	for _, name := range []string{"dev.lua", "native-reload.lua"} {
+		if _, ok := off[prefix+name]; ok {
+			t.Fatalf("hot_reload = false contains %s", name)
 		}
-		if _, ok := dev[prefix+name]; !ok {
-			t.Fatalf("development missing %s", name)
+		if _, ok := on[prefix+name]; !ok {
+			t.Fatalf("hot_reload = true is missing %s", name)
 		}
-	}
-	if _, err := Files("unknown"); err == nil {
-		t.Fatal("unknown profile accepted")
 	}
 }
 

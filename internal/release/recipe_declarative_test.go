@@ -151,6 +151,8 @@ func TestDeclarativeRecipeRejectsInvalidInputs(t *testing.T) {
 		{"Scripts/main.lua", "Scripts", "match a regular build input exactly"},
 		{"Scripts/main.lua", "../main.lua", "entrypoints.lua"},
 		{"Scripts/main.lua", "", "entrypoints.lua"},
+		{"lua = \"Scripts/main.lua\"\n", "", "entrypoints.lua: required"},
+		{"Scripts/main.lua", ".hidden/main.lua", "starting with a dot"},
 		{"default = false", "default = 0", "creator recipe"},
 		{"default = false", "typo = false", "creator recipe"},
 		{"default = 0.1", "default = 1.1", "validate config"},

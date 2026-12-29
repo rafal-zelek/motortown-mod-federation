@@ -176,6 +176,7 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 	previous := flags.String("previous", "", "previous package manifest")
 	key := flags.String("key-file", "", "external Ed25519 signing key")
 	recipe := recipeFlagsWithPrevious(flags, "previous signed release directory, or auto for GitHub discovery (use ./auto for a directory named auto)")
+	unsigned := flags.Bool("unsigned", false, "bundle without signing; without it a signing key is required")
 	flags.BoolVar(&recipe.Snapshot, "snapshot", false, "derive snapshot version and tag from the source commit")
 	fromCandidate := flags.String("from-candidate", "", "verified published RC tag supplying the exact build inputs")
 	positional, err := parse(flags, args)
@@ -183,13 +184,13 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 		return err
 	}
 	if (len(positional) != 1 && *fromCandidate == "") || (len(positional) != 0 && *fromCandidate != "") {
-		return fmt.Errorf("usage: mtmod bundle [DIR | --from-candidate RC_TAG] [--file SPEC] [--output DIR] [--previous-release auto|DIR]")
+		return fmt.Errorf("usage: mtmod bundle [DIR | --from-candidate RC_TAG] [--file SPEC] [--output DIR] [--previous-release auto|DIR] [--unsigned]")
 	}
 	input := ""
 	if len(positional) == 1 {
 		input = positional[0]
 	}
-	options := release.BundleOptions{OutputDir: *output, Previous: *previous, KeyFile: *key}
+	options := release.BundleOptions{OutputDir: *output, Previous: *previous, KeyFile: *key, Unsigned: *unsigned}
 	recipe.KeyFile = *key
 	recipe.OutputDir = *output
 	if err := resolveBundleChannel(*filename, recipe); err != nil {

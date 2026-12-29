@@ -23,6 +23,56 @@ import (
 const runtimePackageID = "mtmod.runtime"
 const runtimePrefix = "MotorTown/Binaries/Win64/ue4ss/"
 
+// Built-in UE4SS mods that add a console, or cheat or dump commands. mtpm never
+// installs them; an operator may have added them by hand. BPModLoaderMod is
+// allowed: it is the ordinary way to load Blueprint mods.
+var debugMods = []string{"CheatManagerEnablerMod", "ConsoleCommandsMod", "ConsoleEnablerMod", "Keybinds"}
+
+// rejectDebugMods refuses an install while UE4SS would start one of debugMods,
+// through mods.txt or an enabled.txt marker.
+func rejectDebugMods(root string) error {
+	read := func(name string) ([]byte, bool, error) {
+		filename, err := ownership.SafePath(root, runtimePrefix+"Mods/"+name)
+		if err != nil {
+			return nil, false, err
+		}
+		info, err := os.Stat(filename)
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return nil, false, fmt.Errorf("%s must be a regular file no larger than 1 MiB", filepath.ToSlash(filename))
+		}
+		data, err := os.ReadFile(filename)
+		return data, true, err
+	}
+	registrations, _, err := read("mods.txt")
+	if err != nil {
+		return err
+	}
+	for _, mod := range debugMods {
+		for _, line := range strings.Split(strings.TrimPrefix(string(registrations), "\ufeff"), "\n") {
+			// UE4SS skips lines containing ';' and ignores spaces.
+			if strings.Contains(line, ";") {
+				continue
+			}
+			fields := strings.Split(strings.ReplaceAll(strings.TrimSpace(line), " ", ""), ":")
+			if len(fields) > 1 && strings.EqualFold(fields[0], mod) && strings.HasPrefix(fields[len(fields)-1], "1") {
+				return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s enabled in mods.txt; set it to %s : 0", mod, mod)
+			}
+		}
+		if _, exists, err := read(mod + "/enabled.txt"); err != nil {
+			return err
+		} else if exists {
+			return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s; remove %sMods/%s/enabled.txt", mod, runtimePrefix, mod)
+		}
+	}
+	return nil
+}
+
 func proposedRuntimeTarget(target manifest.Target) manifest.Target {
 	if target.ModLoaderVersion == "" {
 		target.ModLoaderVersion = runtime.Version
@@ -38,15 +88,9 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 		result.lock.Runtime = nil
 		return nil
 	}
-	flavor := "prod"
-	if p.project.Runtime.Dev {
-		flavor = "dev"
-	}
-	if flavor == "prod" {
-		return errors.New("production runtime is unavailable: stock UE4SS includes reload and development APIs; no verified reload-free runtime artifact is configured. Set [runtime] dev = true only when you want the development runtime")
-	}
-	if locked && (p.lock.Runtime == nil || p.lock.Runtime.Version != runtime.Version || p.lock.Runtime.Protocol != runtime.Protocol || p.lock.Runtime.Flavor != flavor || p.lock.Target.ModLoaderVersion != runtime.Version) {
-		return errors.New("bundled runtime version, protocol or flavor differs from lock; regenerate the lock with install")
+	hotReload := p.project.Runtime.HotReload
+	if locked && (p.lock.Runtime == nil || p.lock.Runtime.Version != runtime.Version || p.lock.Runtime.Protocol != runtime.Protocol || p.lock.Runtime.HotReload != hotReload || p.lock.Target.ModLoaderVersion != runtime.Version) {
+		return errors.New("bundled runtime version, protocol or hot_reload setting differs from lock; regenerate the lock with install")
 	}
 	registrationPath, err := ownership.SafePath(p.target.Root, runtimePrefix+"Mods/mods.txt")
 	if err != nil {
@@ -67,17 +111,20 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if err := rejectDebugMods(p.target.Root); err != nil {
+		return err
+	}
 	provider := s.RuntimeFiles
 	if provider == nil {
 		provider = runtimevendor.Files
 	}
-	files, err := provider(ctx, flavor, p.target.Root, os.Getenv("MTMOD_UE4SS_ARCHIVE"))
+	files, err := provider(ctx, p.target.Root, os.Getenv("MTMOD_UE4SS_ARCHIVE"))
 	if err != nil {
 		return err
 	}
 	// The provider may reuse internal maps; never mutate it while adding the host.
 	files = maps.Clone(files)
-	host, err := runtime.Files(flavor)
+	host, err := runtime.Files(hotReload)
 	if err != nil {
 		return err
 	}
@@ -127,10 +174,13 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	delete(files, runtimePrefix+"Mods/mods.txt")
 	delete(files, runtimePrefix+"UE4SS-settings.ini")
 	files["runtime-config/mods.txt"] = []byte("MTModHost : 1\n")
-	files["runtime-config/settings.ini"] = []byte("[General]\nEnableHotReloadSystem = 0\nEnableAutoReloadingLuaMods = 0\n[Debug]\nConsoleEnabled = 0\nGuiConsoleEnabled = 0\nGuiConsoleVisible = 0\n")
+	// UE4SS's own reload stays off with either hot_reload value: reload goes
+	// through the host. UE4SS 4.0.0 opens both consoles when the Debug keys are
+	// absent, so every switch is written explicitly.
+	files["runtime-config/settings.ini"] = []byte("[General]\nEnableHotReloadSystem = 0\nEnableAutoReloadingLuaMods = 0\nEnableDebugKeyBindings = 0\n[Debug]\nConsoleEnabled = 0\nGuiConsoleEnabled = 0\nGuiConsoleVisible = 0\n")
 	mappings := []manifest.ManagedPath{
 		{Source: "runtime-config/mods.txt", Target: runtimePrefix + "Mods/mods.txt", Strategy: "owned-lines", Lines: []string{"MTModHost : 1"}},
-		{Source: "runtime-config/settings.ini", Target: runtimePrefix + "UE4SS-settings.ini", Strategy: "ini-keys", Keys: []string{"General.EnableHotReloadSystem", "General.EnableAutoReloadingLuaMods", "Debug.ConsoleEnabled", "Debug.GuiConsoleEnabled", "Debug.GuiConsoleVisible"}},
+		{Source: "runtime-config/settings.ini", Target: runtimePrefix + "UE4SS-settings.ini", Strategy: "ini-keys", Keys: []string{"General.EnableHotReloadSystem", "General.EnableAutoReloadingLuaMods", "General.EnableDebugKeyBindings", "Debug.ConsoleEnabled", "Debug.GuiConsoleEnabled", "Debug.GuiConsoleVisible"}},
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if strings.HasPrefix(name, "runtime-config/") {
@@ -183,7 +233,7 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 		return err
 	}
 	digest := manifest.SHA256(data)
-	pin := &manifest.LockedRuntime{Version: runtime.Version, Protocol: runtime.Protocol, Flavor: flavor, SHA256: digest, VendorVersion: runtimevendor.Version, VendorSHA256: runtimevendor.ArchiveSHA256}
+	pin := &manifest.LockedRuntime{Version: runtime.Version, Protocol: runtime.Protocol, HotReload: hotReload, SHA256: digest, VendorVersion: runtimevendor.Version, VendorSHA256: runtimevendor.ArchiveSHA256}
 	if locked && *p.lock.Runtime != *pin {
 		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock; regenerate the lock with install")
 	}
@@ -194,6 +244,11 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	result.runtimeArchive = filename
 	result.packages = append(result.packages, install.Package{Archive: verified})
 	result.lock.Runtime = pin
+	if hotReload {
+		s.printf("Hot reload is on (runtime.hot_reload = true): the host accepts local mtmod reload requests. UE4SS %s consoles and its own reload triggers stay disabled. Mods run with the server's full privileges.\n", runtimevendor.Version)
+	} else {
+		s.printf("Hot reload is off (runtime.hot_reload = false): official UE4SS %s with its reload triggers and consoles disabled by configuration. The reload code remains in the DLL, and mods run with the server's full privileges.\n", runtimevendor.Version)
+	}
 	ok = true
 	return nil
 }

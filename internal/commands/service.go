@@ -18,6 +18,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
@@ -27,7 +28,7 @@ type ReleaseSource interface {
 }
 
 type Service struct {
-	RuntimeFiles  func(context.Context, string, string, string) (map[string][]byte, error)
+	RuntimeFiles  func(context.Context, string, string) (map[string][]byte, error)
 	Source        ReleaseSource
 	VT            *vt.Client
 	VTKey         credentials.Secret
@@ -117,7 +118,13 @@ func (s Service) readLock(p *profile) error {
 
 func (s Service) printf(format string, args ...any) {
 	if s.Output != nil {
-		fmt.Fprintf(s.Output, format, args...)
+		// Arguments carry publisher-controlled text, which must not drive the terminal
+		// or forge extra lines.
+		line, newline := strings.CutSuffix(fmt.Sprintf(format, args...), "\n")
+		if line = termtext.Line(line); newline {
+			line += "\n"
+		}
+		io.WriteString(s.Output, line)
 	}
 }
 

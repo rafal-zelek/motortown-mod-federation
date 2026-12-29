@@ -229,6 +229,13 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) sign(version, tag string, tested bool, packages ...string) {
 	f.t.Helper()
+	f.signProduct(version, version, tag, tested, packages...)
+}
+
+// signProduct publishes package version inside an independently versioned
+// product release. Equal inputs give byte-identical package archives.
+func (f *fixture) signProduct(product, version, tag string, tested bool, packages ...string) {
+	f.t.Helper()
 	r := release{Tag: tag}
 	add := func(name string, data []byte) {
 		id := int64(len(f.files) + 1)
@@ -236,7 +243,7 @@ func (f *fixture) sign(version, tag string, tested bool, packages ...string) {
 		r.Assets = append(r.Assets, asset{ID: id, Name: name})
 	}
 	public := f.private.Public().(ed25519.PublicKey)
-	root := manifest.ReleaseRoot{Schema: 1, Release: version, Repository: fixtureRepository, Tag: tag,
+	root := manifest.ReleaseRoot{Schema: 1, Release: product, Repository: fixtureRepository, Tag: tag,
 		Commit: strings.Repeat("a", 40), Signature: &manifest.ReleaseSignature{Algorithm: "ed25519", KeyID: signing.KeyID(public), PolicyRevision: f.keyring.Revision}}
 	for _, name := range packages {
 		pkg := manifest.PackageManifest{Schema: "motortown/package/v1", ID: name, Version: version, Engine: manifest.Engine{Game: "motortown"},

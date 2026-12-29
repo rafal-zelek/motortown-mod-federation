@@ -47,6 +47,16 @@ SHA-256 before opening the ZIP. A locked install uses its exact tag and
 checks the recorded root and package digests. Downloaded archives live
 in per-operation temporary files.
 
+Later product releases may carry an unchanged package. An exact version
+found in several releases resolves when their package ID, path, archive
+SHA-256 and package manifest SHA-256 all match. Resolution picks a stable
+product release before a prerelease, by the signed release version, then
+the oldest one, then orders by version text and tag. Every release in the
+search must pass signature verification, and differing contents stop
+resolution. A release tagged `federation-v<version>`, `v<version>` or
+`<version>` after the requested package version is used directly, without
+the search.
+
 Use a `federation-v<version>` tag for a signed release published alongside
 ordinary GitHub releases. Releases in the `federation-` namespace require
 both trust files. Ordinary tags participate in package resolution when
@@ -80,10 +90,25 @@ previous key records and their introduction revisions. A revoked key
 cannot become active again. The authority may sign a policy that revokes
 all publisher keys.
 
-Publish a new trusted keyring through the same independent channel used for
-the initial policy. Add the new key with `introducedRevision` set to the revision that introduces it.
-Sign new releases with the new key and include the new `policyRevision` in
-their signed root. Verification accepts policy revisions from that key's
+To rotate a publisher key:
+
+1. Increase the policy revision and add the new key as `active`, with
+   `introducedRevision` set to that revision. Leave the old key `active`.
+   Distribute this keyring through the same independent channel used for the
+   initial policy.
+2. Give `mtmod` the new private key. A repository can have several active keys.
+   `mtmod` signs with the key it is given and requires that key to be active for
+   the repository in the trusted keyring.
+3. Publish a release signed with the new key while the old key is still active.
+   An unchanged package keeps its version and bytes with
+   `--previous-release auto`, and stays installable after the next step.
+4. Increase the revision again, mark the old key `revoked` and distribute the
+   keyring.
+
+If the old key is compromised, revoke it immediately and publish afterwards. No
+earlier package can then be reused, so raise `[mod].version`.
+
+`mtmod` writes the current `policyRevision` into each signed root. Verification accepts policy revisions from that key's
 introduction through the current keyring revision. Projects record the
 trusted policy revision in their lock and reject older local policies.
 
@@ -92,6 +117,15 @@ within its validity window. To revoke a key, increase the policy revision
 and mark its status `revoked`. Revocation applies to all releases signed by
 that key, including locked releases and roots signed before the change.
 Distribution and protection of the keyring are operator responsibilities.
+
+When `mtmod` checks a new release against the published history, a release with a
+valid signature by a revoked or expired key still counts in two ways. A new
+package version cannot be older than the stable versions it contains, and
+`publish` rejects different bytes under a version it already published. It is
+never the compatibility baseline: that is the newest release signed by a
+currently valid key, and without one no contract comparison takes place. Keep
+retired keys in the keyring. A history release signed by a key missing from it,
+or with an invalid signature, stops publication.
 
 Discovery reports skipped revoked or expired releases when a trusted
 eligible release and package are both newer. A release must have an

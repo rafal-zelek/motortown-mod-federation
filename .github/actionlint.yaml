@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not know the documented job.workflow_* context
+# properties yet. Remove this once a release does.
+paths:
+  .github/workflows/mod-release.yml:
+    ignore:
+      - 'property "workflow_(sha|repository)" is not defined in object type'

@@ -172,7 +172,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "dev": {
+        "hot_reload": {
           "type": "boolean"
         }
       }

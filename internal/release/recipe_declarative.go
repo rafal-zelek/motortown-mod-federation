@@ -83,6 +83,9 @@ func readDeclarativeRecipe(filename string, data []byte) (creatorRecipe, error) 
 		return recipe, fmt.Errorf("mod.name: expected a non-empty name")
 	case r.Mod.Target != "dedicated":
 		return recipe, fmt.Errorf("mod.target: expected dedicated")
+	case r.Entrypoints.Lua == nil:
+		// The runtime host always starts from Lua, which also loads any native library.
+		return recipe, fmt.Errorf("entrypoints.lua: required; add [entrypoints] with lua = \"Scripts/main.lua\" (a Lua file in the build)")
 	}
 	if err := archive.ValidatePath(r.Mod.ID); err != nil || strings.Contains(r.Mod.ID, "/") {
 		return recipe, fmt.Errorf("mod.id: invalid directory name %q", r.Mod.ID)
@@ -247,6 +250,10 @@ func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) err
 		}
 		if err := archive.ValidatePath(*entry.file); err != nil {
 			return fmt.Errorf("entrypoints.%s: %w", entry.field, err)
+		}
+		// Mirrors the path rules of runtime/lua/host.lua.
+		if strings.HasPrefix(*entry.file, ".") || strings.Contains(*entry.file, "/..") {
+			return fmt.Errorf("entrypoints.%s: %q must not use names starting with a dot", entry.field, *entry.file)
 		}
 		if !inputs.usedInput[*entry.file] {
 			return fmt.Errorf("entrypoints.%s: %q must match a regular build input exactly", entry.field, *entry.file)

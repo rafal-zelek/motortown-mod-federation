@@ -27,12 +27,23 @@ mtpm add https://github.com/owner/repository/package-path@1.2.3 \
   --file server.toml --keyring trusted.json
 ```
 
-For packages requiring the shared Federation loader, the pinned UE4SS runtime
-currently supports development installs. Set `[runtime]` with `dev = true`
-in the profile for a staging server. A production install requires a runtime
-build with verified reload-free behavior. Set `MTMOD_UE4SS_ARCHIVE` to a
-local copy of the exact pinned UE4SS ZIP when the staging installer must
-avoid downloading it.
+For packages requiring the shared Federation loader, `mtpm` also installs the
+hash-pinned official UE4SS 4.0.0 release. Hot reload is off by default: its
+triggers and the consoles are disabled by configuration, no reload poller is
+installed, and changes take effect on restart. The reload code is still present
+in the official DLL, and mods run with the server's full privileges. To allow
+`mtmod reload`, set this in the profile:
+
+```toml
+[runtime]
+hot_reload = true
+```
+
+After changing the value, run `mtpm install` without `--locked` and restart the
+server. Installation is refused while a UE4SS built-in console, cheat or key
+binding mod is enabled; see [the runtime notes](../runtime/README.md). Set
+`MTMOD_UE4SS_ARCHIVE` to a local copy of the exact pinned UE4SS ZIP when the
+installer must avoid downloading it.
 
 A locked plan or reinstall is optional after `add`. Use the package path declared in the signed release. A bare repository URL
 works for single-package releases. `@latest` and `@latest-compatible` resolve
@@ -98,12 +109,16 @@ directory's ACL on Windows. The settings remain after uninstall.
 Initialize once from the mod checkout and commit `creator-release.toml` alongside the source.
 
 ```sh
-mtmod release init --repository owner/my-mod --package-id owner.my-mod
-mtmod bundle ./dist
+mtmod release init --repository owner/my-mod --package-id owner.my-mod --lua Scripts/main.lua
+mtmod bundle ./dist --unsigned
 ```
 
-Use `--lua Scripts/main.lua` or `--native native/mod.dll` to declare entrypoints
-relative to the finished build. The repository option can be omitted for a
+A dedicated mod requires a Lua entrypoint, given with `--lua`. Add
+`--native native/mod.dll` to also declare a native library, which the Lua
+entrypoint loads. Both paths are relative to the finished build. `bundle`
+requires a signing key (`MTMOD_SIGNING_KEY_FILE`, `--key-file` or
+`MTMOD_SIGNING_KEY_PEM`) unless you pass `--unsigned` or the recipe sets
+`bundle.sign = "off"`. The repository option can be omitted for a
 GitHub `origin` in the checkout.
 
 Your existing build produces `dist/`. The recipe declares the package identity,
@@ -118,10 +133,13 @@ timestamps.
 
 Use a released `mtmod` binary or pin an image containing the same CLI by digest.
 A build or pull request can bundle the checkout with `mtmod bundle ./dist --snapshot`.
+Add `--unsigned` where no signing key is available, such as a fork pull request.
 The snapshot uses `ci-<commit>` as its tag and incorporates the commit into the
 package version. Set `--tag v1.4.0-rc.2` for a release candidate. This uses
 `1.4.0-rc.2` as the product release version and applies `-rc.2` to the package
-base version in `[mod]`. A bundle without a channel flag uses that base version
+base version in `[mod]`. With `--previous-release auto`, a mod that has not
+changed since its published stable version keeps that version and its exact
+bytes in the candidate; a changed mod needs a new `[mod]` version. A bundle without a channel flag uses that base version
 for both the package and release.
 
 Configure `MTMOD_SIGNING_KEY_FILE` with the path to an external private key and
@@ -136,7 +154,8 @@ mtmod bundle ./dist --previous-release auto
 
 The first release is detected automatically. Discovery or verification errors
 stop the build. Private repositories need a read-only `MOTORTOWN_GITHUB_TOKEN`
-for discovery. VirusTotal is disabled by default in the starter recipe.
+for discovery. A `[mod]` recipe uses the VirusTotal policy `if-available`: without a key the
+lookup is skipped, with one the ZIP can be uploaded. Set `off` to keep it local.
 `--vt lookup-only` allows hash lookups for the finished package ZIPs.
 
 For an offline signing job, use `--previous-release /path/to/verified/release`
@@ -153,7 +172,7 @@ disabled. Run with the local UID and GID so the output belongs to the caller.
 
 ```sh
 docker run --rm --network none --user "$(id -u):$(id -g)" \
-  -v "$PWD:/work" "$MTMOD_IMAGE" bundle ./dist
+  -v "$PWD:/work" "$MTMOD_IMAGE" bundle ./dist --unsigned
 ```
 
 ### Optional publication

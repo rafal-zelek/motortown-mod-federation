@@ -75,9 +75,10 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 		return PublishResult{}, err
 	}
 	// Runs at most once, and always before the first write to GitHub. Only an
-	// identical, already published envelope skips it.
+	// identical, already published envelope skips it. An upload is followed by
+	// one more check.
 	history := sync.OnceValue(func() error {
-		if err := c.checkPublishedHistory(ctx, api.token, verified); err != nil {
+		if err := c.checkPublishedHistory(ctx, api.token, verified, ""); err != nil {
 			return fmt.Errorf("refusing to publish: compare with previous signed releases: %w", err)
 		}
 		return nil
@@ -100,6 +101,15 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 		if err := api.uploadEnvelope(ctx, release, file); err != nil {
 			return PublishResult{}, err
 		}
+		// Another release may have been published since the first check. Assets
+		// are never deleted here, so the error names what is left on GitHub.
+		if err := c.checkPublishedHistory(ctx, api.token, verified, root.Tag); err != nil {
+			state := fmt.Sprintf("%s is already attached to the published release %s; delete that asset before retrying", EnvelopeName, root.Tag)
+			if release.Draft {
+				state = fmt.Sprintf("draft %s is left unpublished with its envelope; retry with the same signed bundle, or delete the draft before publishing another one", root.Tag)
+			}
+			return PublishResult{}, fmt.Errorf("published history check after upload: %w (%s)", err, state)
+		}
 	}
 	if release.Draft {
 		if err := api.finalizeDraft(ctx, release, root, sum); err != nil {
@@ -110,8 +120,9 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 }
 
 // checkPublishedHistory enforces for every package what bundle --previous-release
-// enforces, since a bundle may have been built without it.
-func (c *Client) checkPublishedHistory(ctx context.Context, token string, candidate fedrelease.Verified) error {
+// enforces, since a bundle may have been built without it. After an upload,
+// ownTag excludes the release that now carries the candidate itself.
+func (c *Client) checkPublishedHistory(ctx context.Context, token string, candidate fedrelease.Verified, ownTag string) error {
 	queries := make([]packageQuery, len(candidate.Root.Artifacts))
 	for i := range candidate.Root.Artifacts {
 		artifact := &candidate.Root.Artifacts[i]
@@ -127,7 +138,7 @@ func (c *Client) checkPublishedHistory(ctx context.Context, token string, candid
 	}
 	// Read history with the publishing credential, so private repositories work.
 	s.token = token
-	found, err := c.selectPackageBaselines(ctx, s, source.RepositoryURL, queries)
+	found, err := c.selectPackageBaselines(ctx, s, source.RepositoryURL, queries, ownTag)
 	if err != nil {
 		return err
 	}

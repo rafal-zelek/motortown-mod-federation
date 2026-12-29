@@ -20,7 +20,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
-func runtimeFixture(t *testing.T, dev bool) (Service, string) {
+func runtimeFixture(t *testing.T, hotReload bool) (Service, string) {
 	t.Helper()
 	svc, registry, project := newFixture(t)
 	registry.mu.Lock()
@@ -97,10 +97,10 @@ func runtimeFixture(t *testing.T, dev bool) (Service, string) {
 		registry.assets[sigID] = ed25519.Sign(ed25519.NewKeyFromSeed(make([]byte, 32)), raw)
 	}
 	registry.mu.Unlock()
-	svc.RuntimeFiles = func(context.Context, string, string, string) (map[string][]byte, error) {
+	svc.RuntimeFiles = func(context.Context, string, string) (map[string][]byte, error) {
 		return map[string][]byte{"MotorTown/Binaries/Win64/dwmapi.dll": []byte("verified vendor fixture"), runtimePrefix + "UE4SS.dll": []byte("verified runtime fixture")}, nil
 	}
-	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.Dev = dev })
+	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.HotReload = hotReload })
 	return svc, project
 }
 func editRuntimeProfile(t *testing.T, path string, edit func(*manifest.Project)) {
@@ -147,7 +147,7 @@ func TestRuntimeOwnedInstallLockedAndRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lock.Runtime == nil || lock.Runtime.Flavor != "dev" || lock.Runtime.Version != runtime.Version || lock.Target.ModLoaderVersion != runtime.Version {
+	if lock.Runtime == nil || !lock.Runtime.HotReload || lock.Runtime.Version != runtime.Version || lock.Target.ModLoaderVersion != runtime.Version {
 		t.Fatalf("bad runtime pin %+v", lock)
 	}
 	index, err := ownership.Load(dir + "/.mtpm/ownership.json")
@@ -201,31 +201,225 @@ func TestRuntimeOwnedInstallLockedAndRemove(t *testing.T) {
 	}
 }
 
-func TestRuntimeProductionAndVersionFailBeforeMutation(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		dev     bool
-		version string
-		want    string
-	}{{"production", false, "", "production runtime"}, {"version", true, "2.0.0", "differs from bundled"}} {
-		t.Run(test.name, func(t *testing.T) {
-			svc, project := runtimeFixture(t, test.dev)
-			if test.version != "" {
-				editRuntimeProfile(t, project, func(p *manifest.Project) { p.Target.ModLoaderVersion = test.version })
+func TestRuntimeVersionFailsBeforeMutation(t *testing.T) {
+	for _, hotReload := range []bool{false, true} {
+		svc, project := runtimeFixture(t, hotReload)
+		editRuntimeProfile(t, project, func(p *manifest.Project) { p.Target.ModLoaderVersion = "2.0.0" })
+		before := mustRead(t, project)
+		if err := addRuntimeFixture(t, svc, project); err == nil || !strings.Contains(err.Error(), "differs from bundled") {
+			t.Fatalf("version mismatch accepted: %v", err)
+		}
+		if !bytes.Equal(before, mustRead(t, project)) {
+			t.Fatal("failed add changed project")
+		}
+		if _, err := os.Stat(filepath.Dir(project) + "/MotorTown/Binaries/Win64/dwmapi.dll"); !os.IsNotExist(err) {
+			t.Fatal("failed add wrote runtime")
+		}
+	}
+}
+
+// checkRuntimeInstall asserts the installed UE4SS switches, host files and pin.
+func checkRuntimeInstall(t *testing.T, project string, hotReload bool) {
+	t.Helper()
+	dir := filepath.Dir(project)
+	settings := mustRead(t, filepath.Join(dir, filepath.FromSlash(runtimePrefix+"UE4SS-settings.ini")))
+	// UE4SS matches section and key names case-sensitively, so compare them exactly.
+	values := map[string]string{}
+	section := ""
+	for _, line := range strings.Split(string(settings), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = strings.Trim(line, "[]")
+		} else if key, value, ok := strings.Cut(line, "="); ok {
+			values[section+"."+strings.TrimSpace(key)] = strings.TrimSpace(value)
+		}
+	}
+	for _, key := range []string{"General.EnableHotReloadSystem", "General.EnableAutoReloadingLuaMods", "General.EnableDebugKeyBindings", "Debug.ConsoleEnabled", "Debug.GuiConsoleEnabled", "Debug.GuiConsoleVisible"} {
+		if values[key] != "0" {
+			t.Fatalf("%s is not off:\n%s", key, settings)
+		}
+	}
+	scripts := filepath.Join(dir, filepath.FromSlash(runtimePrefix+"Mods/MTModHost/Scripts"))
+	for _, name := range []string{"dev.lua", "native-reload.lua"} {
+		_, err := os.Stat(filepath.Join(scripts, name))
+		if hotReload && err != nil || !hotReload && !os.IsNotExist(err) {
+			t.Fatalf("hot_reload=%t has unexpected %s state: %v", hotReload, name, err)
+		}
+	}
+	hostFiles, err := runtime.Files(hotReload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(mustRead(t, filepath.Join(scripts, "main.lua")), hostFiles["Mods/MTModHost/Scripts/main.lua"]) {
+		t.Fatalf("hot_reload=%t entrypoint not installed", hotReload)
+	}
+	lock, err := lockfile.Decode(mustRead(t, strings.TrimSuffix(project, ".toml")+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock.Runtime == nil || lock.Runtime.HotReload != hotReload {
+		t.Fatalf("bad runtime pin %+v", lock.Runtime)
+	}
+}
+
+func TestRuntimeInstallWithoutHotReload(t *testing.T) {
+	svc, project := runtimeFixture(t, false)
+	var out bytes.Buffer
+	svc.Output = &out
+	if err := addRuntimeFixture(t, svc, project); err != nil {
+		t.Fatal(err)
+	}
+	checkRuntimeInstall(t, project, false)
+	for _, want := range []string{"Hot reload is off", "disabled by configuration", "reload code remains in the DLL"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("install output lacks %q: %s", want, out.String())
+		}
+	}
+	if err := svc.Install(t.Context(), project, true); err != nil {
+		t.Fatal(err)
+	}
+	// Turning an owned switch on by hand is reported, not silently accepted.
+	settings := filepath.Join(filepath.Dir(project), filepath.FromSlash(runtimePrefix+"UE4SS-settings.ini"))
+	edited := bytes.Replace(mustRead(t, settings), []byte("EnableHotReloadSystem= 0"), []byte("EnableHotReloadSystem= 1"), 1)
+	if err := os.WriteFile(settings, edited, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Install(t.Context(), project, false); err == nil || !strings.Contains(err.Error(), "modified setting") {
+		t.Fatalf("hand-enabled reload accepted: %v", err)
+	}
+}
+
+func TestRuntimeTogglesHotReload(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		t.Run(map[bool]string{true: "starting on", false: "starting off"}[first], func(t *testing.T) {
+			svc, project := runtimeFixture(t, first)
+			if err := addRuntimeFixture(t, svc, project); err != nil {
+				t.Fatal(err)
 			}
-			before := mustRead(t, project)
-			if err := addRuntimeFixture(t, svc, project); err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("expected %q got %v", test.want, err)
+			for _, next := range []bool{!first, first} {
+				editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.HotReload = next })
+				if err := svc.Install(t.Context(), project, true); err == nil {
+					t.Fatal("locked install changed hot_reload")
+				}
+				if err := svc.Install(t.Context(), project, false); err != nil {
+					t.Fatal(err)
+				}
+				checkRuntimeInstall(t, project, next)
 			}
-			if !bytes.Equal(before, mustRead(t, project)) {
-				t.Fatal("failed add changed project")
+		})
+	}
+}
+
+func TestRuntimeCorrectsMiscasedSettings(t *testing.T) {
+	svc, project := runtimeFixture(t, false)
+	settings := filepath.Join(filepath.Dir(project), filepath.FromSlash(runtimePrefix+"UE4SS-settings.ini"))
+	if err := os.MkdirAll(filepath.Dir(settings), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// UE4SS would ignore all of these and open its consoles.
+	if err := os.WriteFile(settings, []byte("[debug]\r\nconsoleenabled = 0\r\nGUICONSOLEENABLED = 1\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := addRuntimeFixture(t, svc, project); err != nil {
+		t.Fatal(err)
+	}
+	checkRuntimeInstall(t, project, false)
+}
+
+func TestRuntimeRefusesDebugMods(t *testing.T) {
+	for name, file := range map[string]struct {
+		path, content string
+		hotReload     bool
+	}{
+		"mods.txt":    {path: "Mods/mods.txt", content: "\ufeffConsoleEnablerMod : 1\r\n"},
+		"enabled.txt": {path: "Mods/Keybinds/enabled.txt", hotReload: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, project := runtimeFixture(t, file.hotReload)
+			dir := filepath.Dir(project)
+			target := filepath.Join(dir, filepath.FromSlash(runtimePrefix+file.path))
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				t.Fatal(err)
 			}
-			if _, err := os.Stat(filepath.Dir(project) + "/MotorTown/Binaries/Win64/dwmapi.dll"); !os.IsNotExist(err) {
+			if err := os.WriteFile(target, []byte(file.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := addRuntimeFixture(t, svc, project); err == nil || !strings.Contains(err.Error(), "built-in mod") {
+				t.Fatalf("debug mod accepted: %v", err)
+			}
+			if _, err := os.Stat(dir + "/MotorTown/Binaries/Win64/dwmapi.dll"); !os.IsNotExist(err) {
 				t.Fatal("failed add wrote runtime")
 			}
 		})
 	}
 }
+
+func TestRuntimeRejectsRemovedSettings(t *testing.T) {
+	svc, project := runtimeFixture(t, false)
+	if err := addRuntimeFixture(t, svc, project); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := strings.TrimSuffix(project, ".toml") + ".lock"
+	original, lock := mustRead(t, project), mustRead(t, lockPath)
+	for _, value := range []string{"true", "false"} {
+		data := bytes.Replace(original, []byte("[runtime]"), []byte("[runtime]\ndev = "+value), 1)
+		if bytes.Equal(data, original) {
+			data = append(bytes.Clone(original), []byte("\n[runtime]\ndev = "+value+"\n")...)
+		}
+		if err := os.WriteFile(project, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Install(t.Context(), project, false); err == nil || !strings.Contains(err.Error(), "hot_reload") {
+			t.Fatalf("dev = %s: %v", value, err)
+		}
+	}
+	if err := os.WriteFile(project, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := bytes.Replace(lock, []byte("hot_reload = false"), []byte("flavor = 'dev'"), 1)
+	if err := os.WriteFile(lockPath, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Install(t.Context(), project, false); err == nil || !strings.Contains(err.Error(), "delete the lockfile") {
+		t.Fatalf("old lock: %v", err)
+	}
+	// The advice in that message has to work on the existing installation.
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Install(t.Context(), project, false); err != nil {
+		t.Fatal(err)
+	}
+	checkRuntimeInstall(t, project, false)
+}
+
+func TestRuntimeInstallFromPinnedArchive(t *testing.T) {
+	archive := os.Getenv("MTMOD_UE4SS_TEST_ARCHIVE")
+	if archive == "" {
+		t.Skip("set MTMOD_UE4SS_TEST_ARCHIVE to the pinned official UE4SS archive")
+	}
+	t.Setenv("MTMOD_UE4SS_ARCHIVE", archive)
+	svc, project := runtimeFixture(t, false)
+	svc.RuntimeFiles = nil
+	if err := addRuntimeFixture(t, svc, project); err != nil {
+		t.Fatal(err)
+	}
+	checkRuntimeInstall(t, project, false)
+	dir := filepath.Dir(project)
+	if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(runtimePrefix+"UE4SS.dll"))); err != nil || info.Size() != 20713984 {
+		t.Fatalf("pinned DLL not installed: %v", err)
+	}
+	mods, err := os.ReadDir(filepath.Join(dir, filepath.FromSlash(runtimePrefix+"Mods")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range mods {
+		if entry.Name() != "MTModHost" && entry.Name() != "mods.txt" {
+			t.Fatalf("unexpected UE4SS mod installed: %s", entry.Name())
+		}
+	}
+}
+
 func TestRuntimeProtectsForeignAndModifiedFiles(t *testing.T) {
 	for _, foreign := range []bool{true, false} {
 		t.Run(map[bool]string{true: "foreign", false: "modified"}[foreign], func(t *testing.T) {
@@ -257,24 +451,6 @@ func TestRuntimeProtectsForeignAndModifiedFiles(t *testing.T) {
 				t.Fatal("operator file changed")
 			}
 		})
-	}
-}
-
-func TestRuntimeDevToUnavailableProdPreservesInstallation(t *testing.T) {
-	svc, project := runtimeFixture(t, true)
-	if err := addRuntimeFixture(t, svc, project); err != nil {
-		t.Fatal(err)
-	}
-	lockPath := strings.TrimSuffix(project, ".toml") + ".lock"
-	beforeLock := mustRead(t, lockPath)
-	hostPath := filepath.Join(filepath.Dir(project), filepath.FromSlash(runtimePrefix+"Mods/MTModHost/Scripts/dev.lua"))
-	beforeHost := mustRead(t, hostPath)
-	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.Dev = false })
-	if err := svc.Install(t.Context(), project, false); err == nil || !strings.Contains(err.Error(), "production runtime") {
-		t.Fatalf("invalid production switch: %v", err)
-	}
-	if !bytes.Equal(beforeLock, mustRead(t, lockPath)) || !bytes.Equal(beforeHost, mustRead(t, hostPath)) {
-		t.Fatal("failed flavor switch changed installed runtime")
 	}
 }
 

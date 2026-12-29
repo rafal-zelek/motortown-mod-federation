@@ -241,7 +241,7 @@ target="payload"
 		t.Fatal(err)
 	}
 	defer clean()
-	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec); err != nil {
+	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{Unsigned: true}); err != nil {
 		t.Fatal(err)
 	}
 	second, done, err := LoadCreatorRecipe(filename, input, opts)

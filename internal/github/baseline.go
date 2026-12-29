@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -37,19 +38,34 @@ func (c *Client) FetchBaseline(ctx context.Context, repository, prefix, version,
 	if err != nil {
 		return "", err
 	}
-	r, err := s.previousRelease(ctx, prefix, want)
-	if err != nil || r.Tag == "" {
+	previous, err := s.previousReleases(ctx, prefix, want)
+	if err != nil {
 		return "", err
 	}
+	for _, r := range previous {
+		tag, err := c.fetchBaseline(ctx, s, source.RepositoryURL, prefix, r, output)
+		// A retired signature is authentic but no longer a contract baseline.
+		// Its tag already bounded the candidate version.
+		var retired *retiredRelease
+		if errors.As(err, &retired) {
+			continue
+		}
+		return tag, err
+	}
+	return "", nil
+}
+
+func (c *Client) fetchBaseline(ctx context.Context, s session, repository, prefix string, r release, output string) (string, error) {
 	if r.hasEnvelope() {
 		var cleanup func()
+		var err error
 		s, cleanup, err = s.releaseEnvelope(ctx, r)
 		if err != nil {
 			return "", fmt.Errorf("baseline %s: %w", r.Tag, err)
 		}
 		defer cleanup()
 	}
-	signed, err := c.readSignedRoot(ctx, s, source.RepositoryURL, r)
+	signed, err := c.readSignedRoot(ctx, s, repository, r)
 	if err != nil {
 		return "", fmt.Errorf("baseline %s: %w", r.Tag, err)
 	}
@@ -80,22 +96,26 @@ func (c *Client) FetchBaseline(ctx context.Context, repository, prefix, version,
 	return r.Tag, nil
 }
 
-func (s session) previousRelease(ctx context.Context, prefix string, want *semver.Version) (release, error) {
+// previousReleases returns the published stable predecessors, newest first.
+func (s session) previousReleases(ctx context.Context, prefix string, want *semver.Version) ([]release, error) {
 	const pageSize = 100
-	var previous release
-	var best *semver.Version
+	var previous []release
+	version := func(r release) *semver.Version {
+		v, _ := semver.StrictNewVersion(strings.TrimPrefix(r.Tag, prefix))
+		return v
+	}
 	for page := 1; ; page++ {
 		var releases []release
 		err := s.json(ctx, fmt.Sprintf("/releases?per_page=%d&page=%d", pageSize, page), &releases)
 		if err != nil {
-			return release{}, fmt.Errorf("read published release history: %w", err)
+			return nil, fmt.Errorf("read published release history: %w", err)
 		}
 		if releases == nil {
-			return release{}, errors.New("invalid GitHub release history")
+			return nil, errors.New("invalid GitHub release history")
 		}
 		for _, r := range releases {
 			if r.Tag == "" {
-				return release{}, errors.New("missing GitHub release tag in release history")
+				return nil, errors.New("missing GitHub release tag in release history")
 			}
 			raw, matches := strings.CutPrefix(r.Tag, prefix)
 			if r.Draft || r.Prerelease || !matches {
@@ -107,16 +127,19 @@ func (s session) previousRelease(ctx context.Context, prefix string, want *semve
 			}
 			core, err := semver.StrictNewVersion(fmt.Sprintf("%d.%d.%d", want.Major(), want.Minor(), want.Patch()))
 			if err != nil {
-				return release{}, err
+				return nil, err
 			}
 			if version.GreaterThan(core) || want.Prerelease() != "" && version.Equal(core) {
-				return release{}, fmt.Errorf("candidate %s predates published release %s", want, r.Tag)
+				return nil, fmt.Errorf("candidate %s predates published release %s", want, r.Tag)
 			}
-			if version.LessThan(core) && r.publishedPackageRelease() && (best == nil || version.GreaterThan(best)) {
-				previous, best = r, version
+			if version.LessThan(core) && r.publishedPackageRelease() {
+				previous = append(previous, r)
 			}
 		}
 		if len(releases) < pageSize {
+			sort.SliceStable(previous, func(i, j int) bool {
+				return version(previous[i]).GreaterThan(version(previous[j]))
+			})
 			return previous, nil
 		}
 	}
@@ -184,7 +207,7 @@ func (c *Client) FetchPackageBaseline(ctx context.Context, repository, version, 
 	if err != nil {
 		return "", err
 	}
-	found, err := c.selectPackageBaselines(ctx, s, source.RepositoryURL, []packageQuery{{id: packageID, path: packagePath, version: want}})
+	found, err := c.selectPackageBaselines(ctx, s, source.RepositoryURL, []packageQuery{{id: packageID, path: packagePath, version: want}}, "")
 	if err != nil || found[0].release.Tag == "" {
 		return "", err
 	}
@@ -198,8 +221,8 @@ type packageQuery struct {
 	id, path string
 	version  *semver.Version
 	// publishing is the signed artifact about to be published. It matches the
-	// package by ID at any path, ignores product tag naming, and additionally
-	// rejects different bytes under an already published package version.
+	// package by ID at any path, and additionally rejects different bytes under
+	// an already published package version.
 	publishing *manifest.ReleaseArtifact
 }
 
@@ -213,10 +236,15 @@ type packageBaseline struct {
 }
 
 // selectPackageBaselines walks the whole published history once and returns,
-// for each query, the newest stable predecessor (zero value if there is none).
-func (c *Client) selectPackageBaselines(ctx context.Context, s session, repository string, queries []packageQuery) ([]packageBaseline, error) {
+// for each query, the newest stable predecessor signed by a currently valid key
+// (zero value if there is none). An authentic release whose key has since been
+// revoked or has expired still bounds the version and witnesses published bytes,
+// but is never returned. A release with the ownTag tag is skipped.
+func (c *Client) selectPackageBaselines(ctx context.Context, s session, repository string, queries []packageQuery, ownTag string) ([]packageBaseline, error) {
 	publishing := len(queries) > 0 && queries[0].publishing != nil
 	found := make([]packageBaseline, len(queries))
+	// Rejections of an RC that only a reusable stable package can lift.
+	predates := make([]error, len(queries))
 	for page := 1; ; page++ {
 		var releases []release
 		if err := s.json(ctx, fmt.Sprintf("/releases?per_page=100&page=%d", page), &releases); err != nil {
@@ -227,11 +255,7 @@ func (c *Client) selectPackageBaselines(ctx context.Context, s session, reposito
 		}
 		for _, r := range releases {
 			// GitHub's prerelease flag is not signed, so it never decides the channel.
-			if r.Draft || !r.publishedPackageRelease() {
-				continue
-			}
-			product := versionFromTag(r.Tag)
-			if !publishing && (product == nil || product.Prerelease() != "") {
+			if r.Draft || !r.publishedPackageRelease() || ownTag != "" && r.Tag == ownTag {
 				continue
 			}
 			rs := s
@@ -245,17 +269,18 @@ func (c *Client) selectPackageBaselines(ctx context.Context, s session, reposito
 			}
 			signed, readErr := c.readSignedRoot(ctx, rs, repository, r)
 			cleanup()
-			if readErr != nil {
+			var retired *retiredRelease
+			if errors.As(readErr, &retired) {
+				signed.root = retired.root
+			} else if readErr != nil {
 				return nil, fmt.Errorf("baseline %s: %w", r.Tag, readErr)
 			}
-			if signed.root.Tag != r.Tag || !publishing && signed.root.Release != product.String() {
+			if signed.root.Tag != r.Tag {
 				return nil, fmt.Errorf("signed baseline identity differs from tag %q", r.Tag)
 			}
-			if publishing {
-				product, err = semver.StrictNewVersion(signed.root.Release)
-				if err != nil {
-					return nil, fmt.Errorf("baseline %s: %w", r.Tag, err)
-				}
+			product, err := semver.StrictNewVersion(signed.root.Release)
+			if err != nil {
+				return nil, fmt.Errorf("baseline %s: %w", r.Tag, err)
 			}
 			stable := product.Prerelease() == ""
 			for i, q := range queries {
@@ -276,7 +301,15 @@ func (c *Client) selectPackageBaselines(ctx context.Context, s session, reposito
 					want := q.version
 					core, _ := semver.StrictNewVersion(fmt.Sprintf("%d.%d.%d", want.Major(), want.Minor(), want.Patch()))
 					if v.GreaterThan(core) || want.Prerelease() != "" && v.Equal(core) {
-						return nil, fmt.Errorf("candidate package %s predates published stable package %s in %s; bump [mod].version", want, v, r.Tag)
+						err := fmt.Errorf("candidate package %s predates published stable package %s in %s; bump [mod].version", want, v, r.Tag)
+						if publishing || v.GreaterThan(core) || !strings.HasPrefix(want.Prerelease(), "rc.") {
+							return nil, err
+						}
+						// The bundle may reuse this exact package if it is unchanged.
+						predates[i] = err
+					}
+					if retired != nil {
+						continue
 					}
 					best := &found[i]
 					if best.version == nil || v.GreaterThan(best.version) {
@@ -288,6 +321,17 @@ func (c *Client) selectPackageBaselines(ctx context.Context, s session, reposito
 			}
 		}
 		if len(releases) < 100 {
+			for i, err := range predates {
+				if err == nil {
+					continue
+				}
+				// Only a predecessor at the candidate's own core version, signed by
+				// a currently valid key, can supply the bytes to reuse.
+				want, best := queries[i].version, found[i].version
+				if best == nil || best.Major() != want.Major() || best.Minor() != want.Minor() || best.Patch() != want.Patch() {
+					return nil, err
+				}
+			}
 			return found, nil
 		}
 	}

@@ -71,7 +71,13 @@ func fetchCandidateInputWithClient(ctx context.Context, filename, tag string, op
 		cleanup()
 		return "", nil, err
 	}
-	if artifact.Version != packageCore.String()+"-"+candidate.Prerelease() {
+	if artifact.Version == packageCore.String() {
+		// The RC reused an unchanged stable package. Promote those exact bytes
+		// unless the caller selected another baseline.
+		if opts.PreviousRelease == "" {
+			opts.PreviousRelease = directory
+		}
+	} else if artifact.Version != packageCore.String()+"-"+candidate.Prerelease() {
 		cleanup()
 		return "", nil, fmt.Errorf("candidate package version %s does not match expected %s-%s", artifact.Version, packageCore, candidate.Prerelease())
 	}

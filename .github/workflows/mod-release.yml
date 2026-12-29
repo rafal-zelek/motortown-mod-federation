@@ -1,27 +1,65 @@
 name: Sign and optionally attach a Federation mod release
 
+# Consumer documentation: docs/github-actions.md.
+# mtmod is built from the same Federation commit as this file
+# (job.workflow_sha), so pinning the `uses:` ref pins the tool as well.
+# No job here runs code from the caller repository.
+
 on:
   workflow_call:
     inputs:
-      artifact_id:
-        description: ID of the caller run's finished build artifact
-        required: true
+      channel:
+        description: snapshot, rc or stable
         type: string
-      version:
-        description: Exact stable release version
-        required: true
+        default: ''
+      tag:
+        description: Product tag, vX.Y.Z-rc.N for rc and vX.Y.Z for stable
         type: string
+        default: ''
+      promote-from:
+        description: Stable only. Published signed RC to promote without rebuilding
+        type: string
+        default: ''
+      input-artifact:
+        description: Name of this run's artifact holding the finished input directory
+        type: string
+        default: ''
+      recipe:
+        description: Creator recipe path in the caller repository
+        type: string
+        default: creator-release.toml
+      keyring:
+        description: Public keyring path in the caller repository
+        type: string
+        default: keyring.json
+      create-release:
+        description: Create the GitHub Release if it does not exist
+        type: boolean
+        default: false
       vt_lookup:
         description: Record advisory VirusTotal hash lookups
         type: boolean
         default: false
+      # Interface of earlier revisions, used only when channel is empty.
+      artifact_id:
+        description: Legacy. ID of the input artifact, instead of input-artifact
+        type: string
+        default: ''
+      version:
+        description: Legacy. Exact stable release version
+        type: string
+        default: ''
       publish:
-        description: Attach the Federation envelope to an existing GitHub Release
+        description: Legacy. Attach the envelope. rc and stable channels always publish
         type: boolean
         default: false
     secrets:
+      signing-key:
+        description: Ed25519 signing key PEM. Required for rc and stable
+        required: false
       MTMOD_SIGNING_KEY_PEM:
-        required: true
+        description: Legacy name of signing-key
+        required: false
       VT_API_KEY:
         required: false
     outputs:
@@ -31,19 +69,14 @@ on:
         value: ${{ jobs.bundle.outputs.artifact_id }}
       artifact_digest:
         value: ${{ jobs.bundle.outputs.artifact_digest }}
+      signed:
+        value: ${{ jobs.bundle.outputs.signed }}
 
-concurrency:
-  group: federation-mod-release
-  cancel-in-progress: false
-
-env:
-  MTMOD_IMAGE: ${{ vars.MTMOD_IMAGE }}
+permissions: {}
 
 jobs:
   bundle:
-    if: >-
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    name: Bundle and verify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -51,102 +84,304 @@ jobs:
       actions: read
     outputs:
       tag: ${{ steps.bundle.outputs.tag }}
+      signed: ${{ steps.bundle.outputs.signed }}
+      publish: ${{ steps.plan.outputs.publish }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
       - name: Validate release inputs
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+          TAG: ${{ inputs.tag }}
+          PROMOTE_FROM: ${{ inputs.promote-from }}
+          INPUT_ARTIFACT: ${{ inputs.input-artifact }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           VERSION: ${{ inputs.version }}
+          LEGACY_PUBLISH: ${{ inputs.publish }}
+          RECIPE: ${{ inputs.recipe }}
+          KEYRING: ${{ inputs.keyring }}
+          EVENT: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TOOL_REPOSITORY: ${{ job.workflow_repository }}
+          TOOL_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
-          [[ "$MTMOD_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" |
-            jq -e --arg run "$GITHUB_RUN_ID" --arg commit "$GITHUB_SHA" '
-              (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $commit and
-              .expired == false and (.digest | test("^sha256:[a-f0-9]{64}$"))' >/dev/null
-          test ! -e federation-ci && test ! -L federation-ci
-          mkdir -p federation-ci/{input,output}
-          docker pull "$MTMOD_IMAGE"
+          fail() { echo "::error::$1"; exit 1; }
+          # An empty repository or ref would make checkout fetch the caller's code instead.
+          [[ "$TOOL_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && "$TOOL_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            fail "The runner does not report job.workflow_repository and job.workflow_sha; use a current GitHub-hosted runner on github.com"
+          case "$EVENT" in
+            pull_request_target|workflow_run) fail "This workflow does not run on $EVENT" ;;
+          esac
+          for path in "$RECIPE" "$KEYRING"; do
+            [[ "$path" =~ ^[A-Za-z0-9_.][A-Za-z0-9_./-]*$ && "/$path/" != */../* ]] ||
+              fail "recipe and keyring must be relative paths inside the repository"
+          done
+          [[ -z "$INPUT_ARTIFACT" || "$INPUT_ARTIFACT" =~ ^[A-Za-z0-9_.\ -]+$ ]] || fail "Invalid input-artifact name"
+          [[ -z "$ARTIFACT_ID" || "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || fail "Invalid artifact_id"
+          [[ -z "$INPUT_ARTIFACT" || -z "$ARTIFACT_ID" ]] || fail "Set input-artifact or artifact_id, not both"
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          number='(0|[1-9][0-9]*)'
+          core="$number\\.$number\\.$number"
+          publish=true
+          case "$CHANNEL" in
+            '')
+              [[ "$VERSION" =~ ^$core$ ]] || fail "Set channel to snapshot, rc or stable"
+              [[ -z "$TAG$PROMOTE_FROM" ]] || fail "tag and promote-from require channel"
+              publish=$LEGACY_PUBLISH
+              ;;
+            snapshot)
+              [[ -z "$TAG$PROMOTE_FROM$VERSION" ]] || fail "snapshot takes no tag, promote-from or version"
+              publish=false
+              ;;
+            rc)
+              [[ "$TAG" =~ ^v$core-rc\.[1-9][0-9]*$ ]] || fail "rc requires tag vX.Y.Z-rc.N"
+              [[ -z "$PROMOTE_FROM$VERSION" ]] || fail "rc takes no promote-from or version"
+              ;;
+            stable)
+              [[ "$TAG" =~ ^v$core$ ]] || fail "stable requires tag vX.Y.Z"
+              [[ -z "$VERSION" ]] || fail "stable takes tag, not version"
+              if [[ -n "$PROMOTE_FROM" ]]; then
+                [[ "$PROMOTE_FROM" == "$TAG"-rc.* && "${PROMOTE_FROM#"$TAG"-rc.}" =~ ^[1-9][0-9]*$ ]] ||
+                  fail "promote-from must be an RC of the stable tag, such as $TAG-rc.1"
+              fi
+              ;;
+            *) fail "channel must be snapshot, rc or stable" ;;
+          esac
+
+          if [[ -n "$PROMOTE_FROM" ]]; then
+            [[ -z "$INPUT_ARTIFACT$ARTIFACT_ID" ]] || fail "Promotion rebuilds nothing; remove input-artifact"
+          else
+            [[ -n "$INPUT_ARTIFACT$ARTIFACT_ID" ]] || fail "input-artifact is required unless promote-from is set"
+          fi
+
+          # Everything except a snapshot signs a release that users trust.
+          if [[ "$CHANNEL" != snapshot ]]; then
+            [[ "$EVENT" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] ||
+              fail "Releases run only from a manual dispatch on the default branch ($DEFAULT_BRANCH); use channel snapshot elsewhere"
+          fi
+
+          commit=$GITHUB_SHA
+          if [[ -n "$PROMOTE_FROM" ]]; then
+            # The tag only selects the checkout. mtmod then requires the signed
+            # candidate to name this same commit.
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$PROMOTE_FROM" --jq .sha) ||
+              fail "Candidate tag $PROMOTE_FROM was not found"
+            [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "Candidate tag did not resolve to a commit"
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$GITHUB_SHA" --jq .status)
+            [[ "$status" == ahead || "$status" == identical ]] ||
+              fail "The commit of $PROMOTE_FROM is not part of the default branch"
+          else
+            if [[ -n "$INPUT_ARTIFACT" ]]; then
+              ARTIFACT_ID=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                -f name="$INPUT_ARTIFACT" --jq 'if .total_count == 1 then .artifacts[0].id else empty end')
+              [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || fail "This run has no single artifact named $INPUT_ARTIFACT"
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" |
+              jq -e --arg run "$GITHUB_RUN_ID" --arg commit "$HEAD_SHA" '
+                (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $commit and
+                .expired == false and (.digest | test("^sha256:[a-f0-9]{64}$"))' >/dev/null ||
+              fail "The input artifact must be an unexpired artifact of this run and commit"
+          fi
+
+          {
+            printf 'commit=%s\n' "$commit"
+            printf 'publish=%s\n' "$publish"
+            printf 'artifact_id=%s\n' "$ARTIFACT_ID"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out Federation at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          artifact-ids: ${{ inputs.artifact_id }}
-          path: federation-ci/input
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: federation
+          persist-credentials: false
+
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: federation/go.mod
+          cache: false
+
+      - name: Build mtmod
+        env:
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
+        run: go -C federation build -trimpath -mod=readonly -o "$RUNNER_TEMP/mtmod" ./cmd/mtmod
+
+      - name: Check out the release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.plan.outputs.commit }}
+          path: source
+          persist-credentials: false
+
+      - name: Download the input artifact
+        if: inputs.promote-from == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.plan.outputs.artifact_id }}
+          path: ${{ runner.temp }}/federation-input
           digest-mismatch: error
 
-      - name: Bundle and verify
+      # Trust policy always comes from the dispatched commit, also when an older
+      # candidate commit is being promoted.
+      - name: Read the current keyring
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYRING: ${{ inputs.keyring }}
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/$KEYRING?ref=$GITHUB_SHA" > "$RUNNER_TEMP/keyring.json"
+
+      - name: Bundle, sign and verify
         id: bundle
         env:
-          VERSION: ${{ inputs.version }}
-          MTMOD_SIGNING_KEY_PEM: ${{ secrets.MTMOD_SIGNING_KEY_PEM }}
+          MTMOD_SIGNING_KEY_PEM: ${{ secrets.signing-key || secrets.MTMOD_SIGNING_KEY_PEM }}
           MOTORTOWN_GITHUB_TOKEN: ${{ github.token }}
           MOTORTOWN_VT_API_KEY: ${{ inputs.vt_lookup && secrets.VT_API_KEY || '' }}
           VT_POLICY: ${{ inputs.vt_lookup && 'lookup-only' || 'off' }}
+          CHANNEL: ${{ inputs.channel }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+          PROMOTE_FROM: ${{ inputs.promote-from }}
+          RECIPE: ${{ inputs.recipe }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          EVENT: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          IS_FORK: ${{ github.event.repository.fork }}
         run: |
           set -euo pipefail
-          test -n "$MTMOD_SIGNING_KEY_PEM"
-          private_key=$(mktemp "$RUNNER_TEMP/mtmod-signing.XXXXXX")
-          trap 'rm -f -- "$private_key"' EXIT
-          printf '%s\n' "$MTMOD_SIGNING_KEY_PEM" > "$private_key"
-          unset MTMOD_SIGNING_KEY_PEM
-          export SOURCE_DATE_EPOCH
-          SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
-          export MTMOD_SIGNING_KEY_FILE=/run/mtmod-signing
-          docker run --rm --pull never --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
-            -v "$PWD/federation-ci/output:/work/federation-ci/output" -v "$private_key:/run/mtmod-signing:ro" \
-            -e SOURCE_DATE_EPOCH -e MTMOD_SIGNING_KEY_FILE -e MOTORTOWN_GITHUB_TOKEN -e MOTORTOWN_VT_API_KEY \
-            "$MTMOD_IMAGE" bundle federation-ci/input --version "$VERSION" --commit "$GITHUB_SHA" \
-            --output federation-ci/output/release --previous-release auto --keyring keyring.json --vt "$VT_POLICY"
-          docker run --rm --network none --pull never --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
-            "$MTMOD_IMAGE" release verify --directory federation-ci/output/release --keyring keyring.json
-          tag=$(jq -er --arg repo "https://github.com/$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg version "$VERSION" '
-            select((.repository | ascii_downcase) == ($repo | ascii_downcase) and .commit == $sha and .release == $version) | .tag
-          ' federation-ci/output/release/release-manifest.json)
-          git check-ref-format "refs/tags/$tag"
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          fail() { echo "::error::$1"; exit 1; }
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          signed=true
+          if [[ "$CHANNEL" == snapshot ]]; then
+            trusted=false
+            [[ "$EVENT" != pull_request && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] && trusted=true
+            if [[ "$trusted" != true ]]; then
+              signed=false
+              echo "::warning::Unsigned snapshot: snapshots are signed only on the default branch"
+            elif [[ -z "$MTMOD_SIGNING_KEY_PEM" && "$IS_FORK" == true ]]; then
+              signed=false
+              echo "::warning::Unsigned snapshot: this fork has no signing key"
+            fi
+          fi
+          if [[ "$signed" == true ]]; then
+            [[ -n "$MTMOD_SIGNING_KEY_PEM" ]] ||
+              fail "No signing key. Pass the signing-key secret to this workflow"
+          else
+            unset MTMOD_SIGNING_KEY_PEM
+          fi
+
+          args=()
+          case "$CHANNEL" in
+            '') args+=("$RUNNER_TEMP/federation-input" --version "$VERSION" --previous-release auto) ;;
+            snapshot) args+=("$RUNNER_TEMP/federation-input" --snapshot) ;;
+            *)
+              if [[ -n "$PROMOTE_FROM" ]]; then
+                args+=(--from-candidate "$PROMOTE_FROM")
+              else
+                args+=("$RUNNER_TEMP/federation-input")
+              fi
+              args+=(--tag "$TAG" --previous-release auto)
+              ;;
+          esac
+          [[ "$signed" == true ]] || args+=(--unsigned)
+
+          SOURCE_DATE_EPOCH=$(git -C source show -s --format=%ct "$COMMIT")
+          export SOURCE_DATE_EPOCH
+          release="$RUNNER_TEMP/federation-output/release"
+          mkdir -p "${release%/*}"
+          "$RUNNER_TEMP/mtmod" bundle "${args[@]}" --file "source/$RECIPE" --commit "$COMMIT" \
+            --keyring "$RUNNER_TEMP/keyring.json" --output "$release" --vt "$VT_POLICY"
+          unset MTMOD_SIGNING_KEY_PEM MOTORTOWN_GITHUB_TOKEN MOTORTOWN_VT_API_KEY
+          if [[ "$signed" == true ]]; then
+            "$RUNNER_TEMP/mtmod" release verify --directory "$release" --keyring "$RUNNER_TEMP/keyring.json"
+          fi
+
+          case "$CHANNEL" in
+            '') expected_tag='' version=$VERSION ;;
+            snapshot) expected_tag="ci-$COMMIT" version='' ;;
+            *) expected_tag=$TAG version=${TAG#v} ;;
+          esac
+          tag=$(jq -er --arg repo "https://github.com/$GITHUB_REPOSITORY" --arg sha "$COMMIT" \
+            --arg tag "$expected_tag" --arg version "$version" '
+            select((.repository | ascii_downcase) == ($repo | ascii_downcase) and .commit == $sha and
+              ($tag == "" or .tag == $tag) and ($version == "" or .release == $version)) | .tag
+          ' "$release/release-manifest.json") || fail "The bundle does not match the requested repository, commit and tag"
+          git check-ref-format "refs/tags/$tag"
+          printf 'tag=%s\nsigned=%s\n' "$tag" "$signed" >> "$GITHUB_OUTPUT"
+          echo "Bundled $tag from $COMMIT (signed: $signed)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the release directory
         id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Federation-${{ inputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: federation-ci/output/release/
+          # mtpm resolves a commit by the mtmod-federation-<SHA> name and rejects
+          # duplicates, so an unsigned snapshot must not take it.
+          name: >-
+            ${{ inputs.channel != 'snapshot' && format('mtmod-release-{0}-{1}', github.run_id, github.run_attempt)
+            || steps.bundle.outputs.signed == 'true' && format('mtmod-federation-{0}', github.sha)
+            || format('mtmod-unsigned-{0}', github.sha) }}
+          path: ${{ runner.temp }}/federation-output/release/
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
+
+      - name: Explain that nothing is published
+        if: steps.plan.outputs.publish != 'true'
+        run: echo "::notice::Nothing is published for this run; the bundle is kept as a workflow artifact"
 
   publish:
+    name: Attach to the GitHub Release
     needs: bundle
-    if: inputs.publish
+    # The explicit status check keeps this job alive when the caller skipped an
+    # earlier job in its own graph.
+    if: ${{ !cancelled() && needs.bundle.result == 'success' && needs.bundle.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      group: federation-mod-publish-${{ github.repository }}
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out Federation at the called revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: federation
           persist-credentials: false
 
-      - name: Validate the bundled artifact
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: federation/go.mod
+          cache: false
+
+      - name: Build mtmod
+        env:
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
+        run: go -C federation build -trimpath -mod=readonly -o "$RUNNER_TEMP/mtmod" ./cmd/mtmod
+
+      - name: Validate the bundled artifact and read the keyring
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.bundle.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ needs.bundle.outputs.artifact_digest }}
+          KEYRING: ${{ inputs.keyring }}
         run: |
           set -euo pipefail
-          [[ "$MTMOD_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq .digest)" = "sha256:$ARTIFACT_DIGEST"
-          docker pull "$MTMOD_IMAGE"
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/$KEYRING?ref=$GITHUB_SHA" > "$RUNNER_TEMP/keyring.json"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -157,8 +392,10 @@ jobs:
       - name: Attach the signed Federation envelope
         env:
           GH_TOKEN: ${{ github.token }}
+          CREATE_RELEASE: ${{ inputs.create-release }}
         run: |
           set -euo pipefail
-          docker run --rm --pull never --user "$(id -u):$(id -g)" -v "$PWD:/work:ro" -w /work \
-            -v "$RUNNER_TEMP/federation-publish:/release:ro" -e GH_TOKEN \
-            "$MTMOD_IMAGE" publish /release --to github --keyring keyring.json
+          args=()
+          [[ "$CREATE_RELEASE" != true ]] || args+=(--create-release)
+          "$RUNNER_TEMP/mtmod" publish "$RUNNER_TEMP/federation-publish" --to github \
+            --keyring "$RUNNER_TEMP/keyring.json" ${args[@]+"${args[@]}"}
