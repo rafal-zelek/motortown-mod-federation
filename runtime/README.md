@@ -117,7 +117,8 @@ Offline checks (Lua 5.4 via `lupa`, ordinary native shared libraries):
 ```sh
 go test ./runtime ./cmd/mtmod
 uv run --with lupa python runtime/tests/run.py
-# also smoke-test a mod; CI does this with the example
+# this also runs every example of docs/lua-api.md and compares its log
+# add a mod to smoke-test it; CI does this with the example
 uv run --with lupa python runtime/tests/run.py \
   --mod-dist examples/hello-mod/mod --mod-recipe examples/hello-mod/creator-release.toml
 ```

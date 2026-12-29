@@ -20,23 +20,234 @@
 
 Stop the server before any command that changes files. `mtpm` does not check.
 
+The examples leave out the keyring. Set it once per terminal, or add
+`--keyring keyring.json` to each command:
+
+```sh
+export MOTORTOWN_TRUST_KEYRING=keyring.json
+```
+
 | Command | What it does | Needs keyring |
 | --- | --- | --- |
-| `init` | creates the settings file, for the current folder | no |
-| `add URL@VERSION` | adds a mod to the settings file and installs it | yes |
-| `install` | makes the server match the settings file | yes |
-| `install --locked` | installs exactly what the lock file says | yes |
-| `plan [--locked]` | shows what `install` would do, changes nothing | yes |
-| `verify [--locked]` | checks signatures, files and settings, changes nothing | yes |
-| `update --check`, `outdated` | list newer versions | yes |
-| `update ID --to VERSION` | installs that version | yes |
-| `remove ID` | removes a mod and what only it needed | yes |
-| `doctor` | reports installed files that were changed, deleted or added | no |
-| `uninstall` | removes all mods and UE4SS; keeps settings, mod data and files you changed | no |
-| `prune [--profile]` | after `uninstall`: deletes the lock file; with `--profile` also the settings file | no |
-| `security findings [--locked]` | shows [virus scan results](#virus-scan-results) | yes |
-| `auth vt`, `auth github` | save a key in the system's password store; add `status` or `logout` | no |
-| `trust rotate` | replaces the keyring, see [Keys and trust](trust.md) | no |
+| [`init`](#init) | creates the settings file | no |
+| [`add`](#add) | adds a mod and installs it | yes |
+| [`install`](#install) | makes the server match the settings file | yes |
+| [`plan`](#plan) | shows what `install` would do | yes |
+| [`verify`](#verify) | checks signatures, files and settings | yes |
+| [`update`](#update), `outdated` | lists newer versions, or installs one | yes |
+| [`remove`](#remove) | removes one mod | yes |
+| [`doctor`](#doctor) | finds changed files | no |
+| [`uninstall`](#uninstall) | removes all mods and UE4SS | no |
+| [`prune`](#prune) | deletes the lock file after `uninstall` | no |
+| [`security findings`](#security-findings) | shows virus scan results | yes |
+| [`auth`](#auth) | saves an API key | no |
+| [`trust rotate`](#trust-rotate) | replaces the keyring | no |
+
+`add`, `install`, `plan`, `verify`, `update ID` and `security findings` print a few
+notes about each mod first. These are normal:
+
+```text
+you.hello-mod@0.1.0 compatibility unknown: target game build is unavailable
+dedicated.zip Check on VirusTotal: https://www.virustotal.com/gui/file/7c88.../detection
+direct VirusTotal no_credential
+Hot reload is off (runtime.hot_reload = false): official UE4SS 4.0.0 with its reload triggers ...
+```
+
+The examples below show only what comes after them.
+
+### `init`
+
+Creates `motortown.toml` for the current folder. Prints nothing if it worked.
+
+```sh
+mtpm init
+```
+
+### `add`
+
+Adds a mod to the settings file and installs it.
+
+```sh
+mtpm add https://github.com/you/hello-mod@latest
+```
+
+```text
+Restart required: package files changed
+```
+
+With settings:
+
+```sh
+mtpm add https://github.com/you/hello-mod@0.1.0 --config interval_seconds=30 --feature count_starts=true
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--config KEY=VALUE` | a setting; `a.b=1` for a nested one |
+| `--feature NAME=true` | a switch, `true` or `false` |
+| `--accept-finding FINGERPRINT` | accept a [virus scan result](#virus-scan-results) |
+
+You can repeat all three.
+
+### `install`
+
+Makes the server match the settings file. Run it after you edit the file.
+
+```sh
+mtpm install
+```
+
+```text
+Restart required: package files changed
+```
+
+If nothing changed, that line is missing. With `--locked`, it installs exactly what
+the [lock file](#lock-file-and---locked) says:
+
+```sh
+mtpm install --locked
+```
+
+```text
+Installation is already current
+```
+
+### `plan`
+
+Shows what `install` would do and changes nothing. Also takes `--locked`.
+
+```sh
+mtpm plan
+```
+
+```text
+install you.hello-mod@0.1.0 (dedicated.zip)
+```
+
+### `verify`
+
+Downloads the mods, checks signatures, files and settings, and changes nothing. Also
+takes `--locked`.
+
+```sh
+mtpm verify
+```
+
+No error means that everything is fine.
+
+### `update`
+
+Lists newer versions. `mtpm outdated` does the same.
+
+```sh
+mtpm update --check
+```
+
+```text
+you.hello-mod 0.1.0 -> 0.2.0
+```
+
+Installs one of them:
+
+```sh
+mtpm update you.hello-mod --to 0.2.0
+```
+
+```text
+Restart required: package files changed
+```
+
+### `remove`
+
+Removes a mod, and what only that mod needed. Its saved data stays.
+
+```sh
+mtpm remove you.hello-mod
+```
+
+```text
+Restart required: package files changed
+```
+
+### `doctor`
+
+Finds installed files that someone changed, deleted or added.
+
+```sh
+mtpm doctor
+```
+
+```text
+modified mtmod/mods/you.hello-mod/Scripts/main.lua
+```
+
+If all is well, it prints `No recorded drift`.
+
+### `uninstall`
+
+Removes all mods and UE4SS. Your settings, mod data and files you changed stay.
+Prints nothing if it worked.
+
+```sh
+mtpm uninstall
+```
+
+### `prune`
+
+After `uninstall`, deletes the lock file. With `--profile`, also the settings file.
+Prints nothing if it worked.
+
+```sh
+mtpm prune --profile
+```
+
+### `security findings`
+
+Shows [virus scan results](#virus-scan-results). Also takes `--locked`.
+
+```sh
+mtpm security findings
+```
+
+```text
+dedicated.zip Check on VirusTotal: https://www.virustotal.com/gui/file/7c88.../detection
+direct VirusTotal no_credential
+```
+
+`no_credential` means that you have not set a VirusTotal key.
+
+### `auth`
+
+Saves a key in the system's password store. `vt` is VirusTotal, `github` is for
+[private repositories](#private-repositories). It asks for the key.
+
+```sh
+mtpm auth vt
+mtpm auth vt status
+mtpm auth vt logout
+```
+
+`status` without a saved key, on a Mac:
+
+```text
+macOS Keychain available=false source=none
+```
+
+### `trust rotate`
+
+Replaces the keyring with a newer one that is signed. Most servers do not need it:
+see [Update the keyring on servers](trust.md#update-the-keyring-on-servers).
+
+```sh
+mtpm trust rotate --current keyring.json --candidate next.json \
+  --signature next.sig --authority authority-public.pem
+```
+
+```text
+Installed trust policy revision 2
+```
+
+### Common options
 
 Options for all commands except `auth` and `trust`:
 
@@ -49,10 +260,9 @@ Options for all commands except `auth` and `trust`:
 | `--non-interactive` | off | never ask, fail instead |
 | `--vt-key-stdin` | off | read a VirusTotal key from standard input |
 
-Options for `add`: `--feature NAME=true`, `--config KEY=VALUE` (`a.b=1` for nested
-settings) and `--accept-finding FINGERPRINT`. All three can be repeated.
-
 ## Settings file
+
+`motortown.toml` says which mods the server has. A complete example:
 
 ```toml
 schema = "motortown/v1"
@@ -113,6 +323,11 @@ For each mod, in `[dependencies."<id>"]`:
 
 ## Choosing a version
 
+```sh
+mtpm add https://github.com/you/hello-mod@latest
+mtpm add https://github.com/you/hello-mod@0.1.0-rc.1
+```
+
 | After `@` | Installs |
 | --- | --- |
 | `latest` | the newest final release |
@@ -154,10 +369,20 @@ refreshed lock file.
 
 ## Going back to an earlier version
 
-For one mod: `mtpm update you.hello-mod --to 0.1.0`.
+For one mod:
 
-For the whole server: restore your saved `motortown.toml` and `motortown.lock`
-together and run `mtpm install --locked`. The old releases must still be on
+```sh
+mtpm update you.hello-mod --to 0.1.0
+```
+
+For the whole server, restore your saved `motortown.toml` and `motortown.lock`
+together, then:
+
+```sh
+mtpm install --locked
+```
+
+The old releases must still be on
 GitHub, and their signing keys still valid.
 
 ## Mods from several authors
@@ -165,6 +390,13 @@ GitHub, and their signing keys still valid.
 `mtpm` reads one keyring. To use mods from more authors, copy each author's entry
 into the `keys` list of your own `keyring.json`. Set `revision` to the highest
 `revision` of the files you copied from. [File format](trust.md#the-keyring-file)
+
+With [jq](https://jqlang.org/), for two files:
+
+```sh
+jq -s '{revision: map(.revision) | max, keys: map(.keys) | add}' \
+  first-author.json second-author.json > keyring.json
+```
 
 ## Old copies of a mod
 
@@ -196,7 +428,7 @@ changes or deletes what is in it, not even on `remove` or `uninstall`.
 
 - The account that runs the game must be able to write there.
 - It must be a real folder, not a symbolic link.
-- To back up, stop the server and copy `mtmod/data`.
+- To back up, stop the server and copy the folder: `cp -R mtmod/data backup`.
 - To throw away the data of a removed mod, delete its folder.
 
 ## Passwords and API keys
@@ -240,10 +472,17 @@ the UE4SS consoles, key bindings and reload functions. Your other settings in
   `ConsoleEnablerMod` and `Keybinds` must be off.
 - An old UE4SS may load through `version.dll` or `xinput1_3.dll` instead of
   `dwmapi.dll`. `mtpm` does not find those; delete them yourself.
-- To avoid the download, set `MTMOD_UE4SS_ARCHIVE` to a local copy of
-  `UE4SS_v4.0.0.zip`.
+- To avoid the download, use a local copy:
+
+  ```sh
+  export MTMOD_UE4SS_ARCHIVE=/path/to/UE4SS_v4.0.0.zip
+  ```
 
 ## Private repositories
 
-Set `MOTORTOWN_GITHUB_TOKEN`, or run `mtpm auth github`. The token needs read
+```sh
+export MOTORTOWN_GITHUB_TOKEN=<token>
+```
+
+Or save it once with `mtpm auth github`. The token needs read
 access to the repository's contents, and to Actions for commit builds.

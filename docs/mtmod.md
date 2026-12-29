@@ -17,19 +17,197 @@ runs it for you, so you need it only to do these steps yourself.
 
 | Command | What it does |
 | --- | --- |
-| `bundle DIR` | packs and signs a mod |
-| `publish DIR --to github` | uploads a signed bundle to a GitHub release |
-| `reload ID` | reloads a mod on a test server, see [Lua API](lua-api.md#reload-while-you-develop) |
-| `release init` | writes a new recipe; add `mod_loader = "1.x"` to it, see [Recipe](recipe.md#compatibility) |
-| `release verify` | checks a bundle's signature and files |
-| `release inspect` | prints a bundle's file list |
-| `release baseline` | downloads and checks the previous release |
-| `release diff` | compares two signed releases |
-| `release validate`, `build`, `sign`, `attest`, `ack`, `registry-entry` | single steps of `bundle`, for unusual setups |
-| `compatibility check` | checks a package against a game build or an older package |
-| `init`, `validate`, `pack` | for the [older formats](#older-formats) |
+| [`bundle`](#bundle) | packs and signs a mod |
+| [`publish`](#publish) | uploads a signed bundle to GitHub |
+| [`reload`](#reload) | reloads a mod on a test server |
+| [`release init`](#release-init) | writes a new recipe |
+| [`release verify`](#release-verify) | checks a bundle's signature and files |
+| [`release inspect`](#release-inspect) | shows what is in a bundle |
+| [`release baseline`](#release-baseline) | downloads the previous release |
+| [`release diff`](#release-diff) | compares two signed releases |
+| [`compatibility check`](#compatibility-check) | compares `[compatibility]` of two versions |
+| [`release validate`, `build`, `sign`](#single-steps) | the steps of `bundle`, one at a time |
+| [`init`, `validate`, `pack`](#single-packages) | for the [older formats](#older-formats) |
 
 `mtmod COMMAND --help` lists the options.
+
+### `bundle`
+
+```sh
+mtmod bundle ./mod --key-file signing-key.pem --output dist
+```
+
+```text
+vt_status=skipped_no_credentials
+sign_status=signed
+/home/you/hello-mod/dist/release-manifest.json
+```
+
+Without a key, for a try, use `--unsigned`. [More](#pack-a-mod)
+
+### `publish`
+
+Uploads the output of `bundle`. Needs `GH_TOKEN`.
+[More](#publish-without-the-workflow)
+
+```sh
+mtmod publish dist --to github --create-release
+```
+
+```text
+published v0.1.0 mtmod-federation.zip sha256:<hash>
+```
+
+### `reload`
+
+Run it in the server folder. Needs `hot_reload = true`.
+[More](lua-api.md#reload-while-you-develop)
+
+```sh
+mtmod reload you.hello-mod
+```
+
+```text
+you.hello-mod reloaded
+```
+
+### `release init`
+
+Writes `creator-release.toml`. Copying the
+[example mod](../examples/hello-mod/README.md) is easier.
+
+```sh
+mtmod release init --package-id you.hello-mod --repository you/hello-mod --lua Scripts/main.lua
+```
+
+```text
+Created creator-release.toml. Put finished files in dist/ and run mtmod bundle ./dist ...
+```
+
+Then add this to the file, or the mod never starts:
+
+```toml
+[compatibility]
+mod_loader = "1.x"
+```
+
+### `release verify`
+
+```sh
+mtmod release verify --directory dist --keyring keyring.json
+```
+
+```text
+PASS https://github.com/you/hello-mod v0.1.0 (1 packages)
+```
+
+### `release inspect`
+
+Does not check the signature.
+
+```sh
+mtmod release inspect --directory dist
+```
+
+```text
+{
+  "schema": 1,
+  "release": "0.1.0",
+  "repository": "https://github.com/you/hello-mod",
+  "tag": "v0.1.0",
+...
+```
+
+### `release baseline`
+
+Downloads and checks the last release before the version in your recipe. The folder
+must not exist yet.
+
+```sh
+mtmod release baseline --output previous
+```
+
+```text
+Verified previous release v0.1.0 in previous
+```
+
+For a first release it prints `No earlier published release`.
+
+### `release diff`
+
+```sh
+mtmod release diff --old previous/release-manifest.json --new dist/release-manifest.json \
+  --keyring keyring.json
+```
+
+```text
+{
+  "old": "0.1.0",
+  "new": "0.2.0",
+  "packages": [
+    {
+      "packageId": "you.hello-mod",
+      "previousVersion": "0.1.0",
+      "candidateVersion": "0.2.0",
+      "archiveChanged": true,
+...
+```
+
+### `compatibility check`
+
+Tells you if a change to `[compatibility]` needs a higher version. It reads the
+`mod.toml` files inside two `dedicated.zip` files.
+
+```sh
+unzip -p previous/dedicated.zip mod.toml > old.toml
+unzip -p dist/dedicated.zip mod.toml > new.toml
+mtmod compatibility check new.toml --previous old.toml
+```
+
+```text
+{
+  "PreviousSHA256": "1c3a...",
+  "CandidateSHA256": "1c3a...",
+  "ChangedFields": null,
+  "RequiredVersion": ""
+}
+```
+
+An empty `RequiredVersion` means that any version is fine.
+
+### Single steps
+
+`bundle` does all of these. Use them only if your build has to do something in
+between.
+
+```sh
+mtmod release validate --input mod
+mtmod release build --input mod --output dist
+mtmod release sign --input mod --directory dist --key-file signing-key.pem
+```
+
+The first prints `v0.1.0 release valid (1 assets)`, the second the path of
+`release-manifest.json`, the third nothing.
+
+`release registry-entry --directory dist` prints the index entry.
+`release attest --virustotal --directory dist` adds a VirusTotal report, and
+`release ack` adds your comment on one of its findings.
+
+### Single packages
+
+For the [older formats](#older-formats) only.
+
+```sh
+mtmod init --package-id you.hello-mod --directory package
+mtmod validate package/mod.toml
+mtmod pack --manifest package/mod.toml --root package --output hello-mod.zip
+```
+
+```text
+package/mod.toml
+you.hello-mod@0.1.0 valid
+<hash>  hello-mod.zip
+```
 
 ## Pack a mod
 
@@ -53,7 +231,7 @@ The output:
 | `sbom.spdx.json`, `provenance.json` | what is inside and which commit it came from |
 | `registry-entry.json`, `SHA256SUMS` | index entry and checksums |
 
-Set `SOURCE_DATE_EPOCH` to control the timestamps in the ZIP.
+Set `SOURCE_DATE_EPOCH` to a Unix time to choose the timestamps in the ZIP.
 
 ## Signing key
 
@@ -63,6 +241,11 @@ Set `SOURCE_DATE_EPOCH` to control the timestamps in the ZIP.
 | --- | --- |
 | a file | `--key-file PATH` or `MTMOD_SIGNING_KEY_FILE` |
 | a variable | `MTMOD_SIGNING_KEY_PEM`, with the content of the file |
+
+```sh
+export MTMOD_SIGNING_KEY_FILE=signing-key.pem
+mtmod bundle ./mod --output dist
+```
 
 It must be an Ed25519 key: a PEM file without a password, or the 32 raw bytes.
 [How to make one](authors.md#set-up-publishing-once)
@@ -83,6 +266,10 @@ is.
 | `--tag v0.1.0` | final | `0.1.0` |
 | `--snapshot` | none, for CI | `0.1.0-snapshot.g<commit>` |
 
+```sh
+mtmod bundle ./mod --tag v0.1.0-rc.1 --output dist
+```
+
 The number in the tag may differ from the recipe, for example if the mod ships as
 part of a bigger product.
 
@@ -96,15 +283,19 @@ Check out the commit of the test release first. The recipe must be committed.
 
 ## Compare with the previous release
 
-`--previous-release auto` downloads the last release and compares.
+Downloads the last release and compares:
+
+```sh
+mtmod bundle ./mod --previous-release auto --output dist
+```
 
 - Changed files under an existing version are refused. Raise `version`.
 - A mod that did not change keeps its version and its exact files, also in a new
   test release.
 - The first release has nothing to compare with, and that is fine.
 
-Give a folder instead of `auto` to compare with a local copy. `release baseline
---output previous` makes one. A private repository needs `MOTORTOWN_GITHUB_TOKEN`
+Give a folder instead of `auto` to compare with a local copy from
+[`release baseline`](#release-baseline). A private repository needs `MOTORTOWN_GITHUB_TOKEN`
 with read access.
 
 ## Publish without the workflow
@@ -127,6 +318,10 @@ repository's contents. The commit must be on GitHub.
 If `mtmod` finds a VirusTotal key, in `MOTORTOWN_VT_API_KEY` or the system's
 password store, **`bundle` uploads your mod** unless VirusTotal already has it.
 Uploads cannot be undone.
+
+```sh
+mtmod bundle ./mod --vt off --output dist
+```
 
 | Option | Effect |
 | --- | --- |

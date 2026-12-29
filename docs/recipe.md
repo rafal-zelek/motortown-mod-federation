@@ -3,6 +3,7 @@
 The recipe is `creator-release.toml`, in the root of your mod's repository. It
 says what your mod is called, what it needs and which settings it has.
 
+- [A complete recipe](#a-complete-recipe)
 - [`[mod]`](#mod)
 - [`[compatibility]`](#compatibility)
 - [`[entrypoints]`](#entrypoints)
@@ -11,7 +12,40 @@ says what your mod is called, what it needs and which settings it has.
 - [`[native_reload]`](#native_reload)
 - [Which files go into the mod](#which-files-go-into-the-mod)
 
-The smallest recipe that works:
+## A complete recipe
+
+You can copy this whole block. Lines marked "optional" can be left out.
+
+```toml
+[mod]
+id = "you.hello-mod"             # unique name, never change it
+name = "Hello Mod"               # name for people
+version = "0.1.0"                # raise it for every release
+target = "dedicated"             # always this
+repository = "you/hello-mod"     # your GitHub owner/repository
+license = "MIT"                  # optional
+replaces = ["HelloMod"]          # optional: old UE4SS mod folder of this mod
+
+[compatibility]
+mod_loader = "1.x"               # always set this, or the mod never starts
+game_builds = ["0.7.21-B1194"]   # optional: builds you tested
+
+[entrypoints]
+lua = "Scripts/main.lua"         # the file that starts first, inside mod/
+
+[features]                       # optional: on/off switches
+count_starts = { type = "boolean", default = false }
+
+[config]                         # optional: settings
+message = { type = "string", default = "Hello from Lua" }
+interval_seconds = { type = "integer", default = 60, min = 1, max = 3600 }
+```
+
+Fields that are not on this page are errors.
+
+## `[mod]`
+
+What the mod is called and where it lives. The least you need:
 
 ```toml
 [mod]
@@ -20,18 +54,7 @@ name = "Hello Mod"
 version = "0.1.0"
 target = "dedicated"
 repository = "you/hello-mod"
-
-[compatibility]
-mod_loader = "1.x"
-
-[entrypoints]
-lua = "Scripts/main.lua"
 ```
-
-Unknown fields are errors. A full recipe is in the
-[example mod](../examples/hello-mod/creator-release.toml).
-
-## `[mod]`
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -50,6 +73,7 @@ then refuses to install while the old copy is still enabled, so the mod cannot
 run twice.
 
 ```toml
+[mod]
 replaces = ["HelloMod", "HelloModDev"]
 ```
 
@@ -57,6 +81,14 @@ At most 16 names, of letters, digits, `_`, `-` and inner `.`. Names of mods that
 ship with UE4SS are not allowed.
 
 ## `[compatibility]`
+
+What the mod needs.
+
+```toml
+[compatibility]
+mod_loader = "1.x"
+game_builds = ["0.7.21-B1194"]
+```
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -76,6 +108,21 @@ tells you which version it needs.
 
 ## `[entrypoints]`
 
+Which files start the mod.
+
+```toml
+[entrypoints]
+lua = "Scripts/main.lua"
+```
+
+With a DLL in `mod/native/`:
+
+```toml
+[entrypoints]
+lua = "Scripts/main.lua"
+native = "native/sample.dll"
+```
+
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `lua` | string | required | The Lua file that starts first. Path inside the mod folder, same upper and lower case. |
@@ -85,13 +132,14 @@ No part of either path may start with a dot.
 
 ## `[features]`
 
-On/off switches for the server owner. Your code reads them from
-`mtmod_context.features`.
+On/off switches that the server owner sets in `motortown.toml`.
 
 ```toml
 [features]
 count_starts = { type = "boolean", default = false }
 ```
+
+In Lua: [`mtmod_context.features.count_starts`](lua-api.md#features).
 
 | Option | Value |
 | --- | --- |
@@ -102,17 +150,20 @@ Names follow the same rule as `id`.
 
 ## `[config]`
 
-Settings for the server owner. Your code reads them from `mtmod_context.config`.
+Settings for the server owner. Your code reads them from
+[`mtmod_context.config`](lua-api.md#config). One of each type:
 
 ```toml
 [config]
 message = { type = "string", default = "Hello from Lua" }
+loud = { type = "boolean", default = true }
+price_factor = { type = "number", default = 1.5, min = 0.1, max = 10 }
 
 [config.timer]
 seconds = { type = "integer", default = 60, min = 1, max = 3600 }
 ```
 
-The second one is `mtmod_context.config.timer.seconds` in Lua.
+The last one is `mtmod_context.config.timer.seconds` in Lua.
 
 | Option | Value |
 | --- | --- |
@@ -127,6 +178,16 @@ type or outside `min` and `max`, so your code does not have to check.
 
 Only for a mod with a DLL that must change without a server restart.
 
+```toml
+[entrypoints]
+lua = "Scripts/main.lua"
+native = "native/sample.dll"
+
+[native_reload]
+contract = "stateless-sampler-v1"
+symbol = "exported_function"
+```
+
 | Field | Value |
 | --- | --- |
 | `contract` | required, always `"stateless-sampler-v1"` |
@@ -137,9 +198,13 @@ returns. [Details](../runtime/README.md)
 
 ## Which files go into the mod
 
-Everything in the folder you give to `mtmod bundle`, and nothing else. For the
-example that is `mod/`. The file name `mtmod-runtime.json` is reserved at the top
-level.
+Everything in the folder you give to `mtmod bundle`, and nothing else.
+
+```sh
+mtmod bundle ./mod --unsigned --output dist
+```
+
+The file name `mtmod-runtime.json` is reserved at the top level.
 
 A `[mod]` recipe holds one mod and cannot name other mods it depends on. An older
 recipe format, with `[release]` and `[[packages]]`, can. See
