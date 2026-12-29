@@ -3,8 +3,7 @@
 ## Install the CLIs
 
 From a checkout, run `go install ./cmd/mtpm ./cmd/mtmod`. This puts both
-executables in `GOBIN` or, by default, `GOPATH/bin`. Tagged releases of the
-private project package both executables for Linux, macOS and Windows on
+executables in `GOBIN` or, by default, `GOPATH/bin`. Tagged releases package both executables for Linux, macOS and Windows on
 amd64 and arm64. Verify the archive against the tagged release's
 `SHA256SUMS` before extracting it.
 
