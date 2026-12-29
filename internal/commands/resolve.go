@@ -1,0 +1,220 @@
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/config"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+)
+
+type resolution struct {
+	lock     manifest.Lock
+	packages []install.Package
+	restart  []string
+}
+
+func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselected *github.Resolved, findingsOnly bool, accept bool) (resolution, func(), error) {
+	cache := make(map[string]*github.Resolved)
+	if preselected != nil {
+		cache[preselected.Package.ID] = preselected
+	}
+	cleanup := func() {
+		for _, release := range cache {
+			release.Close()
+		}
+	}
+	var result resolution
+	run := func() error {
+		pins := make(map[string]manifest.LockedPackage)
+		for _, pin := range p.lock.Packages {
+			pins[pin.ID] = pin
+		}
+		var requests []resolver.DependencyRequest
+		if locked {
+			if p.lockBytes == nil {
+				return errors.New("install --locked requires an existing lockfile")
+			}
+			for _, pin := range p.lock.Packages {
+				requests = append(requests, resolver.DependencyRequest{ID: pin.ID, Version: pin.Version, Source: resolver.RepositoryName(pin.Source), Path: pin.PackagePath})
+			}
+		} else {
+			for id, dependency := range p.project.Dependencies {
+				source := resolver.RepositoryName(dependency.Source)
+				if source == "" {
+					source = resolver.RepositoryName(p.project.Source.Repository)
+				}
+				requests = append(requests, resolver.DependencyRequest{ID: id, Version: dependency.Version, Source: source, Path: dependency.PackagePath})
+			}
+		}
+		order, err := resolver.ResolveGraph(requests, func(request resolver.DependencyRequest) (manifest.PackageManifest, string, error) {
+			pin, pinned := pins[request.ID]
+			pinned = pinned && request.Version == pin.Version && request.Source == resolver.RepositoryName(pin.Source)
+			if locked && !pinned {
+				return manifest.PackageManifest{}, "", errors.New("dependency has no matching exact lock entry")
+			}
+			if request.Source == "" {
+				return manifest.PackageManifest{}, "", errors.New("dependency has no source repository")
+			}
+			selection := selector(request.Source, request.ID, request.Path, request.Version)
+			release := cache[request.ID]
+			if release == nil {
+				if s.Source == nil {
+					return manifest.PackageManifest{}, "", errors.New("trusted release source is required")
+				}
+				var fetchErr error
+				if pinned {
+					release, fetchErr = s.Source.ResolveTag(ctx, selection, pin.Release)
+				} else {
+					release, fetchErr = s.Source.Resolve(ctx, selection, p.project.Target)
+				}
+				if fetchErr != nil {
+					return manifest.PackageManifest{}, "", fetchErr
+				}
+				cache[request.ID] = release
+			}
+			if pinned {
+				if err := verifyPin(pin, release); err != nil {
+					return manifest.PackageManifest{}, "", err
+				}
+			}
+			if dep := p.project.Dependencies[request.ID]; !locked && dep.Asset != "" && dep.Asset != release.Artifact.Asset {
+				return manifest.PackageManifest{}, "", fmt.Errorf("desired asset %q differs from signed asset %q", dep.Asset, release.Artifact.Asset)
+			}
+			selectedPath := release.Artifact.PackagePath
+			if selectedPath == "" {
+				selectedPath = release.Artifact.PackageID
+			}
+			return release.Package, selectedPath, nil
+		})
+		if err != nil {
+			return err
+		}
+		target := p.project.Target
+		target.Root = ""
+		result.lock = manifest.Lock{LockfileVersion: 1, Project: p.project.Project.Name, Target: target, TrustPolicyRevision: s.TrustRevision}
+		if locked {
+			result.lock = p.lock
+		}
+		for _, request := range order {
+			release := cache[request.ID]
+			pkg := release.Package
+			pin, pinned := pins[request.ID]
+			rating := compatibility.Evaluate(pkg, p.project.Target)
+			s.printf("%s@%s compatibility %s: %s\n", pkg.ID, pkg.Version, rating.Status, rating.Reason)
+			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {
+				return fmt.Errorf("%s: %w", pkg.ID, err)
+			}
+			contract, err := compatibility.ContractSHA256(pkg)
+			if err != nil {
+				return err
+			}
+			if pinned && pin.Version == request.Version && resolver.RepositoryName(pin.Source) == request.Source && pin.CompatibilityContractSHA256 != contract {
+				return fmt.Errorf("%s: compatibility contract differs from lock", pkg.ID)
+			}
+			var dependencies []string
+			for _, id := range slices.Sorted(maps.Keys(pkg.Dependencies)) {
+				dependencies = append(dependencies, id+"@"+pkg.Dependencies[id])
+			}
+			if locked && !slices.Equal(dependencies, pin.DependsOn) {
+				return fmt.Errorf("%s: signed dependency graph differs from lock", pkg.ID)
+			}
+			if pinned && pin.Version == request.Version && resolver.RepositoryName(pin.Source) == request.Source && !slices.Equal(dependencies, pin.DependsOn) {
+				return fmt.Errorf("%s: dependency graph differs from lock", pkg.ID)
+			}
+			archive, err := install.VerifyArchive(release.ArchivePath, release.Artifact)
+			if err != nil {
+				return err
+			}
+			dependency, direct := p.project.Dependencies[pkg.ID]
+			values := config.DependencyConfig{Features: dependency.Features, Values: dependency.Config, Schema: archive.Schema, Defaults: archive.Defaults}
+			if len(release.ConfigSchema) != 0 {
+				values.Schema = release.ConfigSchema
+			}
+			if locked {
+				values.Features, values.Values = pin.FeatureValues, pin.Config
+			}
+			effective, err := config.Resolve(pkg, values)
+			if err != nil {
+				return fmt.Errorf("%s: %w", pkg.ID, err)
+			}
+			digest, err := config.Digest(pkg, values)
+			if err != nil {
+				return err
+			}
+			var enabled []string
+			for _, name := range slices.Sorted(maps.Keys(effective.Features)) {
+				if effective.Features[name] {
+					enabled = append(enabled, name)
+					if pkg.Features[name].RequiresRestart {
+						result.restart = append(result.restart, pkg.ID+"."+name)
+					}
+				}
+			}
+			if locked && (pin.ConfigSHA256 != digest || !slices.Equal(pin.Features, enabled)) {
+				return fmt.Errorf("%s: resolved configuration differs from lock", pkg.ID)
+			}
+			acknowledged, newConsent, err := s.review(ctx, p.project.Security, dependency.Security, release, findingsOnly, accept)
+			if err != nil {
+				return fmt.Errorf("%s: %w", pkg.ID, err)
+			}
+			if !locked {
+				for _, fingerprint := range newConsent {
+					if direct {
+						dependency.Security.AcknowledgeFindings = append(dependency.Security.AcknowledgeFindings, fingerprint)
+					} else {
+						p.project.Security.AcknowledgeFindings = append(p.project.Security.AcknowledgeFindings, fingerprint)
+					}
+				}
+				if direct {
+					p.project.Dependencies[pkg.ID] = dependency
+				}
+				result.lock.Packages = append(result.lock.Packages, manifest.LockedPackage{
+					ID: pkg.ID, Version: pkg.Version, Source: "github:" + request.Source, PackagePath: release.Artifact.PackagePath,
+					Release: release.Root.Tag, Asset: release.Artifact.Asset, URL: release.ArchiveURL,
+					ReleaseManifestSHA256: release.RootSHA256, PackageManifestSHA256: release.Artifact.PackageManifestSHA256,
+					SHA256: release.Artifact.ArchiveSHA256, Size: release.Artifact.ArchiveSize, SignatureKey: release.Root.Signature.KeyID,
+					Features: enabled, FeatureValues: effective.Features, Config: dependency.Config, ConfigSHA256: digest,
+					DependsOn: dependencies, CompatibilityStatus: string(rating.Status), CompatibilityReason: rating.Reason,
+					CompatibilityContractSHA256: contract, AcknowledgedFindings: acknowledged,
+				})
+			} else if accept {
+				for i := range result.lock.Packages {
+					if result.lock.Packages[i].ID == pkg.ID {
+						result.lock.Packages[i].AcknowledgedFindings = acknowledged
+						break
+					}
+				}
+			}
+			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
+		}
+		if locked && accept {
+			result.lock.TrustPolicyRevision = s.TrustRevision
+		}
+		return nil
+	}
+	err := run()
+	return result, cleanup, err
+}
+
+func verifyPin(pin manifest.LockedPackage, release *github.Resolved) error {
+	artifact := release.Artifact
+	if release.Root.Signature == nil ||
+		pin.ID != artifact.PackageID || pin.Version != artifact.Version || pin.PackagePath != artifact.PackagePath ||
+		pin.Release != release.Root.Tag || pin.Asset != artifact.Asset || pin.URL != release.ArchiveURL ||
+		!strings.EqualFold(pin.ReleaseManifestSHA256, release.RootSHA256) ||
+		!strings.EqualFold(pin.PackageManifestSHA256, artifact.PackageManifestSHA256) ||
+		!strings.EqualFold(pin.SHA256, artifact.ArchiveSHA256) || pin.Size != artifact.ArchiveSize ||
+		pin.SignatureKey != release.Root.Signature.KeyID {
+		return fmt.Errorf("%s: signed release identity or digest differs from lock", pin.ID)
+	}
+	return nil
+}

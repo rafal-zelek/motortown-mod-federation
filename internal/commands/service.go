@@ -1,0 +1,169 @@
+package commands
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
+)
+
+type ReleaseSource interface {
+	Resolve(context.Context, resolver.SourceSelector, manifest.Target) (*github.Resolved, error)
+	ResolveTag(context.Context, resolver.SourceSelector, string) (*github.Resolved, error)
+}
+
+type Service struct {
+	Source        ReleaseSource
+	VT            *vt.Client
+	VTKey         credentials.Secret
+	TrustRevision uint64
+	LockPath      string
+	Strict        bool
+	Output        io.Writer
+	Consent       func(string) (bool, error)
+}
+
+type profile struct {
+	projectPath, lockPath, ownershipPath string
+	project                              manifest.Project
+	desiredBytes, lockBytes              []byte
+	lock                                 manifest.Lock
+	target                               install.Target
+}
+
+func (s Service) paths(path string) (string, string, error) {
+	file, err := filepath.Abs(path)
+	if err != nil {
+		return "", "", err
+	}
+	lock := s.LockPath
+	if lock == "" {
+		lock = strings.TrimSuffix(file, filepath.Ext(file)) + ".lock"
+	}
+	lock, err = filepath.Abs(lock)
+	if err == nil && file == lock {
+		err = errors.New("desired file and lockfile must be different paths")
+	}
+	return file, lock, err
+}
+
+func (s Service) readProfile(path string, readLock bool) (profile, error) {
+	var p profile
+	var err error
+	p.projectPath, p.lockPath, err = s.paths(path)
+	if err != nil {
+		return p, err
+	}
+	p.desiredBytes, err = os.ReadFile(p.projectPath)
+	if err != nil {
+		return p, err
+	}
+	p.project, err = manifest.ParseProject(p.desiredBytes)
+	if err != nil {
+		return p, err
+	}
+	root := p.project.Target.Root
+	if !filepath.IsAbs(root) {
+		root = filepath.Join(filepath.Dir(p.projectPath), root)
+	}
+	p.target = p.project.Target
+	p.target.Root = root
+	p.ownershipPath = filepath.Join(root, ".mtpm", "ownership.json")
+	if p.ownershipPath == p.projectPath || p.ownershipPath == p.lockPath {
+		return p, errors.New("profile path overlaps ownership metadata")
+	}
+	if readLock {
+		err = s.readLock(&p)
+	}
+	return p, err
+}
+
+func (s Service) readLock(p *profile) error {
+	data, err := os.ReadFile(p.lockPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lock, err := lockfile.Decode(data)
+	if err != nil {
+		return err
+	}
+	if lock.Project != p.project.Project.Name {
+		return fmt.Errorf("lock belongs to project %q", lock.Project)
+	}
+	if lock.TrustPolicyRevision > s.TrustRevision {
+		return fmt.Errorf("trust policy revision %d is below lock revision %d", s.TrustRevision, lock.TrustPolicyRevision)
+	}
+	p.lock, p.lockBytes = lock, data
+	return nil
+}
+
+func (s Service) printf(format string, args ...any) {
+	if s.Output != nil {
+		fmt.Fprintf(s.Output, format, args...)
+	}
+}
+
+func hash(data []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func selector(repo, id, packagePath, version string) resolver.SourceSelector {
+	return resolver.SourceSelector{
+		RepositoryURL: "https://github.com/" + repo, PackageID: id, PackagePath: packagePath, Selector: version,
+	}
+}
+
+func Init(path string) error {
+	project := manifest.Project{
+		Schema:  "motortown/v1",
+		Project: manifest.ProjectInfo{Name: "motortown"},
+		Target:  manifest.Target{Game: "MotorTown", Root: "."},
+		Install: manifest.InstallPolicy{RestartPolicy: "report"},
+	}
+	data, err := toml.Marshal(project)
+	if err != nil {
+		return err
+	}
+	if _, err := manifest.ParseProject(data); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
+}
+
+func Prompt(in io.Reader, out io.Writer) func(string) (bool, error) {
+	reader := bufio.NewReader(in)
+	return func(fingerprint string) (bool, error) {
+		fmt.Fprintf(out, "Allow exact finding %s? [y/N] ", fingerprint)
+		reply, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		answer := strings.ToLower(strings.TrimSpace(reply))
+		return answer == "y" || answer == "yes", nil
+	}
+}

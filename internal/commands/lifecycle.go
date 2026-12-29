@@ -1,0 +1,384 @@
+package commands
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/Masterminds/semver/v3"
+	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+)
+
+type Overrides struct {
+	Features       map[string]bool
+	Config         map[string]any
+	AcceptFindings []string
+}
+
+type editProfile func(*profile) (*github.Resolved, error)
+
+func (s Service) mutate(ctx context.Context, path string, readLock bool, fn func(*profile, *install.Transaction, ownership.Index) error) error {
+	initial, err := s.readProfile(path, false)
+	if err != nil {
+		return err
+	}
+	tx, err := install.Begin(ctx, initial.target, initial.projectPath, initial.lockPath)
+	if err != nil {
+		return err
+	}
+	defer tx.Close()
+	p, err := s.readProfile(path, readLock)
+	if err != nil {
+		return err
+	}
+	if p.target != initial.target {
+		return errors.New("profile target changed while acquiring the installation lock")
+	}
+	index, err := loadIndex(&p)
+	if err != nil {
+		return err
+	}
+	return fn(&p, tx, index)
+}
+
+func (s Service) apply(ctx context.Context, path string, locked bool, edit editProfile) error {
+	return s.mutate(ctx, path, true, func(p *profile, tx *install.Transaction, index ownership.Index) error {
+		original, err := toml.Marshal(p.project)
+		if err != nil {
+			return err
+		}
+		var seed *github.Resolved
+		if edit != nil {
+			seed, err = edit(p)
+			if err != nil {
+				return err
+			}
+		}
+		resolved, cleanup, err := s.resolve(ctx, p, locked, seed, false, true)
+		defer cleanup()
+		if err != nil {
+			return err
+		}
+		updated, warnings, err := tx.Prepare(resolved.packages, removed(index, resolved.lock), index)
+		for _, warning := range warnings {
+			s.printf("WARNING: %s\n", warning)
+		}
+		if err != nil {
+			return err
+		}
+		secretChanges, err := secretFiles(p, index, updated)
+		if err != nil {
+			return err
+		}
+		defer clearMetadata(secretChanges)
+		metadata := append([]install.MetadataFile(nil), secretChanges...)
+		if !locked {
+			desired, err := toml.Marshal(p.project)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(desired, original) {
+				if _, err := manifest.ParseProject(desired); err != nil {
+					return err
+				}
+				expected := hash(p.desiredBytes)
+				p.desiredBytes = desired
+				metadata = append(metadata, install.MetadataFile{Path: p.projectPath, Data: desired, ExpectedSHA256: &expected})
+			}
+		}
+		lock, err := lockfile.Encode(resolved.lock)
+		if err != nil {
+			return err
+		}
+		if locked {
+			oldCanonical, err := lockfile.Encode(p.lock)
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(lock, oldCanonical) {
+				lock = p.lockBytes
+			}
+		}
+		if !bytes.Equal(lock, p.lockBytes) {
+			var expected string
+			if p.lockBytes != nil {
+				expected = hash(p.lockBytes)
+			}
+			metadata = append(metadata, install.MetadataFile{Path: p.lockPath, Data: lock, ExpectedSHA256: &expected})
+		}
+		updated.ProjectPath = p.projectPath
+		updated.LockSHA256 = hash(lock)
+		updated.DesiredSHA256 = hash(p.desiredBytes)
+		ownershipFile, err := indexFile(p.ownershipPath, updated)
+		if err != nil {
+			return err
+		}
+		if err := tx.Commit(append(metadata, ownershipFile)); err != nil {
+			return err
+		}
+		if len(resolved.restart) > 0 && p.project.Install.RestartPolicy != "none" {
+			s.printf("Restart required by enabled features: %s\n", strings.Join(resolved.restart, ", "))
+		}
+		return nil
+	})
+}
+
+func loadIndex(p *profile) (ownership.Index, error) {
+	index, err := ownership.Load(p.ownershipPath)
+	if err != nil {
+		return index, err
+	}
+	if index.ProjectPath != "" && index.ProjectPath != p.projectPath {
+		return index, fmt.Errorf("target ownership belongs to profile %q", index.ProjectPath)
+	}
+	return index, nil
+}
+
+func indexFile(path string, index ownership.Index) (install.MetadataFile, error) {
+	data, err := json.MarshalIndent(index, "", "  ")
+	return install.MetadataFile{Path: path, Data: append(data, '\n')}, err
+}
+
+func removed(index ownership.Index, lock manifest.Lock) []string {
+	kept := make(map[string]bool)
+	for _, pkg := range lock.Packages {
+		kept[pkg.ID] = true
+	}
+	result := make(map[string]bool)
+	for _, c := range index.Claims {
+		if !kept[c.Package] {
+			result[c.Package] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(result))
+}
+
+func (s Service) Add(ctx context.Context, path string, source resolver.SourceSelector, over Overrides) error {
+	if s.Source == nil {
+		return errors.New("trusted release source is required")
+	}
+	return s.apply(ctx, path, false, func(p *profile) (*github.Resolved, error) {
+		release, err := s.Source.Resolve(ctx, source, p.project.Target)
+		if err != nil {
+			return nil, err
+		}
+		if p.project.Dependencies == nil {
+			p.project.Dependencies = make(map[string]manifest.Dependency)
+		}
+		id := release.Package.ID
+		if previous, exists := p.project.Dependencies[id]; exists {
+			if previous.Version != release.Package.Version {
+				release.Close()
+				return nil, fmt.Errorf("%s is already declared; use update --to for an exact version change", id)
+			}
+			release.Close()
+			return nil, fmt.Errorf("%s is already declared", id)
+		}
+		p.project.Dependencies[id] = manifest.Dependency{
+			Version: release.Package.Version, Source: "github:" + resolver.RepositoryName(source.RepositoryURL),
+			PackagePath: release.Artifact.PackagePath, Features: over.Features, Config: over.Config,
+			Security: manifest.SecurityPolicy{AcknowledgeFindings: over.AcceptFindings},
+		}
+		return release, nil
+	})
+}
+
+func (s Service) Install(ctx context.Context, path string, locked bool) error {
+	return s.apply(ctx, path, locked, nil)
+}
+
+func (s Service) UpdateTo(ctx context.Context, path, id, version string) error {
+	if err := manifest.ValidateExactVersion(version); err != nil {
+		return err
+	}
+	return s.apply(ctx, path, false, func(p *profile) (*github.Resolved, error) {
+		dep, exists := p.project.Dependencies[id]
+		if !exists {
+			return nil, fmt.Errorf("%s is not a direct dependency", id)
+		}
+		dep.Version, dep.Asset = version, ""
+		p.project.Dependencies[id] = dep
+		return nil, nil
+	})
+}
+
+type UpdateNotice struct {
+	ID, Current, Latest string
+}
+
+func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, error) {
+	p, err := s.readProfile(path, true)
+	if err != nil {
+		return nil, err
+	}
+	var notices []UpdateNotice
+	for _, id := range slices.Sorted(maps.Keys(p.project.Dependencies)) {
+		dep := p.project.Dependencies[id]
+		repo := resolver.RepositoryName(dep.Source)
+		if repo == "" {
+			repo = resolver.RepositoryName(p.project.Source.Repository)
+		}
+		if s.Source == nil {
+			return nil, errors.New("trusted release source is required")
+		}
+		release, err := s.Source.Resolve(ctx, selector(repo, id, dep.PackagePath, resolver.Latest), p.project.Target)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", id, err)
+		}
+		latest := release.Package.Version
+		err = release.Close()
+		if err != nil {
+			return nil, err
+		}
+		if isNewer(latest, dep.Version) {
+			notices = append(notices, UpdateNotice{ID: id, Current: dep.Version, Latest: latest})
+		}
+	}
+	return notices, nil
+}
+
+func (s Service) Remove(ctx context.Context, path, id string) error {
+	return s.apply(ctx, path, false, func(p *profile) (*github.Resolved, error) {
+		if _, exists := p.project.Dependencies[id]; !exists {
+			return nil, fmt.Errorf("%s is not a direct dependency", id)
+		}
+		delete(p.project.Dependencies, id)
+		return nil, nil
+	})
+}
+
+func (s Service) Uninstall(ctx context.Context, path string) error {
+	return s.mutate(ctx, path, false, func(p *profile, tx *install.Transaction, index ownership.Index) error {
+		updated, warnings, err := tx.Prepare(nil, removed(index, manifest.Lock{}), index)
+		for _, warning := range warnings {
+			s.printf("WARNING: %s\n", warning)
+		}
+		if err != nil {
+			return err
+		}
+		file, err := indexFile(p.ownershipPath, updated)
+		if err != nil {
+			return err
+		}
+		return tx.Commit([]install.MetadataFile{file})
+	})
+}
+
+// Prune clears generated profile metadata after uninstall. Removing the
+// operator's project file requires an explicit request.
+func (s Service) Prune(ctx context.Context, path string, removeProfile bool) error {
+	return s.mutate(ctx, path, false, func(p *profile, tx *install.Transaction, index ownership.Index) error {
+		if len(index.Claims) != 0 {
+			return errors.New("uninstall owned packages before pruning metadata")
+		}
+		files := []install.MetadataFile{{Path: p.lockPath, Delete: true}, {Path: p.ownershipPath, Delete: true}}
+		if _, _, err := tx.Prepare(nil, nil, index); err != nil {
+			return err
+		}
+		if err := tx.Commit(files); err != nil {
+			return err
+		}
+		if !removeProfile {
+			return nil
+		}
+		// The profile locates the target journal. Remove it only after
+		// generated metadata is committed and recovery is complete.
+		current, err := os.ReadFile(p.projectPath)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, p.desiredBytes) {
+			return errors.New("profile changed during prune; desired file preserved")
+		}
+		return os.Remove(p.projectPath)
+	})
+}
+
+func (s Service) Inspect(ctx context.Context, path string, locked, preview, findingsOnly bool) error {
+	p, err := s.readProfile(path, true)
+	if err != nil {
+		return err
+	}
+	resolved, cleanup, err := s.resolve(ctx, &p, locked, nil, findingsOnly, false)
+	defer cleanup()
+	if err != nil {
+		return err
+	}
+	if preview {
+		index, err := loadIndex(&p)
+		if err != nil {
+			return err
+		}
+		remove := removed(index, resolved.lock)
+		next, warnings, err := install.Preview(ctx, p.target, resolved.packages, remove, index)
+		if err != nil {
+			return err
+		}
+		files, err := secretFiles(&p, index, next)
+		if err != nil {
+			return err
+		}
+		clearMetadata(files)
+		for _, pkg := range resolved.lock.Packages {
+			s.printf("install %s@%s (%s)\n", pkg.ID, pkg.Version, pkg.Asset)
+		}
+		for _, id := range remove {
+			s.printf("remove %s\n", id)
+		}
+		for _, warning := range warnings {
+			s.printf("WARNING: %s\n", warning)
+		}
+	}
+	return nil
+}
+
+func (s Service) Doctor(path string) error {
+	p, err := s.readProfile(path, false)
+	if err != nil {
+		return err
+	}
+	index, err := loadIndex(&p)
+	if err != nil {
+		return err
+	}
+	drift, err := ownership.Drift(p.target.Root, index)
+	if err != nil {
+		return err
+	}
+	if index.DesiredSHA256 != "" && hash(p.desiredBytes) != index.DesiredSHA256 {
+		drift = append(drift, "desired file modified since install")
+	}
+	lock, err := os.ReadFile(p.lockPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if index.LockSHA256 != "" && hash(lock) != index.LockSHA256 {
+		drift = append(drift, "lockfile changed or missing since install")
+	}
+	if index.DesiredSHA256 == "" {
+		s.printf("No installed profile recorded\n")
+	}
+	if len(drift) > 0 {
+		return errors.New(strings.Join(drift, "\n"))
+	}
+	s.printf("No recorded drift\n")
+	return nil
+}
+
+func isNewer(latest, current string) bool {
+	a, errA := semver.StrictNewVersion(latest)
+	b, errB := semver.StrictNewVersion(current)
+	return errA == nil && errB == nil && a.GreaterThan(b)
+}
