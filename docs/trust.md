@@ -1,0 +1,94 @@
+# Release trust
+
+Pass a local keyring with the `--keyring PATH` option on an `mtpm` command or set
+`MOTORTOWN_TRUST_KEYRING`. Use the same keyring for `mtmod release verify`
+and `mtmod release diff`. Install the initial keyring from a trusted source
+and confirm the publisher key fingerprint independently of the release. The
+first policy revision is normally `1`. Every key is scoped to one GitHub
+repository by its HTTPS URL.
+
+The keyring is a JSON object with a revision and a list of key records.
+
+```json
+{
+  "revision": 1,
+  "keys": [
+    {
+      "id": "<lowercase SHA-256 of the raw Ed25519 public key>",
+      "repository": "https://github.com/owner/repository",
+      "publicKey": "<standard base64 of the raw 32-byte Ed25519 public key>",
+      "status": "active",
+      "introducedRevision": 1
+    }
+  ]
+}
+```
+
+A key can include UTC RFC 3339 `notBefore` and `notAfter` timestamps.
+Verification checks the current time. To derive the ID and public value from
+a confirmed Ed25519 SubjectPublicKeyInfo PEM, run:
+
+```sh
+openssl pkey -pubin -in publisher-public.pem -outform DER | tail -c 32 | openssl dgst -sha256 -r
+openssl pkey -pubin -in publisher-public.pem -outform DER | tail -c 32 | openssl base64 -A
+```
+
+## Format and verification
+
+`release-manifest.json` contains RFC 8785 canonical JSON and is signed
+byte for byte. `release-manifest.sig` holds the raw 64-byte Ed25519
+signature. The manifest binds the repository URL, tag, artifact names,
+exact package versions, archive sizes and hashes, and the paths, sizes
+and hashes of the embedded package manifests and referenced schemas.
+
+The GitHub connector checks the repository and release tag, verifies the
+signature against the publisher key and checks the signed archive size and
+SHA-256 before opening the ZIP. A locked install uses its exact tag and
+checks the recorded root and package digests. Downloaded archives live
+in per-operation temporary files.
+
+Use a `federation-v<version>` tag for a signed release published alongside
+ordinary GitHub releases. Releases in the `federation-` namespace require
+both trust files. Ordinary tags participate in package resolution when
+they publish a detached release signature.
+
+Supply a signing key through `--key-file` on `mtmod` signing commands or
+`MTMOD_SIGNING_KEY_FILE`. The external file accepts exactly 32 raw Ed25519
+seed bytes or a single unencrypted PKCS#8 Ed25519 PEM private key. Store
+the private key outside the project, in a protected file or a CI secret.
+
+For private GitHub repositories, set `MOTORTOWN_GITHUB_TOKEN` or store
+the token as the default GitHub credential in the platform credential
+store. The token authorizes read requests on the GitHub API. Redirects
+to asset storage use GitHub's short-lived asset URLs.
+
+## Rotation and revocation
+
+Pin a separate offline policy authority public key alongside the initial
+keyring. Its private key signs the exact bytes of each policy update.
+Operators verify the detached signature against the pinned authority before
+updating the installed policy.
+
+```sh
+openssl pkeyutl -sign -rawin -inkey authority-private.pem -in next.json -out next.sig
+mtpm trust rotate --current trusted.json --candidate next.json \
+  --signature next.sig --authority authority-public.pem
+```
+
+The transition requires a strictly greater revision and preserves all
+previous key records and their introduction revisions. A revoked key
+cannot become active again. The authority may sign a policy that revokes
+all publisher keys.
+
+Publish a new trusted keyring through the same independent channel used for
+the initial policy. Add the new key with `introducedRevision` set to the revision that introduces it.
+Sign new releases with the new key and include the new `policyRevision` in
+their signed root. Verification accepts policy revisions from that key's
+introduction through the current keyring revision. Projects record the
+trusted policy revision in their lock and reject older local policies.
+
+Historical releases can still verify while their signing key is active and
+within its validity window. To revoke a key, increase the policy revision
+and mark its status `revoked`. Revocation applies to all releases signed by
+that key, including locked releases and roots signed before the change.
+Distribution and protection of the keyring are operator responsibilities.

@@ -1,0 +1,208 @@
+// Package github resolves signed package releases through GitHub's REST API.
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
+)
+
+const (
+	manifestAsset  = "release-manifest.json"
+	signatureAsset = "release-manifest.sig"
+	maxMetadata    = 16 << 20
+)
+
+var errNotFound = errors.New("GitHub release resource not found")
+
+type credentialStore interface {
+	Get(service, account string) ([]byte, error)
+}
+
+type release struct {
+	Tag        string  `json:"tag_name"`
+	Draft      bool    `json:"draft"`
+	Prerelease bool    `json:"prerelease"`
+	Assets     []asset `json:"assets"`
+}
+
+type asset struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (r release) asset(name string) (asset, error) {
+	var found asset
+	for _, candidate := range r.Assets {
+		if candidate.Name != name {
+			continue
+		}
+		if found.ID != 0 || candidate.ID <= 0 {
+			return asset{}, fmt.Errorf("invalid or duplicate GitHub asset %q", name)
+		}
+		found = candidate
+	}
+	if found.ID == 0 {
+		return asset{}, fmt.Errorf("%w: asset %q", errNotFound, name)
+	}
+	return found, nil
+}
+
+type session struct {
+	client    *http.Client
+	baseURL   string
+	apiOrigin *url.URL
+	repoPath  string
+	token     string
+}
+
+func (s session) get(ctx context.Context, endpoint, accept string, redirects bool) (io.ReadCloser, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+s.repoPath+endpoint, nil)
+	if err != nil {
+		return nil, errors.New("invalid GitHub API request")
+	}
+	request.Header.Set("Accept", accept)
+	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if s.token != "" {
+		request.Header.Set("Authorization", "Bearer "+s.token)
+	}
+
+	client := *s.client
+	client.Jar = nil
+	previous := client.CheckRedirect
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if !redirects || len(via) >= 10 {
+			return errors.New("unexpected GitHub API redirect")
+		}
+		host := strings.ToLower(next.URL.Hostname())
+		sameOrigin := next.URL.Scheme == s.apiOrigin.Scheme && strings.EqualFold(next.URL.Host, s.apiOrigin.Host)
+		gitHubStorage := next.URL.Scheme == "https" && next.URL.Port() == "" &&
+			(host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" || host == "github-releases.githubusercontent.com")
+		localFixture := s.apiOrigin.Scheme == "http" && next.URL.Scheme == "http" && loopback(host)
+		if next.URL.User != nil || (!sameOrigin && !gitHubStorage && !localFixture) {
+			return errors.New("invalid GitHub asset redirect destination")
+		}
+		if previous != nil {
+			if err := previous(next, via); err != nil {
+				return err
+			}
+		}
+		// The asset location is pre-authorized. Strip credentials even on a
+		// same-origin redirect or a redirect back to the API.
+		next.Header.Del("Authorization")
+		return nil
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("GitHub HTTP request failed")
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		if response.StatusCode == http.StatusNotFound {
+			return nil, errNotFound
+		}
+		return nil, fmt.Errorf("GitHub HTTP status %d", response.StatusCode)
+	}
+	return response.Body, nil
+}
+
+func (s session) json(ctx context.Context, endpoint string, target any) error {
+	body, err := s.get(ctx, endpoint, "application/vnd.github+json", false)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	data, err := readLimited(body, maxMetadata)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, target)
+}
+
+func (s session) download(ctx context.Context, r release, name string) (io.ReadCloser, error) {
+	a, err := r.asset(name)
+	if err != nil {
+		return nil, err
+	}
+	return s.get(ctx, "/releases/assets/"+strconv.FormatInt(a.ID, 10), "application/octet-stream", true)
+}
+
+func (s session) bytes(ctx context.Context, r release, name string, limit int64) ([]byte, error) {
+	body, err := s.download(ctx, r, name)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return readLimited(body, limit)
+}
+
+func readLimited(reader io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("GitHub asset exceeds size limit")
+	}
+	return data, nil
+}
+
+func (c *Client) session(repository string) (session, error) {
+	base := strings.TrimRight(c.APIBaseURL, "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	origin, err := url.Parse(base)
+	if err != nil || origin.Host == "" || origin.User != nil || origin.RawQuery != "" ||
+		origin.ForceQuery || origin.Fragment != "" || (origin.Scheme != "https" &&
+		(origin.Scheme != "http" || !loopback(origin.Hostname()))) {
+		return session{}, errors.New("invalid GitHub API base URL")
+	}
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	token := os.Getenv("MOTORTOWN_GITHUB_TOKEN")
+	if c.Credentials != nil && token == "" {
+		value, err := c.Credentials.Get(credentials.ServiceGitHub, "default")
+		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
+			return session{}, errors.New("GitHub credential store unavailable")
+		}
+		token = string(value)
+	} else if c.Credentials == nil && token == "" && c.APIBaseURL == "" {
+		// Public repositories can be read on hosts without a platform keyring.
+		value, _, _ := credentials.Resolve(credentials.ServiceGitHub, "default")
+		token = string(value)
+	}
+	if token != "" && !loopback(origin.Hostname()) &&
+		!(origin.Scheme == "https" && strings.EqualFold(origin.Host, "api.github.com")) {
+		return session{}, errors.New("GitHub credentials require the GitHub API origin")
+	}
+	if strings.ContainsAny(token, " \t\r\n") {
+		return session{}, errors.New("invalid GitHub credential")
+	}
+	return session{
+		token:  token,
+		client: client, baseURL: base, apiOrigin: origin,
+		repoPath: "/repos/" + strings.TrimPrefix(repository, "https://github.com/"),
+	}, nil
+}
+
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
+}
