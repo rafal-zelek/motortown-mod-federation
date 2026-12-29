@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 )
 
 const baselineRecipe = `schema = "motortown/creator/v1"
@@ -141,7 +143,9 @@ func TestFetchBaselineAsVerifiedBundleInput(t *testing.T) {
 	expectFailure("predates")
 	delete(f.releases, "mods-v9.0.0")
 	delete(f.releases, r.Tag)
-	expectFailure("asset")
+	if tag, err := fetch(); err != nil || tag != "" {
+		t.Fatalf("missing federation release = %q, %v", tag, err)
+	}
 	delete(f.releases, "mods-v1.9.4")
 	if tag, err := fetch(); err != nil || tag != "" {
 		t.Fatalf("first release = %q, %v", tag, err)
@@ -181,5 +185,101 @@ func TestFetchBaselineReadsWholeHistory(t *testing.T) {
 				t.Fatalf("expected %q, got %v", test.contains, err)
 			}
 		})
+	}
+}
+
+func TestPreviousReleaseForPrerelease(t *testing.T) {
+	for _, tc := range []struct {
+		candidate string
+		tags      []string
+		want      string
+		fail      bool
+	}{
+		{"2.0.0-rc.1", []string{"v1.9.0", "v1.10.0", "v2.0.0-rc.1"}, "v1.10.0", false},
+		{"2.0.0-snapshot.1", []string{"v1.9.0", "v2.0.0"}, "", true},
+		{"2.0.0-rc.1", []string{"v2.1.0"}, "", true},
+		{"2.0.0", []string{"v1.9.0", "v2.0.0"}, "v1.9.0", false},
+	} {
+		t.Run(tc.candidate+fmt.Sprint(tc.tags), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				releases := make([]release, 0, len(tc.tags))
+				for _, tag := range tc.tags {
+					releases = append(releases, release{Tag: tag, Assets: []asset{{ID: 1, Name: signatureAsset}}})
+				}
+				_ = json.NewEncoder(w).Encode(releases)
+			}))
+			defer server.Close()
+			c := Client{APIBaseURL: server.URL, Keyring: newFixture(t).keyring}
+			s, _, err := c.sourceSession(resolver.SourceSelector{RepositoryURL: fixtureRepository, Selector: tc.candidate})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := semver.StrictNewVersion(tc.candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.previousRelease(t.Context(), "v", v)
+			if (err != nil) != tc.fail || got.Tag != tc.want {
+				t.Fatalf("got %q, %v; want %q, fail %v", got.Tag, err, tc.want, tc.fail)
+			}
+		})
+	}
+}
+
+func TestPackageBaselineUsesSignedPackageVersion(t *testing.T) {
+	f := newFixture(t)
+	f.commit = strings.Repeat("a", 40)
+	work := t.TempDir()
+	input := filepath.Join(work, "dist")
+	if err := os.Mkdir(input, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(work, name)
+		if err := os.WriteFile(p, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("dist/file.txt", []byte("example mod"))
+	ring, err := json.Marshal(f.keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("trusted.json", ring)
+	recipe := write("creator-release.toml", []byte(baselineRecipe))
+	opts := fedrelease.RecipeOptions{Commit: f.commit, KeyFile: write("seed", f.private.Seed()), Tag: "v9.0.0", ProductVersion: "9.0.0"}
+	spec, done, err := fedrelease.LoadCreatorRecipe(recipe, input, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	published := filepath.Join(work, "published")
+	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: published, KeyFile: opts.KeyFile}); err != nil {
+		t.Fatal(err)
+	}
+	r := release{Tag: "v9.0.0"}
+	files, err := os.ReadDir(published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, file := range files {
+		id := int64(i + 1)
+		r.Assets = append(r.Assets, asset{id, file.Name()})
+		f.files[id], err = os.ReadFile(filepath.Join(published, file.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.releases[r.Tag] = r
+	c := f.client()
+	dest := filepath.Join(work, "prior")
+	tag, err := c.FetchPackageBaseline(t.Context(), fixtureRepository, "1.11.0-rc.1", "test.core", "core", dest)
+	if err != nil || tag != "v9.0.0" {
+		t.Fatalf("got %q, %v", tag, err)
+	}
+	if _, err := c.FetchPackageBaseline(t.Context(), fixtureRepository, "1.10.0-rc.1", "test.core", "core", filepath.Join(work, "blocked")); err == nil {
+		t.Fatal("accepted RC after stable package")
 	}
 }

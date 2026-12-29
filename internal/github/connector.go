@@ -69,6 +69,9 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 	if err != nil {
 		return nil, err
 	}
+	if resolver.IsCommit(source.Selector) {
+		return c.resolveSnapshot(ctx, session, source)
+	}
 	exact := resolver.IsExactVersion(source.Selector)
 	if exact {
 		for _, tag := range []string{federationPrefix + "v" + source.Selector, "v" + source.Selector, source.Selector} {
@@ -176,6 +179,10 @@ func (c *Client) ResolveTag(ctx context.Context, source resolver.SourceSelector,
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(tag, "ci-") && resolver.IsCommit(strings.TrimPrefix(tag, "ci-")) {
+		source.Selector = strings.TrimPrefix(tag, "ci-")
+		return c.resolveSnapshot(ctx, session, source)
+	}
 	r, err := session.tag(ctx, tag)
 	if err != nil {
 		return nil, err
@@ -229,7 +236,7 @@ func (r release) publishedPackageRelease() bool {
 		return true
 	}
 	for _, asset := range r.Assets {
-		if asset.Name == signatureAsset {
+		if asset.Name == signatureAsset || asset.Name == EnvelopeName {
 			return true
 		}
 	}
@@ -237,11 +244,40 @@ func (r release) publishedPackageRelease() bool {
 }
 
 func (c *Client) readCandidates(ctx context.Context, session session, source resolver.SourceSelector, release release) ([]candidate, error) {
+	if session.bundle == nil && release.hasEnvelope() {
+		var cleanup func()
+		var err error
+		session, cleanup, err = session.releaseEnvelope(ctx, release)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+	}
 	signed, err := c.readSignedRoot(ctx, session, source.RepositoryURL, release)
 	if err != nil {
 		return nil, err
 	}
+	if release.hasEnvelope() {
+		var commit struct {
+			SHA string `json:"sha"`
+		}
+		if err := session.json(ctx, "/commits/"+url.PathEscape("refs/tags/"+release.Tag), &commit); err != nil {
+			return nil, fmt.Errorf("resolve GitHub tag commit: %w", err)
+		}
+		if !strings.EqualFold(signed.root.Commit, commit.SHA) {
+			return nil, errors.New("signed release commit differs from GitHub tag")
+		}
+	}
 	root, rootBytes := signed.root, signed.payload
+	if (source.Selector == resolver.Latest || source.Selector == resolver.LatestCompatible) && !release.Prerelease {
+		version, err := semver.StrictNewVersion(root.Release)
+		if err != nil {
+			return nil, err
+		}
+		if version.Prerelease() != "" {
+			return nil, resolver.ErrPackageNotFound
+		}
+	}
 	artifacts, err := resolver.SelectSourceArtifacts(root, source)
 	rootHash := manifest.SHA256(rootBytes)
 	if errors.Is(err, resolver.ErrAmbiguousPackage) {
@@ -255,7 +291,19 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 	}
 	results := make([]candidate, 0, len(artifacts))
 	for _, artifact := range artifacts {
+		if source.Selector == resolver.Latest || source.Selector == resolver.LatestCompatible {
+			version, err := semver.StrictNewVersion(artifact.Version)
+			if err != nil {
+				return nil, err
+			}
+			if version.Prerelease() != "" {
+				continue
+			}
+		}
 		results = append(results, candidate{release: release, root: root, rootHash: rootHash, artifact: artifact})
+	}
+	if len(results) == 0 {
+		return nil, resolver.ErrPackageNotFound
 	}
 	return results, nil
 }
@@ -350,6 +398,19 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	if c.selectionError != nil {
 		return nil, c.selectionError
 	}
+	if session.bundle == nil && c.release.hasEnvelope() {
+		var cleanup func()
+		var err error
+		session, cleanup, err = session.releaseEnvelope(ctx, c.release)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		root, err := session.bytes(ctx, c.release, manifestAsset, maxMetadata)
+		if err != nil || manifest.SHA256(root) != c.rootHash {
+			return nil, errors.New("Federation envelope changed after release discovery")
+		}
+	}
 	body, err := session.download(ctx, c.release, c.artifact.Asset)
 	if err != nil {
 		return nil, err
@@ -362,6 +423,9 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	}
 	result := &Resolved{Root: c.root, Artifact: c.artifact, RootSHA256: c.rootHash, ArchivePath: file.Name(),
 		ArchiveURL: c.root.Repository + "/releases/download/" + url.PathEscape(c.root.Tag) + "/" + url.PathEscape(c.artifact.Asset)}
+	if c.release.hasEnvelope() {
+		result.ArchiveURL = c.root.Repository + "/releases/download/" + url.PathEscape(c.root.Tag) + "/" + EnvelopeName
+	}
 	defer func() {
 		if resultErr != nil {
 			result.Close()

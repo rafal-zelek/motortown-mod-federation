@@ -77,6 +77,21 @@ func Evaluate(pkg manifest.PackageManifest, target manifest.Target) Compatibilit
 			return result(Incompatible, fmt.Sprintf("requires loader version %s, target is %s", pkg.Engine.LoaderVersion, target.LoaderVersion), "")
 		}
 	}
+	if pkg.Engine.ModLoader != "" {
+		constraint, err := semver.NewConstraint(pkg.Engine.ModLoader)
+		if err != nil {
+			return result(Unknown, "invalid mod_loader constraint: "+err.Error(), "")
+		}
+		if target.ModLoaderVersion == "" {
+			if missing == "" {
+				missing = fmt.Sprintf("target mod loader version is unavailable, package requires %s", pkg.Engine.ModLoader)
+			}
+		} else if version, err := semver.StrictNewVersion(target.ModLoaderVersion); err != nil {
+			return result(Unknown, "invalid target mod loader version", "")
+		} else if !constraint.Check(version) {
+			return result(Incompatible, fmt.Sprintf("requires mod loader %s, target is %s", pkg.Engine.ModLoader, target.ModLoaderVersion), "")
+		}
+	}
 	if len(pkg.Engine.Platforms) > 0 {
 		switch {
 		case target.Platform == "":
@@ -163,6 +178,9 @@ func SelectLatestCompatible(releases []PackageVersion, target manifest.Target) (
 		if err != nil {
 			return PackageVersion{}, fmt.Errorf("candidate version %q: %w", raw, err)
 		}
+		if version.Prerelease() != "" {
+			continue
+		}
 		rating := Evaluate(candidate.Manifest, target)
 		if !rating.EligibleForLatestCompatible() {
 			continue
@@ -199,6 +217,7 @@ type contract struct {
 	Incompatible  []buildRange `json:"knownIncompatible"`
 	Loader        string       `json:"loader"`
 	LoaderVersion string       `json:"loaderVersion"`
+	ModLoader     string       `json:"modLoader,omitempty"`
 	Platforms     []string     `json:"platforms"`
 }
 
@@ -207,7 +226,7 @@ func normalize(pkg manifest.PackageManifest) (contract, error) {
 	if version == 0 {
 		version = 1
 	}
-	c := contract{Version: version, Game: strings.ToLower(pkg.Engine.Game), Loader: strings.ToLower(pkg.Engine.Loader), LoaderVersion: pkg.Engine.LoaderVersion, Supported: []buildRange{}, Untested: []buildRange{}, Incompatible: []buildRange{}, Platforms: []string{}}
+	c := contract{Version: version, Game: strings.ToLower(pkg.Engine.Game), Loader: strings.ToLower(pkg.Engine.Loader), LoaderVersion: pkg.Engine.LoaderVersion, ModLoader: pkg.Engine.ModLoader, Supported: []buildRange{}, Untested: []buildRange{}, Incompatible: []buildRange{}, Platforms: []string{}}
 	for _, platform := range pkg.Engine.Platforms {
 		c.Platforms = append(c.Platforms, strings.ToLower(platform))
 	}
@@ -319,6 +338,9 @@ func CompareContract(previous, candidate manifest.PackageManifest) (Compatibilit
 	if a.Loader != b.Loader || a.LoaderVersion != b.LoaderVersion {
 		change.ChangedFields = append(change.ChangedFields, "loader")
 	}
+	if a.ModLoader != b.ModLoader && !(rangeIncludes(a.ModLoader, b.ModLoader) && rangeIncludes(b.ModLoader, a.ModLoader)) {
+		change.ChangedFields = append(change.ChangedFields, "mod_loader")
+	}
 	if !slices.Equal(a.Platforms, b.Platforms) {
 		change.ChangedFields = append(change.ChangedFields, "platforms")
 	}
@@ -333,7 +355,13 @@ func CompareContract(previous, candidate manifest.PackageManifest) (Compatibilit
 	if err != nil {
 		return change, fmt.Errorf("candidate version: %w", err)
 	}
-	if old.Major() == 0 {
+	minorOnly := len(change.ChangedFields) == 1 && change.ChangedFields[0] == "mod_loader" && rangeIncludes(b.ModLoader, a.ModLoader)
+	if minorOnly {
+		if old.Minor() == math.MaxUint64 {
+			return change, fmt.Errorf("previous minor version cannot be incremented")
+		}
+		change.RequiredVersion = fmt.Sprintf("%d.%d.0", old.Major(), old.Minor()+1)
+	} else if old.Major() == 0 {
 		if old.Minor() == math.MaxUint64 {
 			change.RequiredVersion = "1.0.0"
 		} else {
@@ -349,8 +377,12 @@ func CompareContract(previous, candidate manifest.PackageManifest) (Compatibilit
 	if err != nil {
 		return change, err
 	}
-	if next.LessThan(minimum) {
-		return change, fmt.Errorf("compatibility contract changed (%s), requires version %s or higher", strings.Join(change.ChangedFields, ", "), change.RequiredVersion)
+	nextCore, err := semver.StrictNewVersion(fmt.Sprintf("%d.%d.%d", next.Major(), next.Minor(), next.Patch()))
+	if err != nil {
+		return change, err
+	}
+	if nextCore.LessThan(minimum) {
+		return change, fmt.Errorf("compatibility contract changed (%s), requires version %s or higher; bump the package version or restore the previous compatibility contract", strings.Join(change.ChangedFields, ", "), change.RequiredVersion)
 	}
 	return change, nil
 }

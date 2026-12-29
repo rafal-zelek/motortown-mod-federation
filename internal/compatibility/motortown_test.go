@@ -136,3 +136,46 @@ func TestExactEvidenceOutsideSupportedRangeChangesContract(t *testing.T) {
 		}
 	}
 }
+
+func TestModLoaderRangeContractAndPrerelease(t *testing.T) {
+	previous := policyFixture()
+	previous.Version = "1.4.0"
+	previous.Engine.ModLoader = "1.x"
+	target := targetFixture("0.7.21-B1194")
+	target.ModLoaderVersion = "1.5.0"
+	if got := Evaluate(previous, target); got.Status == Incompatible || got.Reason == "target mod loader version is unavailable, package requires 1.x" {
+		t.Fatalf("matching target: %+v", got)
+	}
+	target.ModLoaderVersion = "2.0.0"
+	if got := Evaluate(previous, target); got.Status != Incompatible {
+		t.Fatalf("outside range: %+v", got)
+	}
+	target.ModLoaderVersion = ""
+	if got := Evaluate(previous, target); got.Status != Unknown {
+		t.Fatalf("missing target: %+v", got)
+	}
+	candidate := previous
+	candidate.Engine.ModLoader = ">=1.0.0 <3.0.0"
+	candidate.Version = "1.5.0-rc.1"
+	if _, err := CompareContract(previous, candidate); err != nil {
+		t.Fatalf("expansion RC: %v", err)
+	}
+	candidate.Engine.ModLoader = ">=1.4.0 <2.0.0"
+	if _, err := CompareContract(previous, candidate); err == nil {
+		t.Fatal("narrowing accepted without major bump")
+	}
+	candidate.Version = "2.0.0-rc.1"
+	if _, err := CompareContract(previous, candidate); err != nil {
+		t.Fatalf("major RC: %v", err)
+	}
+}
+
+func TestLatestCompatibleExcludesPrereleases(t *testing.T) {
+	stable := policyFixture()
+	prerelease := stable
+	prerelease.Version = "2.0.0-rc.1"
+	got, err := SelectLatestCompatible([]PackageVersion{{Version: prerelease.Version, Manifest: prerelease}, {Version: stable.Version, Manifest: stable}}, targetFixture("0.7.21-B1194"))
+	if err != nil || got.Version != stable.Version {
+		t.Fatalf("got %q, %v", got.Version, err)
+	}
+}

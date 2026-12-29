@@ -1,0 +1,346 @@
+package release
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/config"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
+)
+
+const (
+	declarativePayload = "payload"
+	runtimeDescriptor  = "mtmod-runtime.json"
+	settingsSchema     = "config.schema.json"
+	settingsDefaults   = "config.defaults.toml"
+	settingsTemplate   = "effective-config.json"
+)
+
+type declarativeRecipe struct {
+	Schema string `toml:"schema"`
+	Mod    struct {
+		ID         string `toml:"id"`
+		Name       string `toml:"name"`
+		Target     string `toml:"target"`
+		Version    string `toml:"version"`
+		Repository string `toml:"repository"`
+		License    string `toml:"license"`
+	} `toml:"mod"`
+	Compatibility struct {
+		GameBuilds []string `toml:"game_builds"`
+		ModLoader  string   `toml:"mod_loader"`
+	} `toml:"compatibility"`
+	Entrypoints struct {
+		Lua    *string `toml:"lua"`
+		Native *string `toml:"native"`
+	} `toml:"entrypoints"`
+	NativeReload *nativeReload                 `toml:"native_reload"`
+	Features     map[string]declarativeFeature `toml:"features"`
+	Config       map[string]any                `toml:"config"`
+
+	schema, defaults []byte
+}
+
+type nativeReload struct {
+	Contract string `toml:"contract" json:"contract"`
+	Symbol   string `toml:"symbol" json:"symbol"`
+}
+
+var nativeSymbol = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+type runtimeEntrypoints struct {
+	Lua    *string `json:"lua,omitempty"`
+	Native *string `json:"native,omitempty"`
+}
+
+type declarativeFeature struct {
+	Type    string `toml:"type"`
+	Default *bool  `toml:"default"`
+}
+
+func readDeclarativeRecipe(filename string, data []byte) (creatorRecipe, error) {
+	var r declarativeRecipe
+	var recipe creatorRecipe
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&r); err != nil {
+		return recipe, fmt.Errorf("creator recipe: %w", err)
+	}
+	switch {
+	case r.Schema != "" && r.Schema != creatorRecipeSchema:
+		return recipe, fmt.Errorf("expected creator recipe schema %q", creatorRecipeSchema)
+	case r.Mod.Name == "" || strings.TrimSpace(r.Mod.Name) != r.Mod.Name || strings.ContainsFunc(r.Mod.Name, unicode.IsControl):
+		return recipe, fmt.Errorf("mod.name: expected a non-empty name")
+	case r.Mod.Target != "dedicated":
+		return recipe, fmt.Errorf("mod.target: expected dedicated")
+	}
+	if err := archive.ValidatePath(r.Mod.ID); err != nil || strings.Contains(r.Mod.ID, "/") {
+		return recipe, fmt.Errorf("mod.id: invalid directory name %q", r.Mod.ID)
+	}
+	if r.NativeReload != nil {
+		if r.Entrypoints.Native == nil || *r.Entrypoints.Native == "" {
+			return recipe, fmt.Errorf("native_reload requires entrypoints.native")
+		}
+		if r.NativeReload.Contract != "stateless-sampler-v1" {
+			return recipe, fmt.Errorf("native_reload.contract: expected stateless-sampler-v1")
+		}
+		if !nativeSymbol.MatchString(r.NativeReload.Symbol) {
+			return recipe, fmt.Errorf("native_reload.symbol: expected a native symbol identifier")
+		}
+	}
+	if err := manifest.ValidateExactVersion(r.Mod.Version); err != nil {
+		return recipe, fmt.Errorf("mod.version: %w", err)
+	}
+	recipe.Release.Repository = r.Mod.Repository
+	if recipe.Release.Repository == "" {
+		repository, err := inferRecipeRepository(filepath.Dir(filename))
+		if err != nil {
+			return recipe, err
+		}
+		recipe.Release.Repository = repository
+	}
+	recipe.Release.Version = r.Mod.Version
+	pkg, err := r.packageManifest()
+	if err != nil {
+		return recipe, err
+	}
+	recipe.declarative = &r
+	recipe.Packages = []recipePackage{{
+		Path: r.Mod.Target, Manifest: pkg,
+		Files: []recipeFile{{Input: ".", Source: ".", Target: declarativePayload, preserveDirectories: true}},
+	}}
+	return recipe, nil
+}
+
+func inferRecipeRepository(dir string) (string, error) {
+	gitdir, err := lookupGitDir(dir)
+	if err == nil {
+		dirs, dirErr := checkoutGitDirs(gitdir)
+		if dirErr != nil {
+			return "", fmt.Errorf("resolve git origin: %w", dirErr)
+		}
+		commonDir := dirs[len(dirs)-1]
+		value, readErr := readGitOrigin(filepath.Join(commonDir, "config"))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return "", fmt.Errorf("read git origin: %w", readErr)
+		}
+		value = normalizeGitOrigin(value)
+		if repositoryPattern.MatchString(value) && !strings.HasSuffix(value, "/.") && !strings.HasSuffix(value, "/..") {
+			return value, nil
+		}
+	}
+	return "", fmt.Errorf("cannot infer GitHub repository from git origin; set mod.repository")
+}
+
+var originSection = regexp.MustCompile(`^\[\s*(?i:remote)\s+"origin"\s*\]`)
+
+func readGitOrigin(filename string) (string, error) {
+	f, err := os.Open(filename)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var origin string
+	var inOrigin bool
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "[") {
+			inOrigin = originSection.MatchString(line) || strings.HasPrefix(line, "[remote.origin]")
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !inOrigin || !ok || !strings.EqualFold(strings.TrimSpace(key), "url") {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if strings.HasPrefix(value, `"`) {
+			value, _, _ = strings.Cut(value[1:], `"`)
+		} else if comment := strings.IndexAny(value, "#;"); comment >= 0 {
+			value = strings.TrimSpace(value[:comment])
+		}
+		// Git uses the first configured URL when fetching the remote.
+		origin = value
+		break
+	}
+	return origin, scanner.Err()
+}
+
+func normalizeGitOrigin(value string) string {
+	for _, prefix := range []string{"git@github.com:", "ssh://git@github.com/"} {
+		if origin, ok := strings.CutPrefix(value, prefix); ok {
+			value = "https://github.com/" + origin
+			break
+		}
+	}
+	return strings.TrimSuffix(value, ".git")
+}
+
+func (r *declarativeRecipe) packageManifest() (manifest.PackageManifest, error) {
+	var err error
+	r.schema, r.defaults, err = declarativeConfig(r.Config)
+	if err != nil {
+		return manifest.PackageManifest{}, err
+	}
+	targetConfig := "mtmod/config/" + r.Mod.ID + ".json"
+	pkg := manifest.PackageManifest{
+		Schema: "motortown/package/v1", ID: r.Mod.ID, Version: r.Mod.Version, License: r.Mod.License,
+		Engine:       manifest.Engine{Game: "MotorTown", ModLoader: r.Compatibility.ModLoader},
+		TestedBuilds: r.Compatibility.GameBuilds,
+		Features:     make(map[string]manifest.Feature, len(r.Features)),
+		Config: manifest.PackageConfig{
+			Schema: settingsSchema, SchemaSHA256: ownership.Hash(r.schema), Defaults: settingsDefaults,
+			Render: []manifest.ConfigRender{{
+				Path: targetConfig, Format: "json",
+				Keys: map[string]string{"/config": "config:", "/features": "feature."},
+			}},
+		},
+		ManagedPaths: []manifest.ManagedPath{
+			{Source: declarativePayload, Target: "mtmod/mods/" + r.Mod.ID, Strategy: ownership.Directory},
+			{Source: settingsTemplate, Target: targetConfig, Strategy: ownership.JSONKeys, Keys: []string{"/config", "/features"}},
+		},
+	}
+	for name, feature := range r.Features {
+		if feature.Type != "boolean" || feature.Default == nil {
+			return pkg, fmt.Errorf("features.%s: expected type = \"boolean\" and a boolean default", name)
+		}
+		pkg.Features[name] = manifest.Feature{Type: feature.Type, Default: *feature.Default}
+	}
+	if _, err := manifest.CanonicalPackage(pkg); err != nil {
+		return pkg, err
+	}
+	// The package version comes from the effective release version, including CLI overrides.
+	pkg.Version = ""
+	_, err = config.Render(pkg, config.DependencyConfig{Schema: r.schema, Defaults: r.defaults}, manifest.Target{})
+	return pkg, err
+}
+
+func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) error {
+	entries, err := fs.ReadDir(inputs.input.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if ownership.Fold(entry.Name()) == runtimeDescriptor {
+			return fmt.Errorf("build input %q collides with reserved runtime descriptor", entry.Name())
+		}
+	}
+	entrypoints := runtimeEntrypoints{Lua: r.Entrypoints.Lua, Native: r.Entrypoints.Native}
+	for _, entry := range []struct {
+		field string
+		file  *string
+	}{
+		{"lua", r.Entrypoints.Lua}, {"native", r.Entrypoints.Native},
+	} {
+		if entry.file == nil {
+			continue
+		}
+		if err := archive.ValidatePath(*entry.file); err != nil {
+			return fmt.Errorf("entrypoints.%s: %w", entry.field, err)
+		}
+		if !inputs.usedInput[*entry.file] {
+			return fmt.Errorf("entrypoints.%s: %q must match a regular build input exactly", entry.field, *entry.file)
+		}
+	}
+	descriptor, err := json.MarshalIndent(struct {
+		ID           string             `json:"id"`
+		Name         string             `json:"name"`
+		Target       string             `json:"target"`
+		Version      string             `json:"version"`
+		Entrypoints  runtimeEntrypoints `json:"entrypoints"`
+		NativeReload *nativeReload      `json:"native_reload,omitempty"`
+	}{r.Mod.ID, r.Mod.Name, r.Mod.Target, version, entrypoints, r.NativeReload}, "", "  ")
+	if err != nil {
+		return err
+	}
+	for name, data := range map[string][]byte{
+		path.Join(declarativePayload, runtimeDescriptor): append(descriptor, '\n'),
+		settingsSchema:   r.schema,
+		settingsDefaults: r.defaults,
+		settingsTemplate: []byte(`{"config":{},"features":{}}` + "\n"),
+	} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), data, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func declarativeConfig(fields map[string]any) ([]byte, []byte, error) {
+	schema, defaults, err := configObject("config", fields)
+	if err != nil {
+		return nil, nil, err
+	}
+	encodedSchema, err := json.Marshal(schema)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode config schema: %w", err)
+	}
+	encodedDefaults, err := toml.Marshal(defaults)
+	return encodedSchema, encodedDefaults, err
+}
+
+func configObject(location string, fields map[string]any) (map[string]any, map[string]any, error) {
+	properties := make(map[string]any, len(fields))
+	defaults := make(map[string]any, len(fields))
+	for name, raw := range fields {
+		scope := location + "." + name
+		table, ok := raw.(map[string]any)
+		if !ok || name == "" || strings.ContainsFunc(name, unicode.IsControl) {
+			return nil, nil, fmt.Errorf("%s: expected a named config table", scope)
+		}
+		if kind, leaf := table["type"].(string); leaf {
+			schema, value, err := configField(scope, kind, table)
+			if err != nil {
+				return nil, nil, err
+			}
+			properties[name], defaults[name] = schema, value
+			continue
+		}
+		schema, values, err := configObject(scope, table)
+		if err != nil {
+			return nil, nil, err
+		}
+		properties[name], defaults[name] = schema, values
+	}
+	return map[string]any{"type": "object", "properties": properties, "additionalProperties": false}, defaults, nil
+}
+
+func configField(location, kind string, field map[string]any) (map[string]any, any, error) {
+	switch kind {
+	case "boolean", "string", "number", "integer":
+	default:
+		return nil, nil, fmt.Errorf("%s.type: unsupported type %q", location, kind)
+	}
+	value, ok := field["default"]
+	if !ok {
+		return nil, nil, fmt.Errorf("%s.default: required", location)
+	}
+	schema := map[string]any{"type": kind}
+	for name, constraint := range field {
+		switch name {
+		case "type", "default":
+		case "min", "max":
+			if kind != "number" && kind != "integer" {
+				return nil, nil, fmt.Errorf("%s.%s: requires a numeric field", location, name)
+			}
+			keyword := "minimum"
+			if name == "max" {
+				keyword = "maximum"
+			}
+			schema[keyword] = constraint
+		default:
+			return nil, nil, fmt.Errorf("%s.%s: unknown config field option", location, name)
+		}
+	}
+	return schema, value, nil
+}

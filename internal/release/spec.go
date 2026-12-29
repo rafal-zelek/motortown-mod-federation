@@ -24,9 +24,11 @@ const (
 )
 
 type CreatorRelease struct {
-	recipeMaterials map[string]string
-	Schema          string `toml:"schema"`
-	Release         struct {
+	previousArchives map[string]string
+	productVersion   string
+	recipeMaterials  map[string]string
+	Schema           string `toml:"schema"`
+	Release          struct {
 		Version        string `toml:"version"`
 		Tag            string `toml:"tag"`
 		Commit         string `toml:"commit"`
@@ -240,8 +242,9 @@ func validateAsset(asset string) error {
 }
 
 func (spec CreatorRelease) separateSigningKey(filename string) error {
-	if filename == "" {
-		filename = os.Getenv("MTMOD_SIGNING_KEY_FILE")
+	filename, err := signingKeyFile(filename)
+	if err != nil {
+		return err
 	}
 	if filename == "" {
 		return nil

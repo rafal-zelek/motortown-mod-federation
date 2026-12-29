@@ -18,7 +18,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
 )
 
-const usage = "usage: mtmod <init|validate|pack|bundle|release|compatibility>"
+const usage = "usage: mtmod <init|validate|pack|bundle|publish|release|compatibility|reload>"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -42,8 +42,12 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		return packageCommand(command, args, out, stderr)
 	case "bundle":
 		return bundleCommand(ctx, args, out, stderr)
+	case "publish":
+		return publishCommand(ctx, args, out, stderr)
 	case "release":
 		return releaseCommand(ctx, args, out, stderr)
+	case "reload":
+		return reloadCommand(ctx, args, out, stderr)
 	case "compatibility":
 		return compatibilityCommand(args, out, stderr)
 	default:
@@ -172,17 +176,36 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 	previous := flags.String("previous", "", "previous package manifest")
 	key := flags.String("key-file", "", "external Ed25519 signing key")
 	recipe := recipeFlagsWithPrevious(flags, "previous signed release directory, or auto for GitHub discovery (use ./auto for a directory named auto)")
+	flags.BoolVar(&recipe.Snapshot, "snapshot", false, "derive snapshot version and tag from the source commit")
+	fromCandidate := flags.String("from-candidate", "", "verified published RC tag supplying the exact build inputs")
 	positional, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
-	if len(positional) != 1 {
-		return fmt.Errorf("usage: mtmod bundle DIR [--file SPEC] [--output DIR] [--previous-release auto|DIR]")
+	if (len(positional) != 1 && *fromCandidate == "") || (len(positional) != 0 && *fromCandidate != "") {
+		return fmt.Errorf("usage: mtmod bundle [DIR | --from-candidate RC_TAG] [--file SPEC] [--output DIR] [--previous-release auto|DIR]")
 	}
-	input := positional[0]
+	input := ""
+	if len(positional) == 1 {
+		input = positional[0]
+	}
 	options := release.BundleOptions{OutputDir: *output, Previous: *previous, KeyFile: *key}
 	recipe.KeyFile = *key
 	recipe.OutputDir = *output
+	if err := resolveBundleChannel(*filename, recipe); err != nil {
+		return err
+	}
+	if *fromCandidate != "" {
+		if recipe.Snapshot || recipe.Tag == "" {
+			return fmt.Errorf("--from-candidate requires a stable --tag and cannot be a snapshot")
+		}
+		candidateInput, cleanupCandidate, err := fetchCandidateInput(ctx, *filename, *fromCandidate, recipe)
+		if err != nil {
+			return err
+		}
+		defer cleanupCandidate()
+		input = candidateInput
+	}
 	if recipe.PreviousRelease == "auto" {
 		if *previous != "" {
 			return fmt.Errorf("--previous and --previous-release cannot be combined")

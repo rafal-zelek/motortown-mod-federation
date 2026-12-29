@@ -43,7 +43,10 @@ type recipeZIP struct {
 func openRecipeInputs(recipeDir, inputDir, workspace, output, keyFile string, materials map[string]string) (*recipeInputs, error) {
 	src := &recipeInputs{workspace: workspace, archives: make(map[string]*recipeZIP), usedInput: make(map[string]bool), materials: materials}
 	var err error
-	keyFile = fallback(keyFile, os.Getenv("MTMOD_SIGNING_KEY_FILE"))
+	keyFile, err = signingKeyFile(keyFile)
+	if err != nil {
+		return nil, err
+	}
 	if keyFile != "" {
 		src.key, err = os.Stat(keyFile)
 		if err != nil {
@@ -182,12 +185,13 @@ func (src *recipeInputs) zip(name string) (*recipeZIP, error) {
 
 type selectedFile struct {
 	name       string
+	directory  bool
 	executable bool
 	size       int64
 	open       func() (io.ReadCloser, error)
 }
 
-func (src *recipeInputs) selectFiles(input, source string) ([]selectedFile, error) {
+func (src *recipeInputs) selectFiles(input, source string, preserveDirectories bool) ([]selectedFile, error) {
 	if source != "." {
 		if err := archive.ValidatePath(source); err != nil {
 			return nil, err
@@ -203,7 +207,7 @@ func (src *recipeInputs) selectFiles(input, source string) ([]selectedFile, erro
 			if source != "." && name != source && !strings.HasPrefix(name, source+"/") {
 				continue
 			}
-			selected = append(selected, selectedFile{name, entry.Mode().Perm()&0111 != 0, int64(entry.UncompressedSize64), entry.Open})
+			selected = append(selected, selectedFile{name: name, executable: entry.Mode().Perm()&0111 != 0, size: int64(entry.UncompressedSize64), open: entry.Open})
 			a.used[name] = true
 		}
 	} else {
@@ -223,14 +227,17 @@ func (src *recipeInputs) selectFiles(input, source string) ([]selectedFile, erro
 			if root == src.input && name == src.excludedOutput {
 				return fs.SkipDir
 			}
+			if len(selected) >= recipeMaxEntries {
+				return fmt.Errorf("source %q exceeds entry limit", source)
+			}
 			if d.IsDir() {
 				if generatedRelease(root.FS(), name) {
 					return fmt.Errorf("build input %q contains a previous mtmod release", name)
 				}
+				if preserveDirectories && name != "." {
+					selected = append(selected, selectedFile{name: name, directory: true})
+				}
 				return nil
-			}
-			if len(selected) >= recipeMaxEntries {
-				return fmt.Errorf("source %q exceeds entry limit", source)
 			}
 			info, err := d.Info()
 			if err != nil {
@@ -239,7 +246,7 @@ func (src *recipeInputs) selectFiles(input, source string) ([]selectedFile, erro
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("non-regular source %q", name)
 			}
-			selected = append(selected, selectedFile{name, info.Mode().Perm()&0111 != 0, info.Size(), func() (io.ReadCloser, error) {
+			selected = append(selected, selectedFile{name: name, executable: info.Mode().Perm()&0111 != 0, size: info.Size(), open: func() (io.ReadCloser, error) {
 				f, _, err := src.regular(root, name)
 				return f, err
 			}})
@@ -296,7 +303,7 @@ func (src *recipeInputs) stageFiles(mappings []recipeFile, root string) ([]strin
 				return nil, err
 			}
 		}
-		selected, err := src.selectFiles(mapping.Input, source)
+		selected, err := src.selectFiles(mapping.Input, source, mapping.preserveDirectories)
 		if err != nil {
 			return nil, err
 		}
@@ -319,11 +326,17 @@ func (src *recipeInputs) stageFiles(mappings []recipeFile, root string) ([]strin
 				}
 				spellings[key] = prefix
 			}
+			out := filepath.Join(root, filepath.FromSlash(name))
+			if entry.directory {
+				if err := os.MkdirAll(out, 0700); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if entry.size < 0 || entry.size > recipeMaxPayload-src.stagedBytes {
 				return nil, fmt.Errorf("materialized packages exceed size limit")
 			}
 			src.stagedBytes += entry.size
-			out := filepath.Join(root, filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(out), 0700); err != nil {
 				return nil, err
 			}
@@ -349,7 +362,7 @@ func (src *recipeInputs) stageFiles(mappings []recipeFile, root string) ([]strin
 			if other == "" || other == "." || other == mapping.Input {
 				return nil, fmt.Errorf("also_from must name a different input ZIP")
 			}
-			files, err := src.selectFiles(other, source)
+			files, err := src.selectFiles(other, source, false)
 			if err != nil {
 				return nil, err
 			}

@@ -1,0 +1,351 @@
+package github
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
+)
+
+// EnvelopeName is the single Federation asset on a shared Companion release.
+const EnvelopeName = "mtmod-federation.zip"
+
+type PublishResult struct {
+	Status string
+	Tag    string
+	SHA256 string
+}
+
+// Publish verifies local signed bytes, then adds a single immutable asset to
+// an existing published GitHub Release. It never replaces or deletes assets.
+func (c *Client) Publish(ctx context.Context, directory string) (PublishResult, error) {
+	return c.publish(ctx, directory, false)
+}
+
+// PublishCreatingRelease also allows creation of a standalone GitHub Release.
+func (c *Client) PublishCreatingRelease(ctx context.Context, directory string) (PublishResult, error) {
+	return c.publish(ctx, directory, true)
+}
+
+func (c *Client) publish(ctx context.Context, directory string, create bool) (PublishResult, error) {
+	if c.Keyring == nil {
+		return PublishResult{}, errors.New("publish requires a trusted keyring")
+	}
+	verified, err := fedrelease.Verify(filepath.Join(directory, fedrelease.RootName), c.Keyring)
+	if err != nil {
+		return PublishResult{}, fmt.Errorf("verify release before publishing: %w", err)
+	}
+	root := verified.Root
+	if strings.HasPrefix(root.Tag, "ci-") {
+		return PublishResult{}, errors.New("CI snapshots are distributed as CI artifacts")
+	}
+	if root.Repository == "" || root.Tag == "" || len(root.Commit) != 40 {
+		return PublishResult{}, errors.New("signed release lacks repository, tag or full commit")
+	}
+	for _, char := range root.Commit {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", char) {
+			return PublishResult{}, errors.New("signed release has an invalid commit SHA")
+		}
+	}
+	file, sum, err := createEnvelope(directory, root)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	defer os.Remove(file)
+	api, err := newPublishAPI(c, root.Repository)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	release, err := api.releaseForPublish(ctx, root, sum, create)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	exists, err := api.matchEnvelope(ctx, release, sum)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	if exists && !release.Draft {
+		return PublishResult{Status: "already-published", Tag: root.Tag, SHA256: sum}, nil
+	}
+	if !exists {
+		if err := api.uploadEnvelope(ctx, release, file); err != nil {
+			return PublishResult{}, err
+		}
+	}
+	if release.Draft {
+		if err := api.finalizeDraft(ctx, release, root, sum); err != nil {
+			return PublishResult{}, err
+		}
+	}
+	return PublishResult{Status: "published", Tag: root.Tag, SHA256: sum}, nil
+}
+
+func (a *publishAPI) matchEnvelope(ctx context.Context, release publishRelease, sum string) (bool, error) {
+	for _, asset := range release.Assets {
+		if asset.Name != EnvelopeName {
+			continue
+		}
+		if asset.ID <= 0 {
+			return false, errors.New("existing Federation asset has an invalid ID")
+		}
+		body, err := a.get(ctx, "/releases/assets/"+fmt.Sprint(asset.ID), "application/octet-stream")
+		if err != nil {
+			return false, fmt.Errorf("compare existing Federation asset: %w", err)
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, body)
+		closeErr := body.Close()
+		if err := errors.Join(copyErr, closeErr); err != nil {
+			return false, err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != sum {
+			return false, fmt.Errorf("%s already exists with different bytes; use a new signed release/tag or resolve the conflict manually", EnvelopeName)
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (a *publishAPI) uploadEnvelope(ctx context.Context, release publishRelease, file string) error {
+	upload, err := a.uploadURL(release.UploadURL, release.ID)
+	if err != nil {
+		return err
+	}
+	input, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, upload, input)
+	if err != nil {
+		return err
+	}
+	request.ContentLength = info.Size()
+	request.Header.Set("Authorization", "Bearer "+a.token)
+	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	request.Header.Set("Content-Type", "application/zip")
+	response, err := a.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("upload Federation asset: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		return fmt.Errorf("upload Federation asset: GitHub HTTP %d; inspect %s on release %s before retrying", response.StatusCode, EnvelopeName, release.Tag)
+	}
+	return nil
+}
+
+type publishAPI struct {
+	client            *http.Client
+	base, repo, token string
+	origin            *url.URL
+}
+
+func newPublishAPI(c *Client, repository string) (*publishAPI, error) {
+	if !strings.HasPrefix(repository, "https://github.com/") || len(strings.Split(strings.TrimPrefix(repository, "https://github.com/"), "/")) != 2 {
+		return nil, errors.New("signed release repository must be a GitHub owner/repo URL")
+	}
+	token := os.Getenv("GH_TOKEN")
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return nil, errors.New("publish requires GH_TOKEN with contents:write access")
+	}
+	base := strings.TrimRight(c.APIBaseURL, "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	origin, err := url.Parse(base)
+	if err != nil || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || (origin.Scheme != "https" && !(origin.Scheme == "http" && loopback(origin.Hostname()))) {
+		return nil, errors.New("invalid GitHub API origin")
+	}
+	if !loopback(origin.Hostname()) && origin.Host != "api.github.com" {
+		return nil, errors.New("publish credentials require api.github.com")
+	}
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	copyClient := *client
+	copyClient.Jar = nil
+	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("GitHub publish API redirect refused") }
+	return &publishAPI{client: &copyClient, base: base, repo: strings.TrimPrefix(repository, "https://github.com/"), token: token, origin: origin}, nil
+}
+
+func (a *publishAPI) get(ctx context.Context, endpoint, accept string) (io.ReadCloser, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/repos/"+a.repo+endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+a.token)
+	request.Header.Set("Accept", accept)
+	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	client := *a.client
+	if accept == "application/octet-stream" {
+		client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || next.URL.User != nil {
+				return errors.New("untrusted GitHub asset redirect")
+			}
+			host := strings.ToLower(next.URL.Hostname())
+			storage := next.URL.Scheme == "https" && next.URL.Port() == "" && (host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" || host == "github-releases.githubusercontent.com")
+			fixture := a.origin.Scheme == "http" && next.URL.Scheme == "http" && loopback(host)
+			if !storage && !fixture {
+				return errors.New("untrusted GitHub asset redirect")
+			}
+			next.Header.Del("Authorization")
+			return nil
+		}
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, publishStatusError(response.StatusCode)
+	}
+	return response.Body, nil
+}
+
+func (a *publishAPI) getJSON(ctx context.Context, endpoint string, target any) error {
+	body, err := a.get(ctx, endpoint, "application/vnd.github+json")
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	data, err := readLimited(body, maxMetadata)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, target)
+}
+
+func (a *publishAPI) uploadURL(raw string, releaseID int64) (string, error) {
+	raw = strings.SplitN(raw, "{", 2)[0]
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || !strings.HasPrefix(u.Path, "/repos/"+a.repo+"/releases/") || !strings.HasSuffix(u.Path, "/assets") {
+		return "", errors.New("invalid GitHub release upload URL")
+	}
+	middle := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/repos/"+a.repo+"/releases/"), "/assets")
+	if middle != fmt.Sprint(releaseID) {
+		return "", errors.New("invalid GitHub release upload URL")
+	}
+	good := u.Scheme == "https" && u.Host == "uploads.github.com"
+	fixture := a.origin.Scheme == "http" && u.Scheme == "http" && strings.EqualFold(u.Host, a.origin.Host)
+	if !good && !fixture {
+		return "", errors.New("untrusted GitHub release upload origin")
+	}
+	u.RawQuery = url.Values{"name": {EnvelopeName}}.Encode()
+	return u.String(), nil
+}
+
+// The envelope lists exact verified files in sorted order with stable ZIP headers.
+func createEnvelope(directory string, root manifest.ReleaseRoot) (string, string, error) {
+	names := []string{fedrelease.RootName, fedrelease.SignatureName, fedrelease.RegistryName, fedrelease.ChecksumsName}
+	for _, asset := range fedrelease.BoundAssets(root) {
+		names = append(names, asset.Asset)
+	}
+	sort.Strings(names)
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if seen[strings.ToLower(name)] || filepath.Base(name) != name || name == "." || name == ".." {
+			return "", "", fmt.Errorf("invalid duplicate envelope member %q", name)
+		}
+		seen[strings.ToLower(name)] = true
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return "", "", err
+	}
+	if len(entries) != len(names) {
+		return "", "", errors.New("release directory has undeclared or missing files")
+	}
+	for _, entry := range entries {
+		if !seen[strings.ToLower(entry.Name())] || !entry.Type().IsRegular() {
+			return "", "", fmt.Errorf("undeclared or non-regular release file %q", entry.Name())
+		}
+	}
+	output, err := os.CreateTemp("", ".mtmod-publish-*.zip")
+	if err != nil {
+		return "", "", err
+	}
+	path := output.Name()
+	defer func() {
+		output.Close()
+		if err != nil {
+			os.Remove(path)
+		}
+	}()
+	writer := zip.NewWriter(output)
+	for _, name := range names {
+		input, openErr := os.Open(filepath.Join(directory, name))
+		if openErr != nil {
+			err = openErr
+			break
+		}
+		info, statErr := input.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			input.Close()
+			err = fmt.Errorf("release member %s is not regular: %v", name, statErr)
+			break
+		}
+		header := &zip.FileHeader{Name: name, Method: zip.Store}
+		header.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
+		header.SetMode(0644)
+		member, createErr := writer.CreateHeader(header)
+		if createErr != nil {
+			input.Close()
+			err = createErr
+			break
+		}
+		_, copyErr := io.Copy(member, input)
+		closeErr := input.Close()
+		if err = errors.Join(copyErr, closeErr); err != nil {
+			break
+		}
+	}
+	err = errors.Join(err, writer.Close())
+	if err != nil {
+		return "", "", err
+	}
+	if err = output.Close(); err != nil {
+		return "", "", err
+	}
+	if info, statErr := os.Stat(path); statErr != nil || info.Size() > maxEnvelopeSize {
+		os.Remove(path)
+		if statErr != nil {
+			return "", "", statErr
+		}
+		return "", "", errors.New("Federation envelope exceeds the reader's 1 GiB limit")
+	}
+	input, err := os.Open(path)
+	if err != nil {
+		os.Remove(path)
+		return "", "", err
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, input)
+	err = errors.Join(err, input.Close())
+	if err != nil {
+		os.Remove(path)
+		return "", "", err
+	}
+	return path, hex.EncodeToString(h.Sum(nil)), nil
+}

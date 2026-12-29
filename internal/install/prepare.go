@@ -216,21 +216,31 @@ func (p *plan) collect(pkg Package, number int) error {
 		entries[entry.Name] = entry
 	}
 
-	binaryCount := 0
+	// Ownership indexes permit same-package file claims beneath their directory
+	// claim to track extracted content. Independent mappings may not use that
+	// exception because each mapping is staged and replaced as its own unit.
+	mapped := make(map[string]bool)
 	for _, mapping := range m.ManagedPaths {
 		if err := ownership.ValidatePath(mapping.Target); err != nil {
 			return err
 		}
-		if mapping.Strategy == ownership.Directory || mapping.Strategy == ownership.File {
-			binaryCount++
+		target := ownership.Fold(mapping.Target)
+		binary := !ownership.Shared(mapping.Strategy)
+		if previousBinary, exists := mapped[target]; exists && (previousBinary || binary) {
+			return fmt.Errorf("overlapping managed target %q in %s", mapping.Target, m.ID)
 		}
+		mapped[target] = binary
 	}
-	if binaryCount > 1 {
-		return fmt.Errorf("%s has multiple independently managed binary roots", m.ID)
+	for target := range mapped {
+		for parent := path.Dir(target); parent != "."; parent = path.Dir(parent) {
+			if _, exists := mapped[parent]; exists {
+				return fmt.Errorf("overlapping managed targets %q and %q in %s", parent, target, m.ID)
+			}
+		}
 	}
 
 	edits := make(map[string][]sharedPlan)
-	for _, mapping := range m.ManagedPaths {
+	for mappingIndex, mapping := range m.ManagedPaths {
 		claim := ownership.Claim{Package: m.ID, Path: mapping.Target, Kind: mapping.Strategy}
 		switch mapping.Strategy {
 		case ownership.Directory, ownership.File:
@@ -239,7 +249,7 @@ func (p *plan) collect(pkg Package, number int) error {
 			}
 			binary := binaryPlan{claim: claim, files: make(map[string]ownership.Claim)}
 			if p.work != "" {
-				binary.source = filepath.Join(p.work, fmt.Sprintf("package-%d", number))
+				binary.source = filepath.Join(p.work, fmt.Sprintf("package-%d-mapping-%d", number, mappingIndex))
 			}
 			if mapping.Strategy == ownership.File {
 				if entries[mapping.Source] == nil {

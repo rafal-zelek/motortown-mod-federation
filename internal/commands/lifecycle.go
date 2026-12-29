@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+
 	"os"
 	"slices"
 	"strings"
@@ -199,6 +200,9 @@ func indexFile(path string, index ownership.Index) (install.MetadataFile, error)
 
 func removed(index ownership.Index, lock manifest.Lock) []string {
 	kept := make(map[string]bool)
+	if lock.Runtime != nil {
+		kept[runtimePackageID] = true
+	}
 	for _, pkg := range lock.Packages {
 		kept[pkg.ID] = true
 	}
@@ -216,7 +220,7 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 		return errors.New("trusted release source is required")
 	}
 	return s.apply(ctx, path, false, func(p *profile) (*github.Resolved, error) {
-		release, err := s.Source.Resolve(ctx, source, p.project.Target)
+		release, err := s.Source.Resolve(ctx, source, proposedRuntimeTarget(p.project.Target))
 		if err != nil {
 			return nil, err
 		}
@@ -225,6 +229,10 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 		}
 		for _, warning := range release.Warnings {
 			s.printf("WARNING: %s\n", warning)
+		}
+		commit := ""
+		if resolver.IsCommit(source.Selector) {
+			commit = source.Selector
 		}
 		id := release.Package.ID
 		if previous, exists := p.project.Dependencies[id]; exists {
@@ -236,7 +244,7 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 			return nil, fmt.Errorf("%s is already declared", id)
 		}
 		p.project.Dependencies[id] = manifest.Dependency{
-			Version: release.Package.Version, Source: "github:" + resolver.RepositoryName(source.RepositoryURL),
+			Commit: commit, Version: release.Package.Version, Source: "github:" + resolver.RepositoryName(source.RepositoryURL),
 			PackagePath: release.Artifact.PackagePath, Features: over.Features, Config: over.Config,
 			Security: manifest.SecurityPolicy{AcknowledgeFindings: over.AcceptFindings},
 		}
@@ -257,7 +265,7 @@ func (s Service) UpdateTo(ctx context.Context, path, id, version string) error {
 		if !exists {
 			return nil, fmt.Errorf("%s is not a direct dependency", id)
 		}
-		dep.Version, dep.Asset = version, ""
+		dep.Version, dep.Asset, dep.Commit = version, "", ""
 		p.project.Dependencies[id] = dep
 		return nil, nil
 	})
@@ -282,7 +290,7 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 		if s.Source == nil {
 			return nil, errors.New("trusted release source is required")
 		}
-		release, err := s.Source.Resolve(ctx, selector(repo, id, dep.PackagePath, resolver.Latest), p.project.Target)
+		release, err := s.Source.Resolve(ctx, selector(repo, id, dep.PackagePath, resolver.Latest), proposedRuntimeTarget(p.project.Target))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", id, err)
 		}
