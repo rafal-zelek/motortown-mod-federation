@@ -75,11 +75,15 @@ func reloadCommand(ctx context.Context, args []string, out, stderr io.Writer) er
 	defer timer.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	var malformed error
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
+			if malformed != nil {
+				return malformed
+			}
 			return errors.New("reload acknowledgement unavailable; no successful reload confirmed")
 		case <-ticker.C:
 			data, err := os.ReadFile(reply)
@@ -97,7 +101,9 @@ func reloadCommand(ctx context.Context, args []string, out, stderr io.Writer) er
 				Message  string `json:"message"`
 			}
 			if err := json.Unmarshal(data, &result); err != nil {
-				return fmt.Errorf("malformed runtime acknowledgement: %w", err)
+				// The host may still be writing the file: read it again until the timeout.
+				malformed = fmt.Errorf("malformed runtime acknowledgement: %w", err)
+				continue
 			}
 			if result.Protocol != hostruntime.Protocol {
 				return fmt.Errorf("runtime protocol mismatch: CLI requires %d, host reports %d; update the CLI or runtime", hostruntime.Protocol, result.Protocol)
