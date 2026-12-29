@@ -1,0 +1,520 @@
+# Troubleshooting
+
+Search this page for a few words of the message you got. Each one has a cause and a
+fix. `...` stands for the part that differs.
+
+- [Installing](#installing)
+- [Files and settings that were changed](#files-and-settings-that-were-changed)
+- [UE4SS and old mods](#ue4ss-and-old-mods)
+- [The mod does not run](#the-mod-does-not-run)
+- [Packing and publishing](#packing-and-publishing)
+- [Reloading](#reloading)
+
+When `mtpm` stops with one of these errors, the installed mods stay as they were.
+
+Run the commands in the server folder. The `mtpm` commands need your keyring. Set it
+once:
+
+```sh
+export MOTORTOWN_TRUST_KEYRING=keyring.json
+```
+
+## Installing
+
+### `trusted release source is required`
+
+`mtpm` does not know your keyring.
+
+```sh
+export MOTORTOWN_TRUST_KEYRING=keyring.json
+```
+
+### `source URL requires an exact SemVer...`
+
+The address has no version.
+
+```sh
+mtpm add https://github.com/you/hello-mod@latest
+```
+
+### `no signed release matches "latest"`
+
+There is no final release yet. Install a test release by its number.
+
+```sh
+mtpm add https://github.com/you/hello-mod@0.1.0-rc.1
+```
+
+### `no signed release matches "..."`
+
+That version does not exist. Look at the mod's releases page, or take the newest.
+
+```sh
+mtpm add https://github.com/you/hello-mod@latest
+```
+
+### `unknown signing key for ...`
+
+Your keyring has no key for this mod, or the author has a new key. Get the author's
+file again.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/you/hello-mod/main/keyring.json
+```
+
+With mods from several authors, [add the key to your own file](mtpm.md#mods-from-several-authors).
+
+### `release signing key is revoked`, `release signing key has expired`
+
+Look for a release with a valid key. If this fails too, the author must publish
+again. [More](trust.md#installing-after-a-key-was-revoked)
+
+```sh
+mtpm install
+```
+
+### `trust policy revision ... is below ...`
+
+Your keyring is older than one used on this server before. Get the newest.
+
+```sh
+curl -fLO https://raw.githubusercontent.com/you/hello-mod/main/keyring.json
+```
+
+### `... is already declared`
+
+The mod is already installed. Change its version instead.
+
+```sh
+mtpm update you.hello-mod --to 0.2.0
+```
+
+### `release has multiple matching packages`
+
+The release holds several mods. Add the path of the one you want.
+
+```sh
+mtpm add https://github.com/owner/repository/path@latest
+```
+
+### `unknown feature "..."`
+
+The mod has no such switch. Check the spelling on the mod's page.
+
+```sh
+mtpm add https://github.com/you/hello-mod@latest --feature count_starts=true
+```
+
+### `validate config for ...`
+
+A setting has a wrong name, type or value. The next line says which. Correct it in
+the command or in `motortown.toml`.
+
+```sh
+mtpm add https://github.com/you/hello-mod@latest --config interval_seconds=30
+```
+
+### `compatibility unknown: ...`
+
+Only a note, unless you use `--strict`. To get rid of it, put your game build in
+`motortown.toml`:
+
+```toml
+[target]
+game_build = "0.7.21-B1194"
+```
+
+If the mod does not list your build, leave out `--strict`.
+
+### `finding ... requires an acknowledge_findings declaration`
+
+A virus scanner reported something. Look at the VirusTotal link. If you accept the
+result, copy the fingerprint into `motortown.toml`:
+
+```toml
+[dependencies."you.hello-mod".security]
+acknowledge_findings = ["<fingerprint>"]
+```
+
+### `independent VirusTotal report required`
+
+You set `require_independent`, and there is no report. Save a VirusTotal key, or
+remove the setting.
+
+```sh
+mtpm auth vt
+```
+
+### `symlink at "..."`
+
+The path of the server folder goes through a symbolic link. Go to the real folder.
+
+```sh
+cd "$(pwd -P)"
+```
+
+If `target.root` in `motortown.toml` is a full path, write the real one there.
+
+### `... must be private and owned by the current user`
+
+Run `mtpm` as the user who owns the folder, and keep others out.
+
+```sh
+chmod 700 .mtpm
+```
+
+### `target ownership belongs to profile "..."`
+
+This server was set up with another settings file. Use the one in the message.
+
+```sh
+mtpm install --file /path/from/the/message/motortown.toml
+```
+
+### `GitHub HTTP status 403`
+
+The repository is private, or you made too many requests. Use a token.
+
+```sh
+export MOTORTOWN_GITHUB_TOKEN=<token>
+```
+
+### `GitHub release resource not found`
+
+The address is wrong, or the repository is private. Check the address. For a private
+repository, use a token.
+
+```sh
+export MOTORTOWN_GITHUB_TOKEN=<token>
+```
+
+### `open motortown.toml: file exists`
+
+The settings file is already there. Skip `init` and go on.
+
+```sh
+mtpm add https://github.com/you/hello-mod@latest
+```
+
+## Files and settings that were changed
+
+`mtpm doctor` lists all such files as `modified`, `missing` or `unowned`.
+
+### `profile and lock disagree`
+
+You edited `motortown.toml`. Install once without `--locked`.
+
+```sh
+mtpm install
+```
+
+### `install --locked requires an existing lockfile`
+
+There is no `motortown.lock` yet.
+
+```sh
+mtpm install
+```
+
+### `Offline starts are off for this lock`
+
+The lock file is from an older `mtpm`. Refresh it and save the new file.
+
+```sh
+mtpm install
+```
+
+### `refusing to overwrite modified or unowned file "..."`
+
+Someone edited or added that file. Move it away and install again.
+
+```sh
+mv mtmod/mods/you.hello-mod/Scripts/main.lua ~/my-main.lua
+mtpm install --locked
+```
+
+### `refusing to overwrite modified setting "..."`
+
+Someone edited a file that `mtpm` writes, such as `mtmod/config/you.hello-mod.json`.
+Undo that edit, and make the change in `motortown.toml`:
+
+```toml
+[dependencies."you.hello-mod".config]
+interval_seconds = 30
+```
+
+Then run `mtpm install`.
+
+### `uninstall owned packages before pruning metadata`
+
+```sh
+mtpm uninstall
+mtpm prune
+```
+
+## UE4SS and old mods
+
+### `existing ... does not match pinned UE4SS 4.0.0`
+
+Another UE4SS version is installed. Move it away and run your command again.
+
+```sh
+mkdir ue4ss-old
+mv MotorTown/Binaries/Win64/dwmapi.dll MotorTown/Binaries/Win64/ue4ss ue4ss-old/
+```
+
+### `runtime path ... belongs to an unmanaged installation`
+
+The same cause and the same fix as the one above.
+
+### `UE4SS would load legacy standalone mods`
+
+An old copy of the mod is still on, and it would run twice. Move it away.
+
+```sh
+mv MotorTown/Binaries/Win64/ue4ss/Mods/HelloMod ~/HelloMod-old
+```
+
+Or [keep both](mtpm.md#old-copies-of-a-mod).
+
+### `the shared runtime refuses the UE4SS built-in mod ...`
+
+Turn that mod off. If the message names `mods.txt`, set it to `0` there:
+
+```text
+Keybinds : 0
+```
+
+If the message names `enabled.txt`, delete that file:
+
+```sh
+rm MotorTown/Binaries/Win64/ue4ss/Mods/Keybinds/enabled.txt
+```
+
+### `existing MTModHost registration in ... conflicts`
+
+`mods.txt` turns off the host that starts all mods. Set it to `1`:
+
+```text
+MTModHost : 1
+```
+
+## The mod does not run
+
+Look in `UE4SS.log`.
+
+### There is no `UE4SS.log`
+
+UE4SS did not start. Under Wine or Proton, set this for the server and restart it.
+
+```sh
+export WINEDLLOVERRIDES="dwmapi=n,b"
+```
+
+### `[MTModHost] mod ... is inactive: ...`
+
+The mod failed to start. Send the whole line to the mod's author. If you are the
+author, see [Errors](lua-api.md#errors).
+
+### The log says nothing about the mod
+
+Check if the mod is in the list of mods to start.
+
+```sh
+cat mtmod/runtime-index.json
+```
+
+If it is missing, its recipe has no `mod_loader`. The author must add this and
+publish again:
+
+```toml
+[compatibility]
+mod_loader = "1.x"
+```
+
+## Packing and publishing
+
+### `bundle signing requires a key`
+
+```sh
+export MTMOD_SIGNING_KEY_FILE=signing-key.pem
+```
+
+To try without a key, add `--unsigned`.
+
+### `signing key ... is not a currently active key`
+
+The private key and `keyring.json` do not belong together. This prints the `id` that
+the file must have:
+
+```sh
+openssl pkey -in signing-key.pem -pubout -outform DER | tail -c 32 | openssl dgst -sha256 -r
+```
+
+### `no currently active signing key for ...`
+
+The recipe and `keyring.json` name different repositories, or the key is revoked.
+Compare them.
+
+```sh
+grep repository creator-release.toml keyring.json
+```
+
+### `cannot determine checkout revision`
+
+The folder is not a Git repository, or has no commit.
+
+```sh
+git init -b main && git add . && git commit -m "First version"
+```
+
+### `cannot infer GitHub repository`
+
+Name it in the recipe:
+
+```toml
+[mod]
+repository = "you/hello-mod"
+```
+
+### `release output must be clean`
+
+The output folder has files from an earlier run.
+
+```sh
+rm -r dist
+```
+
+### `contains a previous mtmod release`
+
+There is an old `release` folder inside your mod's files.
+
+```sh
+rm -r mod/release
+```
+
+### `... must match a regular build input exactly`
+
+The path in the recipe is wrong. Upper and lower case count.
+
+```toml
+[entrypoints]
+lua = "Scripts/main.lua"
+```
+
+### `strict mode: fields in the document are missing in the target struct`
+
+The recipe has a field that does not exist. Compare it with the
+[recipe reference](recipe.md).
+
+### `expected exact SemVer`
+
+Write three numbers.
+
+```toml
+[mod]
+version = "0.1.0"
+```
+
+### `--tag must be v followed by an exact SemVer`
+
+```sh
+mtmod bundle ./mod --tag v0.1.0-rc.1 --output dist
+```
+
+### `... bump [mod].version`
+
+The files changed, but the version did not. Raise it in the recipe.
+
+```toml
+[mod]
+version = "0.2.0"
+```
+
+### `compatibility contract changed`
+
+You changed `[compatibility]`. Set at least the version in the message.
+
+```toml
+[mod]
+version = "0.2.0"
+```
+
+### `Algorithm ed25519 not found`
+
+The `openssl` that comes with macOS cannot make this key. Use another one.
+
+```sh
+brew install openssl
+export PATH="$(brew --prefix openssl)/bin:$PATH"
+```
+
+### `Releases run only from a manual dispatch on the default branch`
+
+Start the workflow by hand, on the default branch.
+
+```sh
+gh workflow run release.yml -f tag=v0.1.0-rc.1
+```
+
+### `No signing key. Pass the signing-key secret`
+
+The repository does not have your key.
+
+```sh
+gh secret set MTMOD_SIGNING_KEY_PEM < signing-key.pem
+```
+
+### `GitHub Release ... must already exist and be published`
+
+Let the workflow create the release:
+
+```yaml
+with:
+  create-release: true
+```
+
+Or publish that release first.
+
+## Reloading
+
+### `reload requires [runtime] hot_reload = true`
+
+You are not in the server folder, or reload is off. To turn it on, edit
+`motortown.toml`:
+
+```toml
+[runtime]
+hot_reload = true
+```
+
+Then run `mtpm install` and restart the server.
+
+### `reload acknowledgement unavailable`
+
+The server did not answer. Start it, or restart it if you have just turned reload on.
+For a slow server, wait longer:
+
+```sh
+mtmod reload you.hello-mod --timeout 30s
+```
+
+### `runtime refused reload: ...`
+
+The new code failed, and the old code still runs. The rest of the message is the
+error. Correct the file and reload again.
+
+```sh
+mtmod reload you.hello-mod
+```
+
+### `exact mod id is not active`
+
+The mod did not start, or the name is wrong. These are the names:
+
+```sh
+cat mtmod/runtime-index.json
+```
+
+If the name is right, find out [why it did not start](#the-mod-does-not-run) and
+restart the server.

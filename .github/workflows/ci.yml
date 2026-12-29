@@ -47,8 +47,13 @@ jobs:
         with:
           persist-credentials: false
       # lupa embeds Lua 5.4; native.lua builds its fixture libraries with the
-      # runner's c++. The --mod-dist smoke test needs a payload built elsewhere.
+      # runner's c++. The example mod is the payload of the smoke test, which
+      # only prints a note when a timer callback fails.
       - run: |
+          set -o pipefail
           python3 -m venv "$RUNNER_TEMP/lua-tests"
           "$RUNNER_TEMP/lua-tests/bin/pip" install --only-binary=:all: lupa==2.9
-          "$RUNNER_TEMP/lua-tests/bin/python" runtime/tests/run.py
+          "$RUNNER_TEMP/lua-tests/bin/python" runtime/tests/run.py \
+            --mod-dist examples/hello-mod/mod \
+            --mod-recipe examples/hello-mod/creator-release.toml | tee "$RUNNER_TEMP/lua-tests.log"
+          ! grep 'callback error' "$RUNNER_TEMP/lua-tests.log"

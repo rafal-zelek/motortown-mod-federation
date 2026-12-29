@@ -118,7 +118,7 @@ func run(t *testing.T, dir, bin string, args ...string) string {
 func materialize(t *testing.T, root, helper, mtmod, version string, findings bool) (string, *signing.Keyring) {
 	t.Helper()
 	dir := t.TempDir()
-	run(t, root, helper, filepath.Join(root, "examples/inert-mod"), dir)
+	run(t, root, helper, filepath.Join(root, "tests/e2e/testdata/inert-mod"), dir)
 	path := filepath.Join(dir, "dist/package/mod.toml")
 	pkg, e := manifest.ParsePackage(read(t, path))
 	must(t, e)
@@ -196,7 +196,7 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	mtmod := filepath.Join(bin, "mtmod"+suffix)
 	helper := filepath.Join(bin, "prepare"+suffix)
 	run(t, root, "go", "build", "-o", mtmod, "./cmd/mtmod")
-	run(t, root, "go", "build", "-o", helper, "./examples/inert-mod/prepare.go")
+	run(t, root, "go", "build", "-o", helper, "./tests/e2e/testdata/inert-mod/prepare.go")
 	first, k1 := materialize(t, root, helper, mtmod, "1.0.0", false)
 	second, k2 := materialize(t, root, helper, mtmod, "1.1.0", true)
 	k1.Keys = append(k1.Keys, k2.Keys...)
@@ -223,7 +223,7 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 		}
 		return p
 	}
-	selector, e := resolver.ParseSourceURL(repo + "/examples/inert-mod@latest")
+	selector, e := resolver.ParseSourceURL(repo + "/fixtures/inert-mod@latest")
 	must(t, e)
 	project := profile(false)
 	must(t, svc.Add(ctx, project, selector, commands.Overrides{Features: map[string]bool{"verbose": true}, Config: map[string]any{"message": "Operator", "interval_seconds": int64(60)}}))

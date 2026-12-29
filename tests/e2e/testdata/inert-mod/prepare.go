@@ -1,4 +1,4 @@
-// prepare materializes public example metadata and an ephemeral local test key.
+// prepare materializes the low-level package fixture and an ephemeral test key.
 package main
 
 import (
@@ -23,7 +23,7 @@ func must(err error) {
 }
 func main() {
 	if len(os.Args) != 3 {
-		panic("usage: prepare source-example temporary-directory")
+		panic("usage: prepare fixture temporary-directory")
 	}
 	src, dst := os.Args[1], os.Args[2]
 	head, err := exec.Command("git", "rev-parse", "--verify", "HEAD").Output()
@@ -68,8 +68,5 @@ func main() {
 	b, err = json.MarshalIndent(policy, "", "  ")
 	must(err)
 	must(os.WriteFile(filepath.Join(dst, "trusted-keyring.json"), b, 0644))
-	b, err = os.ReadFile(filepath.Join(src, "motortown.toml"))
-	must(err)
-	must(os.WriteFile(filepath.Join(dst, "motortown.toml"), b, 0644))
-	fmt.Println("Prepared inert artifact and ephemeral local trust policy")
+	fmt.Println("Prepared inert package and ephemeral trust policy")
 }
