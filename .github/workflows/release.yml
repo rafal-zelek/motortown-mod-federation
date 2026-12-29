@@ -56,27 +56,148 @@ jobs:
           path: artifacts/*
           if-no-files-found: error
 
-  publish:
+  # Container images from the very binaries the release archives carry. This job
+  # runs before publish, so a failure here leaves no GitHub release behind.
+  images:
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: motortown-federation-linux-*
+          path: artifacts
+          merge-multiple: true
+      - name: Prepare the build context and tags
+        id: context
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir image
+          cp LICENSE image/
+          for arch in amd64 arm64; do
+            for cli in mtpm mtmod; do
+              tar -xzf "artifacts/motortown-federation-linux-${arch}.tar.gz" -O \
+                "motortown-federation-linux-${arch}/${cli}" > "image/${cli}-${arch}"
+            done
+          done
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            for cli in mtpm mtmod; do
+              echo "${cli}=${repository}/${cli}"
+              echo "${cli}_tags<<EOF"
+              echo "${repository}/${cli}:${GITHUB_REF_NAME}"
+              # Only a plain vX.Y.Z moves latest; a prerelease never does.
+              if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "${repository}/${cli}:latest"
+              fi
+              echo EOF
+            done
+          } >> "$GITHUB_OUTPUT"
+      # No QEMU: the Dockerfiles have no RUN step, they only copy built binaries.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push mtpm
+        id: mtpm
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image
+          file: docker/mtpm/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+          tags: ${{ steps.context.outputs.mtpm_tags }}
+          provenance: false # attested below instead
+          push: true
+      - name: Build and push mtmod
+        id: mtmod
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image
+          file: docker/mtmod/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+          tags: ${{ steps.context.outputs.mtmod_tags }}
+          provenance: false # attested below instead
+          push: true
+      - name: Attest mtpm
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.context.outputs.mtpm }}
+          subject-digest: ${{ steps.mtpm.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false # only organisations have storage records
+      - name: Attest mtmod
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.context.outputs.mtmod }}
+          subject-digest: ${{ steps.mtmod.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false # only organisations have storage records
+      - name: Report the image digests
+        id: images
+        env:
+          MTPM: ${{ steps.context.outputs.mtpm }}:${{ github.ref_name }}@${{ steps.mtpm.outputs.digest }}
+          MTMOD: ${{ steps.context.outputs.mtmod }}:${{ github.ref_name }}@${{ steps.mtmod.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in "$MTPM" "$MTMOD"; do
+            [[ "$image" =~ @sha256:[0-9a-f]{64}$ ]]
+          done
+          printf '%s\n' '### Container images' '' '```' "$MTPM" "$MTMOD" '```' >> "$GITHUB_STEP_SUMMARY"
+          printf 'images<<EOF\n%s\n%s\nEOF\n' "$MTPM" "$MTMOD" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [build, images]
+    runs-on: ubuntu-latest
+    permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: motortown-federation-*
           path: artifacts
           merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: artifacts/motortown-federation-*
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          IMAGES: ${{ needs.images.outputs.images }}
         shell: bash
         run: |
           set -euo pipefail
           cd artifacts
           export LC_ALL=C
-          sha256sum motortown-federation-* > SHA256SUMS
-          gh release create --verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME" \
-            -- "$GITHUB_REF_NAME" motortown-federation-* SHA256SUMS
+          printf '%s\n' "$IMAGES" > IMAGES
+          sha256sum motortown-federation-* IMAGES > SHA256SUMS
+          flags=(--verify-tag --draft --generate-notes --title "$GITHUB_REF_NAME")
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "${flags[@]}" \
+            -- "$GITHUB_REF_NAME" motortown-federation-* IMAGES SHA256SUMS
           gh release edit "$GITHUB_REF_NAME" --draft=false
