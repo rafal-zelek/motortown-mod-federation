@@ -237,43 +237,11 @@ func (r release) publishedPackageRelease() bool {
 }
 
 func (c *Client) readCandidates(ctx context.Context, session session, source resolver.SourceSelector, release release) ([]candidate, error) {
-	if release.Tag == "" || release.Draft {
-		return nil, errors.New("GitHub release is missing a published tag")
-	}
-	rootBytes, err := session.bytes(ctx, release, manifestAsset, maxMetadata)
+	signed, err := c.readSignedRoot(ctx, session, source.RepositoryURL, release)
 	if err != nil {
 		return nil, err
 	}
-	signature, err := session.bytes(ctx, release, signatureAsset, ed25519.SignatureSize)
-	if err != nil {
-		return nil, err
-	}
-	root, err := manifest.ParseRelease(rootBytes)
-	if err != nil {
-		return nil, err
-	}
-	if root.Signature == nil || root.Signature.Algorithm != "ed25519" {
-		return nil, errors.New("release root requires Ed25519 signature metadata")
-	}
-	if !strings.EqualFold(root.Repository, source.RepositoryURL) || root.Tag != release.Tag {
-		return nil, errors.New("release root repository or tag does not match GitHub source")
-	}
-	canonical, err := manifest.CanonicalRelease(root)
-	if err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(canonical, rootBytes) {
-		return nil, errors.New("signed release root is not canonical")
-	}
-	if tagVersion := versionFromTag(root.Tag); tagVersion != nil && tagVersion.Original() != root.Release {
-		return nil, errors.New("signed release version does not match release tag")
-	}
-	if err := c.Keyring.Verify(source.RepositoryURL, root.Signature.KeyID, root.Signature.PolicyRevision, rootBytes, signature); err != nil {
-		if errors.Is(err, signing.ErrRevokedKey) || errors.Is(err, signing.ErrExpiredKey) {
-			return nil, &retiredRelease{root: root, reason: err}
-		}
-		return nil, err
-	}
+	root, rootBytes := signed.root, signed.payload
 	artifacts, err := resolver.SelectSourceArtifacts(root, source)
 	rootHash := manifest.SHA256(rootBytes)
 	if errors.Is(err, resolver.ErrAmbiguousPackage) {
@@ -480,4 +448,50 @@ func readMetadataEntry(zipped *zip.Reader, path string, size int64, digest strin
 		return nil, errors.New("ZIP entry does not match signed size or SHA-256")
 	}
 	return data, nil
+}
+
+type signedRoot struct {
+	root               manifest.ReleaseRoot
+	payload, signature []byte
+}
+
+func (c *Client) readSignedRoot(ctx context.Context, session session, repository string, release release) (signedRoot, error) {
+	if release.Tag == "" || release.Draft {
+		return signedRoot{}, errors.New("GitHub release is missing a published tag")
+	}
+	rootBytes, err := session.bytes(ctx, release, manifestAsset, maxMetadata)
+	if err != nil {
+		return signedRoot{}, err
+	}
+	signature, err := session.bytes(ctx, release, signatureAsset, ed25519.SignatureSize)
+	if err != nil {
+		return signedRoot{}, err
+	}
+	root, err := manifest.ParseRelease(rootBytes)
+	if err != nil {
+		return signedRoot{}, err
+	}
+	if root.Signature == nil || root.Signature.Algorithm != "ed25519" {
+		return signedRoot{}, errors.New("release root requires Ed25519 signature metadata")
+	}
+	if !strings.EqualFold(root.Repository, repository) || root.Tag != release.Tag {
+		return signedRoot{}, errors.New("release root repository or tag does not match GitHub source")
+	}
+	canonical, err := manifest.CanonicalRelease(root)
+	if err != nil {
+		return signedRoot{}, err
+	}
+	if !bytes.Equal(canonical, rootBytes) {
+		return signedRoot{}, errors.New("signed release root is not canonical")
+	}
+	if tagVersion := versionFromTag(root.Tag); tagVersion != nil && tagVersion.Original() != root.Release {
+		return signedRoot{}, errors.New("signed release version does not match release tag")
+	}
+	if err := c.Keyring.Verify(repository, root.Signature.KeyID, root.Signature.PolicyRevision, rootBytes, signature); err != nil {
+		if errors.Is(err, signing.ErrRevokedKey) || errors.Is(err, signing.ErrExpiredKey) {
+			return signedRoot{}, &retiredRelease{root: root, reason: err}
+		}
+		return signedRoot{}, err
+	}
+	return signedRoot{root, rootBytes, signature}, nil
 }

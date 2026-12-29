@@ -158,25 +158,51 @@ func packageCommand(command string, args []string, out, stderr io.Writer) error 
 	}
 }
 
+type recipeBaselineFetcher func(ctx context.Context, filename, version, keyringPath, output string) (string, error)
+
 func bundleCommand(ctx context.Context, args []string, out, stderr io.Writer) error {
+	return bundleWithBaseline(ctx, args, out, stderr, fetchRecipeBaseline)
+}
+
+func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Writer, fetch recipeBaselineFetcher) error {
 	flags := flag.NewFlagSet("bundle", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	filename := flags.String("file", "creator-release.toml", "creator release spec")
 	output := flags.String("output", "", "release output directory")
 	previous := flags.String("previous", "", "previous package manifest")
 	key := flags.String("key-file", "", "external Ed25519 signing key")
-	recipe := recipeFlags(flags)
+	recipe := recipeFlagsWithPrevious(flags, "previous signed release directory, or auto for GitHub discovery (use ./auto for a directory named auto)")
 	positional, err := parse(flags, args)
 	if err != nil {
 		return err
 	}
 	if len(positional) != 1 {
-		return fmt.Errorf("usage: mtmod bundle DIR [--file SPEC] [--output DIR]")
+		return fmt.Errorf("usage: mtmod bundle DIR [--file SPEC] [--output DIR] [--previous-release auto|DIR]")
 	}
 	input := positional[0]
 	options := release.BundleOptions{OutputDir: *output, Previous: *previous, KeyFile: *key}
 	recipe.KeyFile = *key
 	recipe.OutputDir = *output
+	if recipe.PreviousRelease == "auto" {
+		if *previous != "" {
+			return fmt.Errorf("--previous and --previous-release cannot be combined")
+		}
+		temp, err := os.MkdirTemp("", "mtmod-baseline-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(temp)
+		baseline := filepath.Join(temp, "release")
+		tag, err := fetch(ctx, *filename, recipe.Version, recipe.Keyring, baseline)
+		if err != nil {
+			return fmt.Errorf("discover previous release: %w", err)
+		}
+		recipe.PreviousRelease = ""
+		if tag != "" {
+			recipe.PreviousRelease = baseline
+		}
+	}
+
 	spec, cleanup, err := loadCreatorInput(*filename, input, recipe)
 	if err != nil {
 		return err

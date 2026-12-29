@@ -100,7 +100,31 @@ mtmod release verify --directory dist/release --keyring trusted.json
 
 The output contains the package ZIPs with embedded `mod.toml`, an SPDX 2.3 file inventory, in-toto packaging provenance, the signed root, the registry entry and checksums. Publish the contents of the output directory using your normal release process. The CLI takes no CI account or repository write token. The starter recipe disables VirusTotal. To enable hash lookups for a build pass `--vt lookup-only`.
 
-For a new version use `--version 1.2.0` or change the version in the recipe. Check the compatibility contract against a downloaded, signed release with `--previous-release /path/to/previous --keyring trusted.json`. The output directory must be new or empty. When invoking a container with a source snapshot, pass the immutable revision with `--commit "$(git rev-parse HEAD)"`. For reproducible timestamps you can set `SOURCE_DATE_EPOCH`.
+For a new version use `--version 1.2.0` or change the version in the
+recipe. The output directory must be new or empty. When invoking a
+container with a source snapshot, pass the immutable revision with
+`--commit "$(git rev-parse HEAD)"`. Set `SOURCE_DATE_EPOCH` to control ZIP
+timestamps.
+
+To discover and verify the previous signed GitHub release from a shell
+runner, GitLab CI, or Jenkins, use automatic baseline discovery:
+
+```sh
+mtmod bundle ./dist --version 1.2.0 --keyring trusted.json --previous-release auto --vt off
+```
+
+The creator recipe selects the repository and tag prefix. A private
+repository needs a read-only `MOTORTOWN_GITHUB_TOKEN`. Supply the external
+signing key via `MTMOD_SIGNING_KEY_FILE`. The first release is detected
+automatically. History or signature verification failures stop the build.
+
+To isolate the GitHub token and the signing key into separate jobs, run
+`mtmod release baseline --version 1.2.0 --keyring trusted.json --output previous`
+in the read-only discovery job. Pass the resulting directory as
+`--previous-release previous` to the signing job when it exists. The first
+release leaves the destination uncreated. Bundling with a local baseline
+or without `--previous-release` performs no GitHub queries. Use
+`--previous-release ./auto` for a local directory named `auto`.
 
 For packages sourced from ZIPs, each `[[packages.files]]` chooses an `input` ZIP relative to the bundle directory and a file or directory `source` inside it. `target` is the package-relative destination. Set `also_from = ["other.zip"]` to require identical shared payloads. Declare excluded ZIP members in `[ignore_members]`. Use `input = "."` for raw build files or omit `input` for files relative to the recipe. With multiple packages, `depends_on` lists package paths in the same release. The CLI resolves these to exact IDs and versions. Full package settings such as `engine`, `features`, `config` and `managed_paths` belong in `[packages.manifest]`.
 

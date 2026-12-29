@@ -148,7 +148,7 @@ func ParseLock(data []byte) (Lock, error) {
 		if err := ValidateExactVersion(p.Version); err != nil {
 			return lock, fmt.Errorf("%s.version: %w", field, err)
 		}
-		if err := validateTag(p.Release); err != nil {
+		if err := ValidateReleaseTag(p.Release); err != nil {
 			return lock, fmt.Errorf("%s.release: %w", field, err)
 		}
 		if err := validateAsset(p.Asset); err != nil {
@@ -363,7 +363,8 @@ func validateAsset(asset string) error {
 	return nil
 }
 
-func validateTag(tag string) error {
+// ValidateReleaseTag checks that a release tag is a valid Git ref name.
+func ValidateReleaseTag(tag string) error {
 	if tag == "@" || strings.HasPrefix(tag, "-") || strings.Contains(tag, "..") || strings.Contains(tag, "@{") || strings.ContainsAny(tag, " ~^:?*[\\\x7f") || strings.IndexFunc(tag, func(r rune) bool { return r < 32 }) >= 0 || strings.HasSuffix(tag, ".") {
 		return fmt.Errorf("invalid release tag %q", tag)
 	}

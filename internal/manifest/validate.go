@@ -139,7 +139,7 @@ func validateRelease(root ReleaseRoot) error {
 	if err := validateRepository(root.Repository); err != nil {
 		return fmt.Errorf("repository: %w", err)
 	}
-	if err := validateTag(root.Tag); err != nil {
+	if err := ValidateReleaseTag(root.Tag); err != nil {
 		return fmt.Errorf("tag: %w", err)
 	}
 	ids, assets := map[string]bool{}, map[string]bool{}

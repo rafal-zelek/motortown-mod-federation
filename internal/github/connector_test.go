@@ -212,6 +212,7 @@ type fixture struct {
 	files        map[int64][]byte
 	requireToken bool
 	redirect     string
+	commit       string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -289,6 +290,8 @@ func (f *fixture) client() *Client {
 				list = append(list, release)
 			}
 			_ = json.NewEncoder(w).Encode(list)
+		case strings.HasPrefix(path, "/commits/refs/tags/"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": f.commit})
 		case strings.HasPrefix(path, "/releases/tags/"):
 			release, ok := f.releases[strings.TrimPrefix(path, "/releases/tags/")]
 			if !ok {

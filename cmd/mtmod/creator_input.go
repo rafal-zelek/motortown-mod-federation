@@ -11,12 +11,16 @@ import (
 )
 
 func recipeFlags(flags *flag.FlagSet) *release.RecipeOptions {
+	return recipeFlagsWithPrevious(flags, "directory of the previous signed release")
+}
+
+func recipeFlagsWithPrevious(flags *flag.FlagSet, previousHelp string) *release.RecipeOptions {
 	opts := new(release.RecipeOptions)
 	flags.StringVar(&opts.Version, "version", "", "override the recipe release version")
 	flags.StringVar(&opts.Tag, "tag", "", "override the release tag")
 	flags.StringVar(&opts.Commit, "commit", "", "immutable source revision (default: checked-out HEAD)")
 	flags.StringVar(&opts.Keyring, "keyring", "", "trusted publisher keyring")
-	flags.StringVar(&opts.PreviousRelease, "previous-release", "", "directory of the previous signed release")
+	flags.StringVar(&opts.PreviousRelease, "previous-release", "", previousHelp)
 	flags.StringVar(&opts.VT, "vt", "", "override the recipe VirusTotal policy")
 	return opts
 }

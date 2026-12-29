@@ -74,16 +74,9 @@ func LoadCreatorRecipe(filename, inputDir string, opts RecipeOptions) (CreatorRe
 	if err != nil {
 		return spec, nil, err
 	}
-	data, err := os.ReadFile(filename)
+	recipe, err := readCreatorRecipe(filename)
 	if err != nil {
 		return spec, nil, err
-	}
-	var recipe creatorRecipe
-	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&recipe); err != nil {
-		return spec, nil, fmt.Errorf("creator recipe: %w", err)
-	}
-	if recipe.Schema != creatorRecipeSchema || len(recipe.Packages) == 0 {
-		return spec, nil, fmt.Errorf("expected a %s recipe with at least one package", creatorRecipeSchema)
 	}
 	recipeDir := filepath.Dir(filename)
 	inputDir, err = filepath.Abs(inputDir)
@@ -119,17 +112,67 @@ func LoadCreatorRecipe(filename, inputDir string, opts RecipeOptions) (CreatorRe
 	return spec, cleanup, nil
 }
 
-func (r creatorRecipe) releaseSpec(spec *CreatorRelease, recipeDir, inputDir string, opts RecipeOptions) error {
-	spec.Schema = "motortown/release/v1"
+func readCreatorRecipe(filename string) (creatorRecipe, error) {
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return creatorRecipe{}, err
+	}
+	var recipe creatorRecipe
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&recipe); err != nil {
+		return creatorRecipe{}, fmt.Errorf("creator recipe: %w", err)
+	}
+	if recipe.Schema != creatorRecipeSchema || len(recipe.Packages) == 0 {
+		return creatorRecipe{}, fmt.Errorf("expected a %s recipe with at least one package", creatorRecipeSchema)
+	}
+	return recipe, nil
+}
+
+type RecipeHistory struct {
+	Repository string
+	TagPrefix  string
+	Version    string
+	Keyring    *signing.Keyring
+}
+
+// LoadRecipeHistory reads only the inputs needed to discover a signed baseline.
+// It can run before the build and without access to a private signing key.
+func LoadRecipeHistory(filename, version, keyringPath string) (RecipeHistory, error) {
+	recipe, err := readCreatorRecipe(filename)
+	if err != nil {
+		return RecipeHistory{}, err
+	}
+	var spec CreatorRelease
+	if err := recipe.releaseIdentity(&spec, version); err != nil {
+		return RecipeHistory{}, err
+	}
+	ring, err := recipe.keyring(&spec, filepath.Dir(filename), keyringPath)
+	if err != nil {
+		return RecipeHistory{}, err
+	}
+	if ring == nil {
+		return RecipeHistory{}, errors.New("release baseline requires a trusted --keyring or signing.keyring")
+	}
+	return RecipeHistory{spec.Release.Repository, fallback(recipe.Release.TagPrefix, "v"), spec.Release.Version, ring}, nil
+}
+
+func (r creatorRecipe) releaseIdentity(spec *CreatorRelease, version string) error {
 	spec.Release.Repository = r.Release.Repository
 	if !strings.HasPrefix(spec.Release.Repository, "https://") {
 		spec.Release.Repository = "https://github.com/" + spec.Release.Repository
 	}
-	if !repositoryPattern.MatchString(spec.Release.Repository) {
+	if !repositoryPattern.MatchString(spec.Release.Repository) || strings.HasSuffix(spec.Release.Repository, "/.") || strings.HasSuffix(spec.Release.Repository, "/..") {
 		return fmt.Errorf("invalid release repository")
 	}
-	spec.Release.Version = fallback(opts.Version, r.Release.Version)
+	spec.Release.Version = fallback(version, r.Release.Version)
 	if err := manifest.ValidateExactVersion(spec.Release.Version); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r creatorRecipe) releaseSpec(spec *CreatorRelease, recipeDir, inputDir string, opts RecipeOptions) error {
+	spec.Schema = "motortown/release/v1"
+	if err := r.releaseIdentity(spec, opts.Version); err != nil {
 		return err
 	}
 	spec.Release.Tag = fallback(opts.Tag, fallback(r.Release.TagPrefix, "v")+spec.Release.Version)
