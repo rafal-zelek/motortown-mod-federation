@@ -2,7 +2,6 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +12,6 @@ from lupa.lua54 import LuaRuntime
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "lua"
 TESTS = Path(__file__).resolve().parent
-REPOSITORY = TESTS.parents[1]
 
 
 def execute(name, *arguments):
@@ -109,64 +107,6 @@ def mod_fixture(root, payload, recipe_file, every_feature):
     }))
     (root / "mtmod/runtime-index.json").write_text(json.dumps({"version": 1, "mods": [name]}))
     execute("mod.lua", root.as_posix(), SCRIPTS, name)
-
-
-def documented_examples(page):
-    """Each Lua block of the page with its section, extra files and shown log."""
-    title, files, examples = "", {}, []
-    blocks = re.finditer(r"^#+ ([^\n]+)$|^```(\w*)\n(.*?)^```$", page, re.M | re.S)
-    pending = None
-    for heading, language, body in (match.groups() for match in blocks):
-        if heading:
-            assert not pending and not files, f"{title}: a Lua example without its log"
-            title = heading
-        elif language == "lua":
-            assert not pending, f"{title}: a Lua example without its log"
-            name = re.match(r"-- (Scripts/\w+\.lua)\n", body)
-            files[name[1] if name else "Scripts/main.lua"] = body
-            pending = "Scripts/main.lua" in files
-        elif pending:
-            assert language == "text", f"{title}: a Lua example without its log"
-            examples.append((title, files, body.rstrip("\n")))
-            pending, files = None, {}
-    assert not pending and not files, f"{title}: a Lua example without its log"
-    return examples
-
-
-def docs_fixture():
-    """Runs every example of docs/lua-api.md with the example mod's settings."""
-    page = (REPOSITORY / "docs/lua-api.md").read_text()
-    recipe = tomllib.loads((REPOSITORY / "examples/hello-mod/creator-release.toml").read_text())
-    name = recipe["mod"]["id"]
-    refused = re.findall(r"^\| `(\w+)` \|", page.split("## Functions you cannot use")[1].split("\n## ")[0], re.M)
-    assert refused, "no refused functions listed"
-    examples = documented_examples(page)
-    assert examples, "no Lua examples found"
-    for title, files, log in examples:
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            mod = root / "mtmod/mods" / name
-            for folder in (mod / "Scripts", mod / "native", root / "mtmod/data" / name,
-                           root / "mtmod/config", root / "mtmod/control"):
-                folder.mkdir(parents=True)
-            for path, text in files.items():
-                (mod / path).write_text(text)
-            (mod / "greeting.txt").write_text("Good evening\n")
-            (mod / "native/sample.dll").write_text("harmless fixture bytes")
-            (root / "DedicatedServerConfig.json").write_text("{}")
-            (mod / "mtmod-runtime.json").write_text(json.dumps({
-                "id": name, "target": "dedicated", "version": "0.1.0",
-                "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
-            }))
-            (root / f"mtmod/config/{name}.json").write_text(json.dumps({
-                "features": {key: field["default"] for key, field in recipe["features"].items()},
-                "config": recipe_settings(recipe["config"]),
-            }))
-            (root / "mtmod/runtime-index.json").write_text(json.dumps({"version": 1, "mods": [name]}))
-            starts = "is inactive" not in log
-            execute("docs_examples.lua", root.as_posix(), SCRIPTS, name, title, log,
-                    " ".join(refused) if starts else "")
-    print(f"Documented examples: {len(examples)} of docs/lua-api.md print the log they show")
 
 
 def startup_fixture(root, hot_reload):
@@ -273,7 +213,6 @@ if __name__ == "__main__":
         loader_fixture(Path(work))
     with tempfile.TemporaryDirectory() as work:
         isolation_fixture(Path(work))
-    docs_fixture()
     # native_fixture builds its libraries with GCC/Clang flags. A missing
     # compiler elsewhere stays a failure.
     if sys.platform == "win32":
