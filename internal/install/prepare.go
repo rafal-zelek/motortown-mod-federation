@@ -1,0 +1,687 @@
+package install
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/config"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
+)
+
+type change struct {
+	ExpectedSnapshot *string
+	ExpectedSHA256   *string
+	Path             string
+	Source           string
+	Data             []byte
+	Delete           bool
+	Mode             fs.FileMode
+}
+
+type binaryPlan struct {
+	claim  ownership.Claim
+	files  map[string]ownership.Claim
+	source string
+}
+
+type sharedPlan struct {
+	claim ownership.Claim
+	value []byte
+}
+
+type plan struct {
+	ctx      context.Context
+	root     string
+	work     string
+	binaries map[string]binaryPlan
+	shared   map[string][]sharedPlan
+	warnings []string
+	changes  []change
+}
+
+func Preview(ctx context.Context, target Target, packages []Package, remove []string, index ownership.Index) (ownership.Index, []string, error) {
+	root, err := targetRoot(target)
+	if err != nil {
+		return ownership.Index{}, nil, err
+	}
+	p := newPlan(ctx, root, "")
+	return p.prepare(packages, remove, index)
+}
+
+func newPlan(ctx context.Context, root, work string) *plan {
+	return &plan{ctx: ctx, root: root, work: work, binaries: make(map[string]binaryPlan), shared: make(map[string][]sharedPlan)}
+}
+
+func (p *plan) prepare(packages []Package, remove []string, index ownership.Index) (ownership.Index, []string, error) {
+	if err := ownership.CheckConflict(ownership.Index{}, index.Claims); err != nil {
+		return ownership.Index{}, nil, err
+	}
+	replacing := make(map[string]bool)
+	for _, id := range remove {
+		replacing[id] = true
+	}
+	seen := make(map[string]bool)
+	for _, pkg := range packages {
+		id := pkg.Archive.artifact.PackageID
+		if seen[id] {
+			return ownership.Index{}, nil, fmt.Errorf("duplicate install package %q", id)
+		}
+		seen[id] = true
+		replacing[id] = true
+	}
+
+	next := index
+	next.Claims = nil
+	for _, claim := range index.Claims {
+		if !replacing[claim.Package] {
+			next.Claims = append(next.Claims, claim)
+		}
+	}
+	for i, pkg := range packages {
+		if err := p.collect(pkg, i); err != nil {
+			return ownership.Index{}, nil, err
+		}
+	}
+	var additions []ownership.Claim
+	for _, binary := range p.binaries {
+		additions = append(additions, binary.claim)
+		for _, file := range binary.files {
+			if binary.claim.Kind == ownership.Directory {
+				additions = append(additions, file)
+			}
+		}
+	}
+	for _, group := range p.shared {
+		for _, edit := range group {
+			additions = append(additions, edit.claim)
+		}
+	}
+	if err := ownership.CheckConflict(next, additions); err != nil {
+		return ownership.Index{}, nil, err
+	}
+	oldRoots := make(map[string]binaryPlan)
+	oldShared := make(map[string][]ownership.Claim)
+	for _, claim := range index.Claims {
+		if !replacing[claim.Package] {
+			continue
+		}
+		if claim.Kind == ownership.Directory {
+			oldRoots[claim.Path] = binaryPlan{claim: claim, files: make(map[string]ownership.Claim)}
+		}
+		if ownership.Shared(claim.Kind) {
+			oldShared[claim.Path] = append(oldShared[claim.Path], claim)
+		}
+	}
+	for _, claim := range index.Claims {
+		if !replacing[claim.Package] || claim.Kind != ownership.File {
+			continue
+		}
+		root := claim.Path
+		for parent := path.Dir(root); parent != "."; parent = path.Dir(parent) {
+			if _, exists := oldRoots[parent]; exists {
+				root = parent
+				break
+			}
+		}
+		if root == claim.Path {
+			oldRoots[root] = binaryPlan{claim: claim, files: make(map[string]ownership.Claim)}
+		}
+		oldRoots[root].files[claim.Path] = claim
+	}
+	for _, relative := range unionKeys(oldRoots, p.binaries) {
+		previous, hadPrevious := oldRoots[relative]
+		current, hasCurrent := p.binaries[relative]
+		if err := p.reconcileBinary(relative, previous, hadPrevious, current, hasCurrent); err != nil {
+			return ownership.Index{}, nil, err
+		}
+	}
+	for _, relative := range unionKeys(oldShared, p.shared) {
+		claims, err := p.reconcileShared(relative, oldShared[relative], p.shared[relative])
+		if err != nil {
+			return ownership.Index{}, nil, err
+		}
+		next.Claims = append(next.Claims, claims...)
+	}
+	for _, claim := range additions {
+		if !ownership.Shared(claim.Kind) {
+			next.Claims = append(next.Claims, claim)
+		}
+	}
+	sort.Slice(next.Claims, func(i, j int) bool {
+		if next.Claims[i].Path != next.Claims[j].Path {
+			return next.Claims[i].Path < next.Claims[j].Path
+		}
+		return next.Claims[i].Key < next.Claims[j].Key
+	})
+	sort.Strings(p.warnings)
+	return next, p.warnings, nil
+}
+
+func unionKeys[A, B any](a map[string]A, b map[string]B) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	for key := range a {
+		seen[key] = true
+	}
+	for key := range b {
+		seen[key] = true
+	}
+	keys := make([]string, 0, len(seen))
+	for key := range seen {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (p *plan) collect(pkg Package, number int) error {
+	input := pkg.Archive
+	file, reader, err := openArchive(input.path, input.artifact)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// Read the manifest again from authenticated bytes so caller mutation cannot
+	// introduce an unsigned mapping or config render rule.
+	m, raw, err := archive.ReadPackage(reader, input.artifact.ManifestPath)
+	if err != nil {
+		return err
+	}
+	if m.ID != input.artifact.PackageID || m.Version != input.artifact.Version || int64(len(raw)) != input.artifact.PackageManifestSize || ownership.Hash(raw) != input.artifact.PackageManifestSHA256 {
+		return fmt.Errorf("archive manifest mismatch for %s", input.artifact.PackageID)
+	}
+	inputs, err := archiveInputs(reader, m, input.artifact)
+	if err != nil {
+		return err
+	}
+	inputs.Values, inputs.Features = pkg.Config.Values, pkg.Config.Features
+	rendered, err := config.Render(m, inputs, Target{Root: p.root})
+	if err != nil {
+		return err
+	}
+
+	entries := make(map[string]*zip.File, len(reader.File))
+	for _, entry := range reader.File {
+		entries[entry.Name] = entry
+	}
+
+	binaryCount := 0
+	for _, mapping := range m.ManagedPaths {
+		if err := ownership.ValidatePath(mapping.Target); err != nil {
+			return err
+		}
+		if mapping.Strategy == ownership.Directory || mapping.Strategy == ownership.File {
+			binaryCount++
+		}
+	}
+	if binaryCount > 1 {
+		return fmt.Errorf("%s has multiple independently managed binary roots", m.ID)
+	}
+
+	edits := make(map[string][]sharedPlan)
+	for _, mapping := range m.ManagedPaths {
+		claim := ownership.Claim{Package: m.ID, Path: mapping.Target, Kind: mapping.Strategy}
+		switch mapping.Strategy {
+		case ownership.Directory, ownership.File:
+			if other, exists := p.binaries[mapping.Target]; exists {
+				return fmt.Errorf("ownership conflict at %q (%s and %s)", mapping.Target, m.ID, other.claim.Package)
+			}
+			binary := binaryPlan{claim: claim, files: make(map[string]ownership.Claim)}
+			if p.work != "" {
+				binary.source = filepath.Join(p.work, fmt.Sprintf("package-%d", number))
+			}
+			if mapping.Strategy == ownership.File {
+				if entries[mapping.Source] == nil {
+					return fmt.Errorf("missing file %q", mapping.Source)
+				}
+				digest, err := p.extract(entries[mapping.Source], binary.source)
+				if err != nil {
+					return err
+				}
+				binary.claim.SHA256 = digest
+				binary.files[mapping.Target] = binary.claim
+			} else {
+				if binary.source != "" {
+					if err := os.Mkdir(binary.source, 0755); err != nil {
+						return err
+					}
+				}
+				for _, entry := range reader.File {
+					relative, included := matchSource(entry.Name, mapping.Source, mapping.Exclude)
+					if !included {
+						continue
+					}
+					destination := mapping.Target + "/" + relative
+					if err := ownership.ValidatePath(destination); err != nil {
+						return err
+					}
+					var output string
+					if binary.source != "" {
+						output = filepath.Join(binary.source, filepath.FromSlash(relative))
+					}
+					if strings.HasSuffix(entry.Name, "/") {
+						if output != "" {
+							if err := os.MkdirAll(output, 0755); err != nil {
+								return err
+							}
+						}
+						continue
+					}
+					digest, err := p.extract(entry, output)
+					if err != nil {
+						return err
+					}
+					binary.files[destination] = ownership.Claim{Package: m.ID, Path: destination, Kind: ownership.File, SHA256: digest}
+				}
+			}
+			p.binaries[mapping.Target] = binary
+		case ownership.OwnedLines, ownership.INIKeys, ownership.JSONKeys:
+			data, err := archive.ReadEntry(reader, mapping.Source)
+			if err != nil {
+				return err
+			}
+			doc, err := ownership.ParseShared(mapping.Strategy, data)
+			if err != nil {
+				return err
+			}
+			keys := mapping.Keys
+			if mapping.Strategy == ownership.OwnedLines {
+				keys = mapping.Lines
+			}
+			for _, declared := range keys {
+				entry := claim
+				entry.Key = declared
+				switch mapping.Strategy {
+				case ownership.INIKeys:
+					entry.Key, err = doc.FindINIKey(declared)
+					if err != nil {
+						return err
+					}
+				case ownership.JSONKeys:
+					entry.Key = config.JSONKey(declared)
+				}
+				value, exists, err := doc.Get(entry.Key)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					return fmt.Errorf("missing declared %s value %q in %s", mapping.Strategy, declared, mapping.Source)
+				}
+				edits[mapping.Target] = append(edits[mapping.Target], sharedPlan{claim: entry, value: value})
+			}
+		default:
+			return fmt.Errorf("unsupported install strategy %q", mapping.Strategy)
+		}
+	}
+	for _, file := range rendered {
+		for _, renderedEdit := range file.Edits {
+			matched := false
+			for i, declared := range edits[file.Path] {
+				if declared.claim.Kind == file.Kind && declared.claim.Key == renderedEdit.Key {
+					edits[file.Path][i].value = renderedEdit.Value
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return fmt.Errorf("render for %q key %q lacks a declared ownership mapping", file.Path, renderedEdit.Key)
+			}
+		}
+	}
+	for path, group := range edits {
+		p.shared[path] = append(p.shared[path], group...)
+	}
+	// Detect an archive modified in place while it was being read.
+	_, err = checkArchive(file, input.artifact)
+	return err
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buffer)
+}
+
+func (p *plan) extract(entry *zip.File, target string) (string, error) {
+	input, err := entry.Open()
+	if err != nil {
+		return "", err
+	}
+	defer input.Close()
+	h := sha256.New()
+	var output io.Writer = h
+	var file *os.File
+	if target != "" {
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return "", err
+		}
+		mode := fs.FileMode(0644)
+		if entry.Mode().Perm()&0111 != 0 {
+			mode = 0755
+		}
+		file, err = os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		output = io.MultiWriter(file, h)
+	}
+	read, err := io.Copy(output, io.LimitReader(contextReader{p.ctx, input}, int64(entry.UncompressedSize64)+1))
+	if err != nil {
+		return "", err
+	}
+	if read != int64(entry.UncompressedSize64) {
+		return "", fmt.Errorf("invalid uncompressed size for %q", entry.Name)
+	}
+	if file != nil {
+		if err := file.Close(); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// A snapshot also covers unowned additions, file modes, and empty directories.
+func snapshotPath(path string) (string, error) {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	err := filepath.WalkDir(path, func(current string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(path, current)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(hash, "%q %d ", relative, info.Mode())
+		switch {
+		case info.IsDir():
+			return nil
+		case info.Mode().IsRegular():
+			digest, err := ownership.HashFile(current)
+			if err != nil {
+				return err
+			}
+			fmt.Fprint(hash, digest)
+			return nil
+		default:
+			return fmt.Errorf("special file inside binary target %q", current)
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func (p *plan) reconcileBinary(relative string, previous binaryPlan, hadPrevious bool, current binaryPlan, hasCurrent bool) error {
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
+	target, err := ownership.SafePath(p.root, relative)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(target)
+	missing := os.IsNotExist(err)
+	if err != nil && !missing {
+		return err
+	}
+	snapshot, err := snapshotPath(target)
+	if err != nil {
+		return err
+	}
+	if !missing {
+		if !hadPrevious {
+			return fmt.Errorf("refusing to overwrite unowned path %q", relative)
+		}
+		if previous.claim.Kind == ownership.File {
+			modified := !info.Mode().IsRegular()
+			if !modified {
+				digest, err := ownership.HashFile(target)
+				if err != nil {
+					return err
+				}
+				modified = digest != previous.claim.SHA256
+			}
+			if modified {
+				return p.keep(relative, hasCurrent)
+			}
+		} else {
+			if !info.IsDir() {
+				return p.keep(relative, hasCurrent)
+			}
+			return p.reconcileDirectory(target, previous, current, hasCurrent, snapshot)
+		}
+	}
+	if hasCurrent {
+		p.changes = append(p.changes, change{Path: target, Source: current.source, ExpectedSnapshot: &snapshot})
+		return nil
+	}
+	if !missing {
+		p.changes = append(p.changes, change{Path: target, Delete: true, ExpectedSnapshot: &snapshot})
+	}
+	return nil
+}
+
+func (p *plan) keep(relative string, replacing bool) error {
+	if replacing {
+		return fmt.Errorf("refusing to overwrite modified or unowned file %q", relative)
+	}
+	p.warnings = append(p.warnings, "kept modified or unowned file "+relative)
+	return nil
+}
+
+func (p *plan) reconcileDirectory(target string, previous, current binaryPlan, replacing bool, snapshot string) error {
+	var keep []string
+	var keepDirs []string
+	ownedDirs := make(map[string]bool)
+	for file := range previous.files {
+		for parent := path.Dir(file); parent != previous.claim.Path; parent = path.Dir(parent) {
+			ownedDirs[parent] = true
+		}
+	}
+
+	err := filepath.WalkDir(target, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
+		if file == target {
+			return nil
+		}
+		rel, err := filepath.Rel(target, file)
+		if err != nil {
+			return err
+		}
+		claimPath := previous.claim.Path + "/" + filepath.ToSlash(rel)
+		if entry.IsDir() {
+			if !ownedDirs[claimPath] {
+				if err := p.keep(claimPath, replacing); err != nil {
+					return err
+				}
+				keepDirs = append(keepDirs, file)
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			// Leave the entire directory intact when it contains a special entry.
+			return fmt.Errorf("special file inside owned root %q", claimPath)
+		}
+		claim, owned := previous.files[claimPath]
+		if owned {
+			digest, err := ownership.HashFile(file)
+			if err != nil {
+				return err
+			}
+			if digest == claim.SHA256 {
+				return nil
+			}
+		}
+		if err := p.keep(claimPath, replacing); err != nil {
+			return err
+		}
+		keep = append(keep, file)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if replacing {
+		p.changes = append(p.changes, change{Path: target, Source: current.source, ExpectedSnapshot: &snapshot})
+		return nil
+	}
+	if len(keep)+len(keepDirs) == 0 {
+		p.changes = append(p.changes, change{Path: target, Delete: true, ExpectedSnapshot: &snapshot})
+		return nil
+	}
+	if p.work == "" {
+		return nil
+	}
+	stage, err := os.MkdirTemp(p.work, "preserved-")
+	if err != nil {
+		return err
+	}
+	for _, file := range append(keep, keepDirs...) {
+		rel, err := filepath.Rel(target, file)
+		if err != nil {
+			return err
+		}
+		output := filepath.Join(stage, rel)
+		if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
+			return err
+		}
+		if err := copyPath(p.ctx, file, output); err != nil {
+			return err
+		}
+	}
+	rootInfo, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(stage, rootInfo.Mode().Perm()); err != nil {
+		return err
+	}
+	p.changes = append(p.changes, change{Path: target, Source: stage, ExpectedSnapshot: &snapshot})
+	return nil
+}
+
+func (p *plan) reconcileShared(relative string, old []ownership.Claim, edits []sharedPlan) ([]ownership.Claim, error) {
+	target, err := ownership.SafePath(p.root, relative)
+	if err != nil {
+		return nil, err
+	}
+	kind := ""
+	if len(old) > 0 {
+		kind = old[0].Kind
+	}
+	if len(edits) > 0 {
+		if kind != "" && edits[0].claim.Kind != kind {
+			return nil, fmt.Errorf("cannot change shared strategy at %q", relative)
+		}
+		kind = edits[0].claim.Kind
+	}
+	var original []byte
+	var mode fs.FileMode = 0644
+	info, err := os.Lstat(target)
+	if err == nil {
+		if !info.Mode().IsRegular() || info.Size() > 16<<20 {
+			return nil, fmt.Errorf("invalid shared file %q", relative)
+		}
+		original, err = os.ReadFile(target)
+		if err != nil {
+			return nil, err
+		}
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	doc, err := ownership.ParseShared(kind, original)
+	if err != nil {
+		return nil, fmt.Errorf("parse %q: %w", relative, err)
+	}
+	modified := make(map[string]bool)
+	changed := false
+	for _, claim := range old {
+		value, exists, err := doc.Get(claim.Key)
+		if err != nil {
+			return nil, err
+		}
+		if !exists || ownership.Hash(value) != claim.SHA256 {
+			modified[claim.Key] = true
+			p.warnings = append(p.warnings, "kept changed setting "+relative+" "+claim.Key)
+			continue
+		}
+		if claim.Inserted || claim.Previous != nil {
+			if err := doc.Set(claim.Key, claim.Previous, !claim.Inserted); err != nil {
+				return nil, err
+			}
+			changed = true
+		}
+	}
+	result := make([]ownership.Claim, 0, len(edits))
+	for _, edit := range edits {
+		claim := edit.claim
+		if modified[claim.Key] {
+			return nil, fmt.Errorf("refusing to overwrite modified setting %q in %q", claim.Key, relative)
+		}
+		previous, exists, err := doc.Get(claim.Key)
+		if err != nil {
+			return nil, err
+		}
+		if !exists || !bytes.Equal(previous, edit.value) {
+			claim.Inserted = !exists
+			if exists {
+				claim.Previous = append([]byte{}, previous...)
+			}
+			if err := doc.Set(claim.Key, edit.value, true); err != nil {
+				return nil, err
+			}
+			changed = true
+		}
+		claim.SHA256 = ownership.Hash(edit.value)
+		result = append(result, claim)
+	}
+	if changed {
+		data, err := doc.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(original, data) {
+			expected := ""
+			if info != nil {
+				expected = ownership.Hash(original)
+			}
+			p.changes = append(p.changes, change{Path: target, Data: data, Mode: mode, ExpectedSHA256: &expected})
+		}
+	}
+	return result, nil
+}
