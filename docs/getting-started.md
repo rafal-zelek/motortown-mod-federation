@@ -68,20 +68,42 @@ publisher key.
 
 `install --locked` installs exactly what the lock records and writes neither the
 profile nor the lock. It fails when they disagree: a direct dependency added or
-removed, or a different version, source, package path, asset, commit, feature or
-config value. Run `install` without `--locked` to move the lock to the profile.
+removed, a different version, source, package path, asset, commit, feature,
+config value or `keep_replaced` list, or a different `runtime.hot_reload`. Run
+`install` without `--locked` to move the lock to the profile.
 
 When nothing changed since the last successful install, `install --locked`
-prints `Installation is already current` and makes no network request. That
-requires the same profile and lock bytes, the same `mtpm` executable, the same
-keyring revision and `--strict` setting, every locked signing key still active
-and unexpired, and no file or setting owned by `mtpm` missing or modified (what
-`doctor` checks). The legacy and built-in mod checks still run, missing mod data
-directories are recreated and changed secret values are written. Anything else
-takes the normal path, which contacts GitHub (and VirusTotal when a key is set):
-it restores a missing owned file and refuses to overwrite a modified one. An
-unchanged installation is therefore not checked against new releases or new
-VirusTotal findings.
+prints `Installation is already current` and makes no network request. The lock
+is what that is checked against: every `add`, `install` and `update` without
+`--locked` records in it a digest of the files and settings each package and the
+shared runtime own, and the standalone mods they replace. The offline path
+requires:
+
+- the same profile and lock bytes, `mtpm` executable, keyring revision and
+  `--strict` setting;
+- every locked signing key still active and unexpired;
+- the owned files and settings in the target matching the lock's digests,
+  setting names included letter for letter;
+- nothing added inside a directory a package owns.
+
+The legacy and built-in mod checks still run, missing mod data directories are
+recreated, and changed secret values or secret file modes are written. An added
+file or directory is refused. Anything else takes the normal path, which
+contacts GitHub (and VirusTotal when a key is set): it restores a missing owned
+file and refuses to overwrite a modified one. An unchanged installation is
+therefore not checked against new releases or new VirusTotal findings. The
+`.mtpm` directory in the target only speeds this up; rewriting it cannot make
+`mtpm` accept files the lock did not record.
+
+A lock written by an earlier `mtpm` has no digests. It still installs, always
+over the network, and `install --locked` says so. To enable offline starts, run
+`mtpm install` without `--locked` once and keep the new lock. An `mtpm` that
+predates these fields (`files_sha256`, `replaces`, `keep_replaced`) rejects a
+lock that has them, and a profile with `keep_replaced`: going back to an older
+`mtpm` needs the older lock and profile.
+
+`mtpm` also remembers the highest keyring revision used on a target, through
+`uninstall` and `prune`, and refuses an older one.
 
 Set `MOTORTOWN_TRUST_KEYRING` to avoid repeating the keyring option. For a
 private GitHub repository, use `mtpm auth github` or
@@ -132,6 +154,25 @@ directory contains `enabled.txt`.
    its `enabled.txt`. Also stop any deployment script from restoring it.
 3. Run the command again.
 
+`mtpm` also checks the folders that the `[Overrides]` section of
+`UE4SS-settings.ini` adds with `ModsFolderPath` or `+ModsFolderPaths`, and the
+list that `ControllingModsTxt` names. Those paths must be relative and stay
+inside the target; `mtpm` refuses a setting it cannot check.
+
+To run a standalone mod next to the package that replaces it on purpose, name it
+in that package's dependency table and run `install` without `--locked`:
+
+```toml
+[dependencies."owner.my-mod"]
+version = "1.2.3"
+source = "github:owner/repository"
+keep_replaced = ["ProductionExport"]
+```
+
+`plan` shows the names. Only a direct dependency can carry the list, so add the
+table for a package that another one pulls in. When `add` itself is refused,
+write the table by hand and run `install`.
+
 `mtpm` never changes these directories or their `mods.txt` lines. A disabled
 leftover directory only produces a notice. Run `doctor` after deployments, since
 `mtpm` does not watch the target between commands.
@@ -154,8 +195,8 @@ discard a removed mod's data, delete `mtmod/data/<mod-id>` yourself.
 - `update --check` and `outdated` report available versions.
 - `update <id> --to <exact>` installs an explicit version. `remove <id>`
   removes a direct dependency and reconciles the remaining graph.
-- `doctor` reports recorded target and metadata drift, and enabled legacy
-  standalone mods.
+- `doctor` reports recorded target and metadata drift, files and directories
+  added inside a directory a package owns, and enabled legacy standalone mods.
 - `uninstall` removes eligible package-owned paths and preserves modified
   files and the profile. After uninstall, `prune` clears the generated
   lock and ownership index. Add `--profile` to remove the desired file too.
@@ -214,9 +255,9 @@ volumes:
   `/tmp` (or `TMPDIR`) holds downloaded packages and the runtime archive of about
   21 MB. The profile mount can stay read-only with `--locked`.
 - **What is read from where.** `--locked` takes packages, versions, releases,
-  features and config from the lock and fails if the profile disagrees. The
-  target, secrets, security policy, `install` settings and the hot reload setting
-  come from the profile. Non-interactive runs need the
+  features and config from the lock and fails if the profile disagrees, also
+  about `keep_replaced` and `runtime.hot_reload`. The target, secrets, security
+  policy and `install` settings come from the profile. Non-interactive runs need the
   `security.acknowledge_findings` entries for any finding.
 - **Network.** None while the installation is current. Otherwise HTTPS to
   `api.github.com` and GitHub's asset hosts (`*.githubusercontent.com`, and
@@ -230,6 +271,9 @@ volumes:
   `mtpm` does not check this. An init container ordering covers one pod only, so
   make sure no other pod uses the volume (for a Deployment, use the `Recreate`
   strategy).
+- **Upgrading and rolling back the image.** Use a lock refreshed by the new
+  version to get offline starts. An older image rejects such a lock and a profile
+  with `keep_replaced`, so roll back the image together with both files.
 - **Interruption.** `SIGTERM` cancels the install like Ctrl-C. An interrupted
   commit, including one killed outright, is rolled back by the next run.
 - **Wine.** Set the `dwmapi` DLL override described above on the game container.

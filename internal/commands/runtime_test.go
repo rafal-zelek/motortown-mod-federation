@@ -408,10 +408,12 @@ func TestRuntimeInstallFromPinnedArchive(t *testing.T) {
 	t.Setenv("MTMOD_UE4SS_ARCHIVE", archive)
 	svc, project := runtimeFixture(t, false)
 	svc.RuntimeFiles = nil
+	net := observe(t, &svc)
 	if err := addRuntimeFixture(t, svc, project); err != nil {
 		t.Fatal(err)
 	}
 	checkRuntimeInstall(t, project, false)
+	expectOffline(t, svc, net, project)
 	dir := filepath.Dir(project)
 	if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(runtimePrefix+"UE4SS.dll"))); err != nil || info.Size() != 20713984 {
 		t.Fatalf("pinned DLL not installed: %v", err)

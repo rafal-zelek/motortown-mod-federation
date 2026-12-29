@@ -45,6 +45,9 @@ type Claim struct {
 	SHA256   string `json:"sha256,omitempty"`
 	Previous []byte `json:"previous"`
 	Inserted bool   `json:"inserted,omitempty"`
+	// Spelling is an INI claim's "section\nkey" as the package declares it. It
+	// only feeds Digest; older mtpm versions must keep reading the index.
+	Spelling string `json:"-"`
 }
 
 type Index struct {
@@ -55,17 +58,6 @@ type Index struct {
 	// Replaces keeps each installed package's signed replaces list, so that
 	// doctor can check it without the release.
 	Replaces map[string][]string `json:"replaces,omitempty"`
-	// Verified records what the last successful install was checked with. An
-	// unchanged locked install needs it to skip the network.
-	Verified *Verification `json:"verified,omitempty"`
-}
-
-// Verification identifies the inputs of an install that the desired file and
-// the lock do not cover.
-type Verification struct {
-	Installer     string `json:"installer"`
-	TrustRevision uint64 `json:"trust_revision"`
-	Strict        bool   `json:"strict,omitempty"`
 }
 
 func Load(path string) (Index, error) {

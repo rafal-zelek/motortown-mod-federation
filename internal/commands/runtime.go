@@ -28,26 +28,6 @@ const runtimePrefix = "MotorTown/Binaries/Win64/ue4ss/"
 // allowed: it is the ordinary way to load Blueprint mods.
 var debugMods = []string{"CheatManagerEnablerMod", "ConsoleCommandsMod", "ConsoleEnablerMod", "Keybinds"}
 
-// readModsFile reads a small file below the UE4SS Mods directory, if present.
-func readModsFile(root, name string) ([]byte, bool, error) {
-	filename, err := ownership.SafePath(root, runtimePrefix+"Mods/"+name)
-	if err != nil {
-		return nil, false, err
-	}
-	info, err := os.Stat(filename)
-	if os.IsNotExist(err) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return nil, false, fmt.Errorf("%s must be a regular file no larger than 1 MiB", filepath.ToSlash(filename))
-	}
-	data, err := os.ReadFile(filename)
-	return data, true, err
-}
-
 // modsTxtLines returns the numbers of the mods.txt lines that start mod.
 func modsTxtLines(registrations []byte, mod string) []int {
 	var numbers []int
@@ -62,26 +42,6 @@ func modsTxtLines(registrations []byte, mod string) []int {
 		}
 	}
 	return numbers
-}
-
-// rejectDebugMods refuses an install while UE4SS would start one of debugMods,
-// through mods.txt or an enabled.txt marker.
-func rejectDebugMods(root string) error {
-	registrations, _, err := readModsFile(root, "mods.txt")
-	if err != nil {
-		return err
-	}
-	for _, mod := range debugMods {
-		if len(modsTxtLines(registrations, mod)) > 0 {
-			return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s enabled in mods.txt; set it to %s : 0", mod, mod)
-		}
-		if _, exists, err := readModsFile(root, mod+"/enabled.txt"); err != nil {
-			return err
-		} else if exists {
-			return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s; remove %sMods/%s/enabled.txt", mod, runtimePrefix, mod)
-		}
-	}
-	return nil
 }
 
 func proposedRuntimeTarget(target manifest.Target) manifest.Target {
@@ -292,7 +252,13 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	}
 	digest := manifest.SHA256(data)
 	pin := &manifest.LockedRuntime{Version: runtime.Version, Protocol: runtime.Protocol, HotReload: hotReload, SHA256: digest, VendorVersion: runtimevendor.Version, VendorSHA256: runtimevendor.ArchiveSHA256}
-	if locked && *p.lock.Runtime != *pin {
+	// FilesSHA256 is added from the prepared install, after this comparison.
+	var locks manifest.LockedRuntime
+	if locked {
+		locks = *p.lock.Runtime
+		locks.FilesSHA256 = ""
+	}
+	if locked && locks != *pin {
 		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock; regenerate the lock with install")
 	}
 	verified, err := install.VerifyArchive(filename, manifest.ReleaseArtifact{PackageID: pkg.ID, Version: pkg.Version, Asset: "runtime.zip", ManifestPath: "meta/mod.toml", PackageManifestSize: int64(len(raw)), PackageManifestSHA256: manifest.SHA256(raw), ArchiveSize: int64(len(data)), ArchiveSHA256: digest})

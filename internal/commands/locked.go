@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -19,7 +20,7 @@ import (
 // verification describes what an install is checked with now. The executable
 // stands for the validation rules and the bundled runtime it carries. Nil, when
 // it cannot be read, makes every later locked install verify over the network.
-func (s Service) verification() *ownership.Verification {
+func (s Service) verification() *verification {
 	name, err := os.Executable()
 	if err != nil {
 		return nil
@@ -28,36 +29,110 @@ func (s Service) verification() *ownership.Verification {
 	if err != nil {
 		return nil
 	}
-	return &ownership.Verification{Installer: digest, TrustRevision: s.TrustRevision, Strict: s.Strict}
+	return &verification{Installer: digest, TrustRevision: s.TrustRevision, Strict: s.Strict}
+}
+
+const refreshLock = "run mtpm install without --locked once to refresh the lock"
+
+// fileDigests computes, per locked package and the runtime, the digest of the
+// files and settings an installation owns. The claims of a prepared install
+// come from the verified packages and the profile, never from the target.
+func fileDigests(claims []ownership.Claim) func(string) string {
+	owned := make(map[string][]ownership.Claim)
+	for _, claim := range claims {
+		owned[claim.Package] = append(owned[claim.Package], claim)
+	}
+	return func(id string) string { return ownership.Digest(owned[id]) }
+}
+
+// lockedDigests returns what the lock expects the target to hold, and false
+// for a lock that records nothing for some package.
+func lockedDigests(lock manifest.Lock) (map[string]string, bool) {
+	digests := make(map[string]string, len(lock.Packages)+1)
+	for _, pin := range lock.Packages {
+		digests[pin.ID] = pin.FilesSHA256
+	}
+	if lock.Runtime != nil {
+		digests[runtimePackageID] = lock.Runtime.FilesSHA256
+	}
+	for _, digest := range digests {
+		if digest == "" {
+			return digests, false
+		}
+	}
+	return digests, true
+}
+
+// matchesLock reports whether the target holds exactly what the lock recorded.
+// The ownership index only says where to look: a claim it adds, drops or
+// rewrites changes the digest.
+func matchesLock(root string, lock manifest.Lock, index ownership.Index) bool {
+	expected, complete := lockedDigests(lock)
+	if !complete {
+		return false
+	}
+	owned := make(map[string][]ownership.Claim)
+	for _, claim := range index.Claims {
+		if _, locked := expected[claim.Package]; !locked {
+			return false
+		}
+		owned[claim.Package] = append(owned[claim.Package], claim)
+	}
+	for id, want := range expected {
+		if digest, err := ownership.TreeDigest(root, owned[id]); err != nil || digest != want {
+			return false
+		}
+	}
+	return true
 }
 
 // current reports whether the target still is what the last successful install
 // verified: same desired file, lock, installer and trust policy revision, every
-// locked signing key still trusted, and no drift in anything mtpm owns.
-func (s Service) current(p *profile, index ownership.Index) bool {
+// locked signing key still trusted, and the files the lock recorded. Anything
+// that cannot be checked here is left to the full install to report.
+func (s Service) current(p *profile, index ownership.Index, state targetState) (bool, error) {
 	now := s.verification()
-	if s.Keyring == nil || now == nil || index.Verified == nil || *index.Verified != *now ||
+	if s.Keyring == nil || now == nil || state.Verified == nil || *state.Verified != *now ||
 		s.Keyring.PolicyRevision() != s.TrustRevision ||
-		index.DesiredSHA256 != hash(p.desiredBytes) || index.LockSHA256 != hash(p.lockBytes) {
-		return false
+		index.DesiredSHA256 != hash(p.desiredBytes) || index.LockSHA256 != hash(p.lockBytes) ||
+		lockDisagreement(p.project, p.lock) != nil {
+		return false, nil
 	}
 	for _, pin := range p.lock.Packages {
 		if !s.Keyring.Usable("https://github.com/"+resolver.RepositoryName(pin.Source), pin.SignatureKey) {
-			return false
+			return false, nil
 		}
 	}
-	// Anything that cannot be checked here is left to the full install to report.
+	if !matchesLock(p.target.Root, p.lock, index) {
+		return false, nil
+	}
 	drift, err := ownership.Drift(p.target.Root, index)
-	return err == nil && len(drift) == 0
+	if err != nil {
+		return false, nil
+	}
+	unowned, err := ownership.Unowned(p.target.Root, index.Claims)
+	if err != nil || len(drift) != len(unowned) {
+		return false, nil
+	}
+	if len(unowned) > 0 {
+		return false, fmt.Errorf("refusing to overwrite modified or unowned file %q", unowned[0])
+	}
+	return true, nil
 }
 
 // keepCurrent finishes a locked install without the network when nothing
 // changed. It repeats the checks that depend on files mtpm does not own.
-func (s Service) keepCurrent(p *profile, tx *install.Transaction, index ownership.Index) (bool, error) {
-	if !s.current(p, index) {
-		return false, nil
+func (s Service) keepCurrent(p *profile, tx *install.Transaction, index ownership.Index, state targetState) (bool, error) {
+	if current, err := s.current(p, index, state); !current || err != nil {
+		return false, err
 	}
-	if err := s.rejectLegacyMods(p.target.Root, index.Replaces); err != nil {
+	replaces := make(map[string][]string)
+	for _, pin := range p.lock.Packages {
+		if len(pin.Replaces) > 0 {
+			replaces[pin.ID] = pin.Replaces
+		}
+	}
+	if err := s.rejectLegacyMods(p.target.Root, replaces); err != nil {
 		return true, err
 	}
 	if p.lock.Runtime != nil {
@@ -114,7 +189,10 @@ func writeSecrets(p *profile, tx *install.Transaction, index ownership.Index) (b
 	defer clearMetadata(files)
 	var changed []install.MetadataFile
 	for _, file := range files {
-		if hash(file.Data) != *file.ExpectedSHA256 {
+		// A rewrite also restores the private mode. Windows has none.
+		info, err := os.Lstat(file.Path)
+		loose := err == nil && runtime.GOOS != "windows" && info.Mode().Perm() != 0600
+		if loose || hash(file.Data) != *file.ExpectedSHA256 {
 			changed = append(changed, file)
 		}
 	}
@@ -198,14 +276,32 @@ func lockDisagreement(project manifest.Project, lock manifest.Lock) error {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(pins)) {
+		if !sameNames(project.Dependencies[id].KeepReplaced, pins[id].KeepReplaced) {
+			found = append(found, id+": keep_replaced differ")
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(pins)) {
 		if !needed[id] {
 			found = append(found, id+" is locked but no longer declared")
 		}
+	}
+	// The lock records the runtime that was built with this setting.
+	if lock.Runtime != nil && lock.Runtime.HotReload != project.Runtime.HotReload {
+		found = append(found, "runtime.hot_reload differs")
 	}
 	if len(found) > 0 {
 		return disagreement(strings.Join(found, "\n  "))
 	}
 	return nil
+}
+
+// sameNames compares two lists of distinct mod directory names.
+func sameNames(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(name string) bool { return !containsName(b, name) })
+}
+
+func containsName(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(other string) bool { return strings.EqualFold(other, name) })
 }
 
 func sameConfig(a, b map[string]any) bool {

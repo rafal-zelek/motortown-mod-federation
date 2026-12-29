@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRotateKeyring(t *testing.T) {
@@ -110,5 +111,14 @@ func TestRotateKeyring(t *testing.T) {
 			}
 			assertUnchanged(next)
 		})
+	}
+}
+
+func TestUsableMatchesVerificationAtNotAfter(t *testing.T) {
+	public := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	now := time.Now()
+	keyring := &Keyring{Revision: 1, Keys: []Key{{ID: KeyID(public), Repository: "https://github.com/o/r", PublicKey: public, Status: Active, IntroducedRevision: 1, NotAfter: &now}}}
+	if keyring.usableAt("https://github.com/o/r", KeyID(public), now) {
+		t.Fatal("key usable at its NotAfter instant")
 	}
 }

@@ -25,7 +25,20 @@ import (
 // forgetVerification makes the next locked install verify over the network.
 func forgetVerification(t *testing.T, project string) {
 	t.Helper()
-	editIndex(t, project, func(index *ownership.Index) { index.Verified = nil })
+	editState(t, project, func(state *targetState) { state.Verified = nil })
+}
+
+func editState(t *testing.T, project string, edit func(*targetState)) {
+	t.Helper()
+	p := &profile{ownershipPath: filepath.Join(filepath.Dir(project), ".mtpm", "ownership.json")}
+	state, err := loadState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(&state)
+	if err := saveState(p, state); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func editIndex(t *testing.T, project string, edit func(*ownership.Index)) {
@@ -164,7 +177,7 @@ func TestLockedInstallUsesNetworkAfterChanges(t *testing.T) {
 			}
 		}},
 		{"another installer", "", func(t *testing.T, _ *Service, project string) {
-			editIndex(t, project, func(index *ownership.Index) { index.Verified.Installer = "older" })
+			editState(t, project, func(state *targetState) { state.Verified.Installer = "older" })
 		}},
 		{"state of an older mtpm", "", func(t *testing.T, _ *Service, project string) { forgetVerification(t, project) }},
 		{"strict", "compatibility", func(_ *testing.T, svc *Service, _ string) { svc.Strict = true }},
@@ -390,6 +403,19 @@ func TestLockedInstallWithReadOnlyProfile(t *testing.T) {
 		t.Fatal("lock rewritten")
 	}
 	if _, err := lockfile.Decode(lock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestToggledHotReloadIsADisagreement(t *testing.T) {
+	svc, project := runtimeFixture(t, false)
+	net := observe(t, &svc)
+	if err := addRuntimeFixture(t, svc, project); err != nil {
+		t.Fatal(err)
+	}
+	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.HotReload = true })
+	net.offline = true
+	if _, err := lockedInstall(t, svc, net, project); err == nil || !strings.Contains(err.Error(), "runtime.hot_reload differs") {
 		t.Fatal(err)
 	}
 }

@@ -445,5 +445,12 @@ func Drift(root string, index Index) ([]string, error) {
 		}
 		drift = append(drift, "modified "+claim.Path+" "+claim.Key)
 	}
+	unowned, err := Unowned(root, index.Claims)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range unowned {
+		drift = append(drift, "unowned "+path)
+	}
 	return drift, nil
 }
