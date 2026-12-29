@@ -13,7 +13,7 @@ return function(host)
     local function reply(token, id, status, message)
         local path = directory .. "/reload-" .. token .. ".json"
         local file = assert(io.open(path .. ".tmp", "wb"))
-        file:write(host.json.encode({ protocol = 1, token = token, id = id, status = status, message = message }))
+        file:write(host.json.encode({ protocol = host.PROTOCOL, token = token, id = id, status = status, message = message }))
         file:close()
         assert(os.rename(path .. ".tmp", path))
     end
@@ -31,9 +31,16 @@ return function(host)
         local ok, result = pcall(function()
             local request = host.json.decode(text)
             requested = type(request.id) == "string" and request.id or ""
-            assert(request.protocol == 1, "runtime protocol mismatch: host requires protocol 1")
+            assert(
+                request.protocol == host.PROTOCOL,
+                "runtime protocol mismatch: host requires protocol " .. host.PROTOCOL
+            )
             assert(type(request.expires) == "number" and request.expires >= os.time(), "expired reload request")
-            local old = assert(host.owners[requested], "exact mod id is not active")
+            local old = host.owners[requested]
+            if not old then
+                local failure = host.failed[requested]
+                error("exact mod id is not active" .. (failure and ": " .. failure or ""))
+            end
             -- Preparation holds registrations. The old owner stays active until
             -- candidate code, native export and its cleanup APIs are validated.
             local candidate = host:prepare(requested, old, token)

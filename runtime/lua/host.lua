@@ -1,6 +1,10 @@
 -- One isolated environment and one callback owner per declared domain mod.
 local Host = {}
 Host.__index = Host
+-- The runtime contract mods and mtmod reload see. The Go side reads both values
+-- from these lines, so they are declared nowhere else.
+Host.VERSION = "1.0.0"
+Host.PROTOCOL = 1
 local function read(path)
     local f = assert(io.open(path, "rb"), "cannot read " .. path)
     local data = f:read("a")
@@ -17,10 +21,13 @@ local function relative(path)
         and not path:find("/%.%.")
 end
 local function id(value)
-    return type(value) == "string" and value:match("^[a-z0-9][a-z0-9._%-]*$") and not value:find("..", 1, true)
+    return type(value) == "string" and value:match("^[a-z0-9][a-z0-9._%-]*$")
+        and not value:find("..", 1, true)
+        and value:sub(-1) ~= "."
 end
 function Host.new(root, json, api, nativeLoader)
-    return setmetatable({ root = root, json = json, api = api or _G, owners = {}, nativeLoader = nativeLoader }, Host)
+    local host = { root = root, json = json, api = api or _G, owners = {}, failed = {}, nativeLoader = nativeLoader }
+    return setmetatable(host, Host)
 end
 function Host:prepare(name, previous, token)
     assert(id(name), "invalid mod id")
@@ -66,9 +73,11 @@ function Host:prepare(name, previous, token)
         config = effective.config,
         mod_root = root,
         game_root = self.root,
-        runtime_root = "Z:/runtime",
-        version = "1.0.0",
-        protocol = 1,
+        -- Created by mtpm and owned by the operator. Plain Lua cannot create
+        -- directories, so a missing one surfaces as the mod's own IO error.
+        data_root = self.root .. "/mtmod/data/" .. name,
+        runtime_version = Host.VERSION,
+        protocol = Host.PROTOCOL,
     }
     local packageCopy = {}
     for k, v in pairs(self.api.package) do
@@ -136,12 +145,14 @@ function Host:prepare(name, previous, token)
             error("unsupported unowned API: " .. key)
         end
     end
-    local function stage(start, stop)
+    -- A registration started here raises inside the mod's own call, so its pcall
+    -- can handle a refusal and nothing is recorded for it.
+    local function stage(start, stop, immediately)
         local item = { start = start, stop = stop }
-        owner.registrations[#owner.registrations + 1] = item
-        if owner.active then
+        if owner.active or immediately then
             item.live = item.start()
         end
+        owner.registrations[#owner.registrations + 1] = item
         return #owner.registrations
     end
     local function guarded(fn)
@@ -163,7 +174,7 @@ function Host:prepare(name, previous, token)
             return table.pack(self.api.RegisterHook(path, prefn))
         end, function(ids)
             self.api.UnregisterHook(path, table.unpack(ids, 1, ids.n))
-        end)
+        end, true)
         return handle, handle
     end
     env.UnregisterHook = function(_, handle)
@@ -214,13 +225,17 @@ function Host:prepare(name, previous, token)
     end
     owner.env = env
     local chunk = assert(loadfile(root .. "/" .. descriptor.entrypoints.lua, "t", env))
-    chunk()
+    local ok, err = pcall(chunk)
+    if not ok then
+        self:close(owner)
+        error(err, 0)
+    end
     return owner
 end
 function Host:activate(owner)
     local ok, err = pcall(function()
         for _, item in ipairs(owner.registrations) do
-            if not item.disabled then
+            if not item.disabled and not item.live then
                 item.live = item.start()
             end
         end
@@ -242,26 +257,33 @@ function Host:close(owner)
         end
     end
 end
+-- A broken index stops the host. A broken mod stays inactive, together with the
+-- mods that depend on it, and every other mod still starts.
 function Host:start()
     local index = self.json.decode(read(self.root .. "/mtmod/runtime-index.json"))
     assert(index.version == 1 and type(index.mods) == "table", "invalid runtime index")
+    local dependencies = index.dependencies or {}
+    assert(type(dependencies) == "table", "invalid runtime index dependencies")
     local seen = {}
-    local started = {}
-    local ok, err = pcall(function()
-        for _, name in ipairs(index.mods) do
-            assert(not seen[name], "duplicate runtime mod")
-            seen[name] = true
-            local owner = self:prepare(name)
-            self:activate(owner)
-            started[#started + 1] = owner
+    for _, name in ipairs(index.mods) do
+        assert(id(name), "invalid mod id in runtime index")
+        assert(not seen[name], "duplicate runtime mod")
+        seen[name] = true
+    end
+    -- The index lists dependencies before their dependents.
+    for _, name in ipairs(index.mods) do
+        local ok, err = pcall(function()
+            for _, dependency in ipairs(dependencies[name] or {}) do
+                assert(self.owners[dependency], "dependency " .. tostring(dependency) .. " is not active")
+            end
+            -- Both a failed load and a failed activation release whatever
+            -- the mod had registered.
+            self:activate(self:prepare(name))
+        end)
+        if not ok then
+            self.failed[name] = tostring(err)
+            self.api.print("[MTModHost] mod " .. name .. " is inactive: " .. self.failed[name] .. "\n")
         end
-    end)
-    if not ok then
-        for index = #started, 1, -1 do
-            self:close(started[index])
-            self.owners[started[index].name] = nil
-        end
-        error(err, 0)
     end
 end
 

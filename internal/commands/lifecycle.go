@@ -131,6 +131,10 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 			return err
 		}
 		restart := restartReasons(p, index, resolved, packageChanges)
+		// Before the commit, so that an unusable data path changes no package.
+		if err := tx.EnsureDataDirs(runtimeMods(resolved.packages)); err != nil {
+			return err
+		}
 		if err := tx.Commit(append(metadata, ownershipFile)); err != nil {
 			return err
 		}

@@ -25,6 +25,18 @@ const (
 	OwnedLines = "owned-lines"
 )
 
+// DataRoot holds one data directory per mod. No package may claim it, its
+// content, or a parent that would be replaced or removed with it.
+const DataRoot = "mtmod/data"
+
+func claimsData(path, kind string) bool {
+	folded := Fold(path)
+	if folded == DataRoot || strings.HasPrefix(folded, DataRoot+"/") {
+		return true
+	}
+	return !Shared(kind) && strings.HasPrefix(DataRoot, folded+"/")
+}
+
 type Claim struct {
 	Package  string `json:"package"`
 	Path     string `json:"path"`
@@ -127,6 +139,9 @@ func CheckConflict(index Index, claims []Claim) error {
 		claim := &all[i]
 		if err := ValidatePath(claim.Path); err != nil {
 			return err
+		}
+		if claimsData(claim.Path, claim.Kind) {
+			return fmt.Errorf("reserved mod data path %q (%s)", claim.Path, claim.Package)
 		}
 		if claim.Package == "" || (Shared(claim.Kind) && claim.Key == "") || (!Shared(claim.Kind) && claim.Kind != Directory && claim.Kind != File) {
 			return fmt.Errorf("invalid ownership claim for %q", claim.Path)

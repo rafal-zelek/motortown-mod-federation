@@ -1,6 +1,9 @@
 package ownership
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestOwnershipConflicts(t *testing.T) {
 	for name, claims := range map[string][]Claim{
@@ -35,5 +38,22 @@ func TestJSONPreservesUnownedValues(t *testing.T) {
 	}
 	if _, err := ParseShared(JSONKeys, []byte(`{"key":1,"key":2}`)); err == nil {
 		t.Fatal("accepted ambiguous duplicate keys")
+	}
+}
+
+func TestModDataCannotBeClaimed(t *testing.T) {
+	for _, claim := range []Claim{
+		{Package: "p", Path: "mtmod", Kind: Directory},
+		{Package: "p", Path: "mtmod/data", Kind: Directory},
+		{Package: "p", Path: "MTMod/Data/p", Kind: Directory},
+		{Package: "p", Path: "mtmod/data/p/state.json", Kind: File},
+		{Package: "p", Path: "mtmod/data/p/state.json", Kind: JSONKeys, Key: "/a"},
+	} {
+		if err := CheckConflict(Index{}, []Claim{claim}); err == nil || !strings.Contains(err.Error(), "reserved mod data") {
+			t.Fatalf("%+v: %v", claim, err)
+		}
+	}
+	if err := CheckConflict(Index{}, []Claim{{Package: "p", Path: "mtmod/database", Kind: Directory}}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -2,13 +2,40 @@
 // separately from the pinned official release by the installer.
 package runtime
 
-import "embed"
-
-const Version = "1.0.0"
-const Protocol = 1
+import (
+	"embed"
+	"regexp"
+	"strconv"
+)
 
 //go:embed lua/*.lua entrypoints/*.lua
 var files embed.FS
+
+// Version and Protocol are the runtime contract declared by the Lua host.
+var (
+	Version  = hostConstant(`VERSION = "([0-9.]+)"`)
+	Protocol = protocolNumber(hostConstant(`PROTOCOL = ([0-9]+)`))
+)
+
+func hostConstant(declaration string) string {
+	source, err := files.ReadFile("lua/host.lua")
+	if err != nil {
+		panic(err)
+	}
+	match := regexp.MustCompile(`(?m)^Host\.` + declaration + `\r?$`).FindSubmatch(source)
+	if match == nil {
+		panic("lua/host.lua lacks the runtime constant " + declaration)
+	}
+	return string(match[1])
+}
+
+func protocolNumber(value string) int {
+	number, err := strconv.Atoi(value)
+	if err != nil {
+		panic(err)
+	}
+	return number
+}
 
 // Files returns host-owned files relative to the UE4SS directory. Without
 // hotReload the reload modules are left out and startup never polls for requests.
