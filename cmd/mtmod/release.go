@@ -25,6 +25,9 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 		return fmt.Errorf("usage: mtmod release <validate|inspect|build|sign|verify|diff|registry-entry|attest|ack>")
 	}
 	command := args[0]
+	if command == "compatibility" {
+		return compatibilityCommand(args[1:], out, stderr)
+	}
 	flags := flag.NewFlagSet("release "+command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	specPath := flags.String("file", "creator-release.toml", "creator release spec")

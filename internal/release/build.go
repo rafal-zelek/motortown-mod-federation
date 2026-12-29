@@ -333,6 +333,9 @@ func prepare(spec CreatorRelease, directory, previousOverride string) (prepared,
 				return built, fmt.Errorf("embedded %s differs from %s", item.ManifestPath, item.PackageManifest)
 			}
 		}
+		if err := validateCompatibility(pkg); err != nil {
+			return built, err
+		}
 		if bytes.Contains(embedded, []byte("TODO_FILL_")) {
 			return built, fmt.Errorf("package %s contains unresolved TODO_FILL_ placeholder", pkg.ID)
 		}

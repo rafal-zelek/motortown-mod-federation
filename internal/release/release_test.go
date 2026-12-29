@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/canonical"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
@@ -190,5 +192,56 @@ func TestPublisherFindingAckAndSign(t *testing.T) {
 	}
 	if _, err := Diff(result.ReleaseRootPath, result.ReleaseRootPath, &signing.Keyring{}); err == nil {
 		t.Fatal("diff accepted an untrusted release")
+	}
+}
+
+func TestReleaseAllowsAlternativePackageTargets(t *testing.T) {
+	spec, input := releaseFixture(t)
+	alpha, err := os.ReadFile(spec.Artifacts[0].PackageManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := os.ReadFile(spec.Artifacts[1].PackageManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta = bytes.Replace(beta, []byte("plugins/beta.txt"), []byte("plugins/alpha.txt"), 1)
+	mustWrite(t, spec.Artifacts[1].PackageManifest, beta)
+	if _, err := Validate(spec, BundleOptions{}); err == nil || !strings.Contains(err.Error(), "ownership conflict") {
+		t.Fatalf("dependency closure with competing packages: %v", err)
+	}
+	alpha, _, _ = bytes.Cut(alpha, []byte("[dependencies]"))
+	mustWrite(t, spec.Artifacts[0].PackageManifest, alpha)
+	key, ring := testKey(t)
+	result, err := Bundle(context.Background(), input, spec, BundleOptions{KeyFile: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := Verify(result.ReleaseRootPath, ring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := install.Target{Root: targetRoot}
+	var packages []install.Package
+	for _, artifact := range verified.Root.Artifacts {
+		archive, err := install.VerifyArchive(filepath.Join(filepath.Dir(result.ReleaseRootPath), artifact.Asset), artifact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg := install.Package{Archive: archive}
+		if _, _, err := install.Preview(context.Background(), target, []install.Package{pkg}, nil, ownership.Index{}); err != nil {
+			t.Fatalf("select only %s: %v", artifact.PackageID, err)
+		}
+		packages = append(packages, pkg)
+	}
+	if len(packages) != 2 {
+		t.Fatal("expected both selectable packages")
+	}
+	if _, _, err := install.Preview(context.Background(), target, packages, nil, ownership.Index{}); err == nil || !strings.Contains(err.Error(), "ownership conflict") {
+		t.Fatalf("co-installing competing alternatives: %v", err)
 	}
 }

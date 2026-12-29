@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	semver "github.com/Masterminds/semver/v3"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/canonical"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
@@ -382,33 +383,43 @@ func Diff(oldPath, newPath string, keyring *signing.Keyring) (ReleaseDiff, error
 	}
 	result := ReleaseDiff{Old: old.Root.Release, New: candidate.Root.Release,
 		AttestationsChanged: !reflect.DeepEqual(old.Root.Security, candidate.Root.Security)}
-	type packageArtifact struct {
-		pkg manifest.PackageManifest
-		sha string
-	}
-	previous := make(map[string]packageArtifact)
+	previous := make(map[string][]int)
 	for i, pkg := range old.Packages {
-		artifact := old.Root.Artifacts[i]
-		previous[pkg.ID+"\x00"+artifact.PackagePath] = packageArtifact{pkg, artifact.ArchiveSHA256}
+		previous[pkg.ID] = append(previous[pkg.ID], i)
 	}
+	matched := make(map[int]bool)
 	for i, pkg := range candidate.Packages {
 		artifact := candidate.Root.Artifacts[i]
-		key := pkg.ID + "\x00" + artifact.PackagePath
 		diff := PackageDiff{PackageID: pkg.ID, CandidateVersion: pkg.Version, ArchiveChanged: true}
-		if old, exists := previous[key]; exists {
-			diff.PreviousVersion = old.pkg.Version
-			diff.ArchiveChanged = old.sha != artifact.ArchiveSHA256
-			change, err := compatibility.CompareContract(old.pkg, pkg)
+		if indexes := previous[pkg.ID]; len(indexes) != 0 {
+			index := indexes[0]
+			for _, other := range indexes {
+				if old.Packages[other].Version == pkg.Version {
+					index = other
+					break
+				}
+				currentVersion, _ := semver.StrictNewVersion(old.Packages[index].Version)
+				otherVersion, _ := semver.StrictNewVersion(old.Packages[other].Version)
+				if otherVersion.GreaterThan(currentVersion) {
+					index = other
+				}
+			}
+			oldPkg := old.Packages[index]
+			diff.PreviousVersion = oldPkg.Version
+			diff.ArchiveChanged = old.Root.Artifacts[index].ArchiveSHA256 != artifact.ArchiveSHA256
+			change, err := compatibility.CompareContract(oldPkg, pkg)
 			if err != nil {
 				return ReleaseDiff{}, fmt.Errorf("package %s: %w", pkg.ID, err)
 			}
 			diff.Compatibility = &change
-			delete(previous, key)
+			matched[index] = true
 		}
 		result.Packages = append(result.Packages, diff)
 	}
-	for _, old := range previous {
-		result.Packages = append(result.Packages, PackageDiff{PackageID: old.pkg.ID, PreviousVersion: old.pkg.Version, ArchiveChanged: true})
+	for i, oldPkg := range old.Packages {
+		if !matched[i] {
+			result.Packages = append(result.Packages, PackageDiff{PackageID: oldPkg.ID, PreviousVersion: oldPkg.Version, ArchiveChanged: true})
+		}
 	}
 	sort.SliceStable(result.Packages, func(i, j int) bool { return result.Packages[i].PackageID < result.Packages[j].PackageID })
 	return result, nil
