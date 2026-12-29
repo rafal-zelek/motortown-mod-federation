@@ -165,6 +165,7 @@ func bundleCommand(ctx context.Context, args []string, out, stderr io.Writer) er
 	output := flags.String("output", "", "release output directory")
 	previous := flags.String("previous", "", "previous package manifest")
 	key := flags.String("key-file", "", "external Ed25519 signing key")
+	recipe := recipeFlags(flags)
 	positional, err := parse(flags, args)
 	if err != nil {
 		return err
@@ -172,11 +173,34 @@ func bundleCommand(ctx context.Context, args []string, out, stderr io.Writer) er
 	if len(positional) != 1 {
 		return fmt.Errorf("usage: mtmod bundle DIR [--file SPEC] [--output DIR]")
 	}
-	spec, err := release.LoadSpec(*filename)
+	input := positional[0]
+	options := release.BundleOptions{OutputDir: *output, Previous: *previous, KeyFile: *key}
+	recipe.KeyFile = *key
+	recipe.OutputDir = *output
+	spec, cleanup, err := loadCreatorInput(*filename, input, recipe)
 	if err != nil {
 		return err
 	}
-	result, err := release.Bundle(ctx, positional[0], spec, release.BundleOptions{OutputDir: *output, Previous: *previous, KeyFile: *key})
+	defer cleanup()
+	if stage := spec.RecipeInputDir(); stage != "" {
+		if *previous != "" {
+			return fmt.Errorf("use --previous-release with a trusted --keyring for a creator recipe")
+		}
+		options.OutputDir = spec.OutputDirectory(input, options.OutputDir)
+		outPath, err := filepath.Abs(options.OutputDir)
+		if err != nil {
+			return err
+		}
+		inputPath, err := filepath.Abs(input)
+		if err != nil {
+			return err
+		}
+		if filepath.Clean(outPath) == filepath.Clean(inputPath) {
+			return fmt.Errorf("release output must differ from bundle input")
+		}
+		input = stage
+	}
+	result, err := release.Bundle(ctx, input, spec, options)
 	if err != nil {
 		return err
 	}

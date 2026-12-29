@@ -24,8 +24,9 @@ const (
 )
 
 type CreatorRelease struct {
-	Schema  string `toml:"schema"`
-	Release struct {
+	recipeMaterials map[string]string
+	Schema          string `toml:"schema"`
+	Release         struct {
 		Version        string `toml:"version"`
 		Tag            string `toml:"tag"`
 		Commit         string `toml:"commit"`

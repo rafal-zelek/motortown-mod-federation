@@ -1,0 +1,337 @@
+package release
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Masterminds/semver/v3"
+	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
+)
+
+const creatorRecipeSchema = "motortown/creator/v1"
+
+type RecipeOptions struct {
+	Version, Tag, Commit, Keyring, PreviousRelease, VT, KeyFile, OutputDir string
+}
+
+type creatorRecipe struct {
+	Schema  string `toml:"schema"`
+	Release struct {
+		Repository string `toml:"repository"`
+		Version    string `toml:"version"`
+		TagPrefix  string `toml:"tag_prefix"`
+	} `toml:"release"`
+	Defaults struct {
+		License string          `toml:"license"`
+		Engine  manifest.Engine `toml:"engine"`
+	} `toml:"defaults"`
+	Bundle struct {
+		VT   string `toml:"vt"`
+		Sign string `toml:"sign"`
+	} `toml:"bundle"`
+	Signing struct {
+		Keyring string `toml:"keyring"`
+	} `toml:"signing"`
+	IgnoreMembers map[string][]string `toml:"ignore_members"`
+	Packages      []recipePackage     `toml:"packages"`
+}
+
+type recipePackage struct {
+	Path      string                   `toml:"path"`
+	DependsOn []string                 `toml:"depends_on"`
+	Manifest  manifest.PackageManifest `toml:"manifest"`
+	Files     []recipeFile             `toml:"files"`
+}
+
+type recipeFile struct {
+	Input    string   `toml:"input"`
+	AlsoFrom []string `toml:"also_from"`
+	Source   string   `toml:"source"`
+	Target   string   `toml:"target"`
+}
+
+func (spec CreatorRelease) RecipeInputDir() string {
+	if spec.recipeMaterials == nil {
+		return ""
+	}
+	return filepath.Join(spec.base, "inputs")
+}
+
+// LoadCreatorRecipe creates private, temporary inputs for the existing packer.
+// The caller owns cleanup after a successful return.
+func LoadCreatorRecipe(filename, inputDir string, opts RecipeOptions) (CreatorRelease, func(), error) {
+	var spec CreatorRelease
+	filename, err := filepath.Abs(filename)
+	if err != nil {
+		return spec, nil, err
+	}
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return spec, nil, err
+	}
+	var recipe creatorRecipe
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&recipe); err != nil {
+		return spec, nil, fmt.Errorf("creator recipe: %w", err)
+	}
+	if recipe.Schema != creatorRecipeSchema || len(recipe.Packages) == 0 {
+		return spec, nil, fmt.Errorf("expected a %s recipe with at least one package", creatorRecipeSchema)
+	}
+	recipeDir := filepath.Dir(filename)
+	inputDir, err = filepath.Abs(inputDir)
+	if err != nil {
+		return spec, nil, err
+	}
+	if err := recipe.releaseSpec(&spec, recipeDir, inputDir, opts); err != nil {
+		return spec, nil, err
+	}
+	ring, err := recipe.keyring(&spec, recipeDir, opts.Keyring)
+	if err != nil {
+		return spec, nil, err
+	}
+	previous, err := previousPackages(opts.PreviousRelease, spec.Release.Repository, spec.Release.Version, ring)
+	if err != nil {
+		return spec, nil, err
+	}
+	workspace, err := os.MkdirTemp("", "mtmod-creator-")
+	if err != nil {
+		return spec, nil, err
+	}
+	cleanup := func() { os.RemoveAll(workspace) }
+	spec.base = workspace
+	spec.recipeMaterials = make(map[string]string)
+	err = recipe.stage(&spec, recipeDir, inputDir, opts.KeyFile, previous)
+	if err == nil {
+		err = spec.validate(spec.Output.Directory)
+	}
+	if err != nil {
+		cleanup()
+		return CreatorRelease{}, nil, err
+	}
+	return spec, cleanup, nil
+}
+
+func (r creatorRecipe) releaseSpec(spec *CreatorRelease, recipeDir, inputDir string, opts RecipeOptions) error {
+	spec.Schema = "motortown/release/v1"
+	spec.Release.Repository = r.Release.Repository
+	if !strings.HasPrefix(spec.Release.Repository, "https://") {
+		spec.Release.Repository = "https://github.com/" + spec.Release.Repository
+	}
+	if !repositoryPattern.MatchString(spec.Release.Repository) {
+		return fmt.Errorf("invalid release repository")
+	}
+	spec.Release.Version = fallback(opts.Version, r.Release.Version)
+	if err := manifest.ValidateExactVersion(spec.Release.Version); err != nil {
+		return err
+	}
+	spec.Release.Tag = fallback(opts.Tag, fallback(r.Release.TagPrefix, "v")+spec.Release.Version)
+	head, err := exec.Command("git", "-C", recipeDir, "rev-parse", "--verify", "HEAD").Output()
+	commit := strings.TrimSpace(string(head))
+	if err != nil && opts.Commit == "" {
+		return fmt.Errorf("cannot determine checkout revision; pass --commit with the source commit: %w", err)
+	}
+	if opts.Commit != "" && commit != "" && opts.Commit != commit {
+		return fmt.Errorf("requested commit differs from the checked-out HEAD")
+	}
+	spec.Release.Commit = fallback(opts.Commit, commit)
+	if !commitPattern.MatchString(spec.Release.Commit) {
+		return fmt.Errorf("expected a full source commit hash")
+	}
+	spec.Release.SourceSnapshot = spec.Release.Commit
+	spec.Output.Directory = filepath.Join(inputDir, "release")
+	if opts.OutputDir != "" {
+		spec.Output.Directory, err = filepath.Abs(opts.OutputDir)
+		if err != nil {
+			return err
+		}
+	}
+	if spec.Output.Directory == inputDir {
+		return fmt.Errorf("release output must differ from bundle input")
+	}
+	spec.Bundle.VT = fallback(opts.VT, r.Bundle.VT)
+	spec.Bundle.Sign = r.Bundle.Sign
+	return nil
+}
+
+func fallback(value, defaultValue string) string {
+	if value == "" {
+		return defaultValue
+	}
+	return value
+}
+
+func (r creatorRecipe) keyring(spec *CreatorRelease, recipeDir, override string) (*signing.Keyring, error) {
+	filename := override
+	if filename == "" && r.Signing.Keyring != "" {
+		if err := archive.ValidatePath(r.Signing.Keyring); err != nil {
+			return nil, err
+		}
+		filename = filepath.Join(recipeDir, filepath.FromSlash(r.Signing.Keyring))
+	}
+	if filename == "" {
+		return nil, nil
+	}
+	ring, err := signing.LoadKeyring(filename)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for _, key := range ring.Keys {
+		if key.Status != signing.Active || !strings.EqualFold(key.Repository, spec.Release.Repository) ||
+			(key.NotBefore != nil && now.Before(*key.NotBefore)) || (key.NotAfter != nil && !now.Before(*key.NotAfter)) {
+			continue
+		}
+		if spec.Signing.KeyID != "" {
+			return nil, fmt.Errorf("expected one currently active signing key for %s", spec.Release.Repository)
+		}
+		spec.Signing.KeyID = key.ID
+	}
+	if spec.Signing.KeyID == "" {
+		return nil, fmt.Errorf("no currently active signing key for %s", spec.Release.Repository)
+	}
+	spec.Signing.Algorithm, spec.Signing.PolicyRevision = "ed25519", ring.Revision
+	return ring, nil
+}
+
+func previousPackages(directory, repo, version string, ring *signing.Keyring) (map[string]manifest.PackageManifest, error) {
+	if directory == "" {
+		return nil, nil
+	}
+	if ring == nil {
+		return nil, errors.New("--previous-release requires a trusted --keyring or signing.keyring")
+	}
+	verified, err := Verify(filepath.Join(directory, RootName), ring)
+	if err != nil {
+		return nil, fmt.Errorf("previous release: %w", err)
+	}
+	if !strings.EqualFold(verified.Root.Repository, repo) {
+		return nil, fmt.Errorf("previous release belongs to a different repository")
+	}
+	baseline, err := semver.StrictNewVersion(verified.Root.Release)
+	if err != nil {
+		return nil, err
+	}
+	candidate, err := semver.StrictNewVersion(version)
+	if err != nil || candidate.LessThan(baseline) {
+		return nil, fmt.Errorf("candidate version %s predates the signed baseline %s", version, baseline)
+	}
+	byPath := make(map[string]manifest.PackageManifest)
+	for i, artifact := range verified.Root.Artifacts {
+		if _, exists := byPath[artifact.PackagePath]; exists {
+			return nil, fmt.Errorf("duplicate previous package path %q", artifact.PackagePath)
+		}
+		byPath[artifact.PackagePath] = verified.Packages[i]
+	}
+	return byPath, nil
+}
+
+func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir, keyFile string, previous map[string]manifest.PackageManifest) error {
+	ids := make(map[string]string)
+	seenIDs := make(map[string]bool)
+	for _, pkg := range r.Packages {
+		if err := archive.ValidatePath(pkg.Path); err != nil {
+			return err
+		}
+		if pkg.Manifest.ID == "" || seenIDs[pkg.Manifest.ID] || ids[pkg.Path] != "" {
+			return fmt.Errorf("missing or duplicate package ID or path: %q, %q", pkg.Manifest.ID, pkg.Path)
+		}
+		ids[pkg.Path], seenIDs[pkg.Manifest.ID] = pkg.Manifest.ID, true
+	}
+	inputs, err := openRecipeInputs(recipeDir, inputDir, spec.base, spec.Output.Directory, keyFile, spec.recipeMaterials)
+	if err != nil {
+		return err
+	}
+	defer inputs.close()
+	for i, pkg := range r.Packages {
+		root := filepath.Join(spec.RecipeInputDir(), fmt.Sprint(i))
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return err
+		}
+		executables, err := inputs.stageFiles(pkg.Files, root)
+		if err != nil {
+			return fmt.Errorf("package %s: %w", pkg.Path, err)
+		}
+		m, err := r.packageManifest(pkg, spec.Release.Version, root, ids)
+		if err != nil {
+			return fmt.Errorf("package %s: %w", pkg.Path, err)
+		}
+		artifact := ArtifactSpec{SourceRoot: root, ManifestPath: "mod.toml", PackagePath: pkg.Path,
+			Asset: strings.ReplaceAll(pkg.Path, "/", "-") + ".zip", Executables: executables}
+		artifact.PackageManifest = filepath.Join(spec.base, fmt.Sprintf("package-%d.toml", i))
+		if err := writeRecipeManifest(artifact.PackageManifest, m); err != nil {
+			return err
+		}
+		if prior, ok := previous[pkg.Path]; ok {
+			if prior.ID != m.ID {
+				return fmt.Errorf("previous package at %q has a different identity", pkg.Path)
+			}
+			artifact.Previous = filepath.Join(spec.base, fmt.Sprintf("previous-%d.toml", i))
+			if err := writeRecipeManifest(artifact.Previous, prior); err != nil {
+				return err
+			}
+		} else {
+			for path, prior := range previous {
+				if prior.ID == m.ID {
+					return fmt.Errorf("previous package %s moved from %q to %q", m.ID, path, pkg.Path)
+				}
+			}
+		}
+		spec.Artifacts = append(spec.Artifacts, artifact)
+	}
+	return inputs.checkUsed(r.IgnoreMembers)
+}
+
+func (r creatorRecipe) packageManifest(pkg recipePackage, version, root string, ids map[string]string) (manifest.PackageManifest, error) {
+	m := pkg.Manifest
+	if m.Schema != "" && m.Schema != "motortown/package/v1" || m.Version != "" && m.Version != version {
+		return m, fmt.Errorf("package manifest schema or version conflicts with the release")
+	}
+	m.Schema, m.Version = "motortown/package/v1", version
+	m.License = fallback(m.License, r.Defaults.License)
+	m.Engine.Game = fallback(m.Engine.Game, fallback(r.Defaults.Engine.Game, "MotorTown"))
+	m.Engine.Loader = fallback(m.Engine.Loader, r.Defaults.Engine.Loader)
+	m.Engine.LoaderVersion = fallback(m.Engine.LoaderVersion, r.Defaults.Engine.LoaderVersion)
+	if m.Engine.Platforms == nil {
+		m.Engine.Platforms = r.Defaults.Engine.Platforms
+	}
+	if m.Dependencies == nil {
+		m.Dependencies = make(map[string]string)
+	}
+	for _, path := range pkg.DependsOn {
+		id := ids[path]
+		if id == "" || m.Dependencies[id] != "" {
+			return m, fmt.Errorf("unknown or duplicate dependency %q", path)
+		}
+		m.Dependencies[id] = version
+	}
+	if schema := m.Config.Schema; schema != "" {
+		if err := archive.ValidatePath(schema); err != nil {
+			return m, err
+		}
+		info, err := archive.Digest(filepath.Join(root, filepath.FromSlash(schema)))
+		if err != nil {
+			return m, err
+		}
+		if m.Config.SchemaSHA256 != "" && m.Config.SchemaSHA256 != info.SHA256 {
+			return m, fmt.Errorf("config schema differs from declared hash")
+		}
+		m.Config.SchemaSHA256 = info.SHA256
+	}
+	return m, nil
+}
+
+func writeRecipeManifest(filename string, m manifest.PackageManifest) error {
+	data, err := manifest.CanonicalPackage(m)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filename, data, 0600)
+}

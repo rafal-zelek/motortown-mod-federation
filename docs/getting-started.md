@@ -85,17 +85,30 @@ directory's ACL on Windows. The settings remain after uninstall.
 
 ## Package author
 
-Start with the [inert example](../examples/inert-mod/README.md). Put
-finished artifacts and a canonicalizable `mod.toml` in the package
-directory. Declare each binary install namespace and any explicit shared-file
-ownership. Map the package paths and versions in `creator-release.toml`.
+Run these commands in the mod's Git checkout. Initialize the repository's recipe once and commit it alongside the source.
 
 ```sh
-mtmod bundle ./dist --key-file /path/to/ed25519.seed
+mtmod release init --repository owner/my-mod --package-id owner.my-mod --target Mods/MyMod
+```
+
+The generated `creator-release.toml` maps the entire finished build from `dist/` into the package's `payload/` directory and assigns it to the server path `Mods/MyMod`. Edit the package ID, install paths, features or dependencies when they change. Set `[bundle].sign = "required"` in recipes used for publishing and trust the publisher's public keyring separately.
+
+```sh
+mtmod bundle ./dist --key-file /path/to/ed25519.seed --keyring trusted.json
 mtmod release verify --directory dist/release --keyring trusted.json
 ```
 
-ZIPs produced by `mtmod pack` and `bundle` from a `source_root` use
+The output contains the package ZIPs with embedded `mod.toml`, an SPDX 2.3 file inventory, in-toto packaging provenance, the signed root, the registry entry and checksums. Publish the contents of the output directory using your normal release process. The CLI takes no CI account or repository write token. The starter recipe disables VirusTotal. To enable hash lookups for a build pass `--vt lookup-only`.
+
+For a new version use `--version 1.2.0` or change the version in the recipe. Check the compatibility contract against a downloaded, signed release with `--previous-release /path/to/previous --keyring trusted.json`. The output directory must be new or empty. When invoking a container with a source snapshot, pass the immutable revision with `--commit "$(git rev-parse HEAD)"`. For reproducible timestamps you can set `SOURCE_DATE_EPOCH`.
+
+For packages sourced from ZIPs, each `[[packages.files]]` chooses an `input` ZIP relative to the bundle directory and a file or directory `source` inside it. `target` is the package-relative destination. Set `also_from = ["other.zip"]` to require identical shared payloads. Declare excluded ZIP members in `[ignore_members]`. Use `input = "."` for raw build files or omit `input` for files relative to the recipe. With multiple packages, `depends_on` lists package paths in the same release. The CLI resolves these to exact IDs and versions. Full package settings such as `engine`, `features`, `config` and `managed_paths` belong in `[packages.manifest]`.
+
+### Existing low-level manifests
+
+Existing `motortown/release/v1` specs remain supported, including externally supplied attestations. See the [low-level inert package example](../examples/inert-mod/README.md).
+
+For the low-level `mtmod pack` and `source_root` interface, ZIPs use
 portable permissions. Directories, payloads beginning with a `#!` shebang,
 and explicitly declared executable payloads use mode `0755`. Other files,
 including the embedded package manifest, use `0644`. The builder ignores

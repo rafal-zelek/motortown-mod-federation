@@ -13,6 +13,15 @@ Build both commands with the Go version in `go.mod`.
 go install ./cmd/mtpm ./cmd/mtmod
 ```
 
+From a mod checkout, initialize the author recipe once. Replace the sample repository and installation target with yours.
+
+```sh
+mtmod release init --repository owner/my-mod --package-id owner.my-mod --target Mods/MyMod
+mtmod bundle ./dist
+```
+
+`dist/` contains the finished build. The recipe controls installation paths, features and dependencies. The CLI writes the package manifests, ZIPs, SPDX inventory, provenance and checksums to `dist/release/`. Supply an external signing key for publication.
+
 See [Getting started](docs/getting-started.md), [Release trust](docs/trust.md) and the [runnable inert package example](examples/inert-mod/README.md).
 
 [MIT license](LICENSE).

@@ -22,9 +22,12 @@ func (e *evidenceRefs) Set(value string) error {
 
 func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mtmod release <validate|inspect|build|sign|verify|diff|registry-entry|attest|ack>")
+		return fmt.Errorf("usage: mtmod release <init|validate|inspect|build|sign|verify|diff|registry-entry|attest|ack>")
 	}
 	command := args[0]
+	if command == "init" {
+		return releaseInit(args[1:], out, stderr)
+	}
 	if command == "compatibility" {
 		return compatibilityCommand(args[1:], out, stderr)
 	}
@@ -34,12 +37,18 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 	output := flags.String("output", "", "release output directory")
 	directory := flags.String("directory", "", "directory containing release artifacts")
 	var previous, keyFile, keyringPath, oldPath, newPath, finding, claim, rationale string
+	var recipe *release.RecipeOptions
+	var input string
 	var virustotal bool
 	var evidence evidenceRefs
 	switch command {
 	case "validate", "build":
+		recipe = recipeFlags(flags)
+		flags.StringVar(&input, "input", "dist", "directory of finished build inputs")
 		flags.StringVar(&previous, "previous", "", "previous package manifest")
 	case "sign":
+		recipe = recipeFlags(flags)
+		flags.StringVar(&input, "input", "dist", "directory of finished build inputs")
 		flags.StringVar(&keyFile, "key-file", "", "external Ed25519 signing key")
 	case "verify":
 		flags.StringVar(&keyringPath, "keyring", "", "trusted keyring path")
@@ -86,9 +95,30 @@ func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) e
 	needsSpec := command == "build" || command == "validate"
 	explicitSpec := flags.Lookup("file").Value.String() != flags.Lookup("file").DefValue
 	if needsSpec || explicitSpec || command == "sign" || (*directory == "" && *output == "") {
-		spec, err = release.LoadSpec(*specPath)
-		if err != nil && (needsSpec || explicitSpec || !os.IsNotExist(err)) {
-			return err
+		schema, readErr := creatorSchema(*specPath)
+		if readErr != nil && (needsSpec || explicitSpec || !os.IsNotExist(readErr)) {
+			return readErr
+		}
+		if readErr == nil {
+			if schema == "motortown/creator/v1" && recipe == nil {
+				// Commands working on finished outputs do not require the input build.
+				spec.Output.Directory = filepath.Join("dist", "release")
+			} else {
+				if recipe == nil {
+					recipe = new(release.RecipeOptions)
+				}
+				recipe.KeyFile = keyFile
+				recipe.OutputDir = *output
+				var cleanup func()
+				spec, cleanup, err = loadCreatorInput(*specPath, input, recipe)
+				if err != nil {
+					return err
+				}
+				defer cleanup()
+				if spec.RecipeInputDir() != "" && previous != "" {
+					return fmt.Errorf("use --previous-release for a creator recipe")
+				}
+			}
 		}
 	}
 	path := spec.OutputDirectory("", *output)

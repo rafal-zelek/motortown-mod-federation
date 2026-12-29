@@ -376,6 +376,16 @@ func prepare(spec CreatorRelease, directory, previousOverride string) (prepared,
 	if err := staticSecurity(&built.root, spec, directory, reserve); err != nil {
 		return built, err
 	}
+	if spec.recipeMaterials != nil {
+		for _, name := range []string{sbomAsset, provenanceAsset} {
+			if err := reserve(name); err != nil {
+				return built, err
+			}
+		}
+		if err := generateMetadata(spec, directory, &built.root, built.packages, spec.recipeMaterials); err != nil {
+			return built, err
+		}
+	}
 	data, err := manifest.CanonicalRelease(built.root)
 	if err != nil {
 		return built, err
