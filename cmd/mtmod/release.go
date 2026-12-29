@@ -22,9 +22,12 @@ func (e *evidenceRefs) Set(value string) error {
 
 func releaseCommand(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: mtmod release <init|validate|inspect|build|sign|verify|diff|registry-entry|attest|ack>")
+		return fmt.Errorf("usage: mtmod release <init|baseline|validate|inspect|build|sign|verify|diff|registry-entry|attest|ack>")
 	}
 	command := args[0]
+	if command == "baseline" {
+		return baselineCommand(ctx, args[1:], out, stderr)
+	}
 	if command == "init" {
 		return releaseInit(args[1:], out, stderr)
 	}

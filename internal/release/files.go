@@ -165,7 +165,8 @@ func RegistryEntry(directory string) ([]byte, error) {
 	return registry(root, payload, signature)
 }
 
-func releaseAssets(root manifest.ReleaseRoot) []manifest.ReleaseAsset {
+// BoundAssets lists the named artifacts and security evidence whose sizes and digests are bound by the root.
+func BoundAssets(root manifest.ReleaseRoot) []manifest.ReleaseAsset {
 	var assets []manifest.ReleaseAsset
 	for _, artifact := range root.Artifacts {
 		assets = append(assets, manifest.ReleaseAsset{Asset: artifact.Asset, SHA256: artifact.ArchiveSHA256, Size: artifact.ArchiveSize})
@@ -184,7 +185,7 @@ func releaseAssets(root manifest.ReleaseRoot) []manifest.ReleaseAsset {
 }
 
 func checksumBytes(root manifest.ReleaseRoot, payload, signature, entry []byte) []byte {
-	assets := releaseAssets(root)
+	assets := BoundAssets(root)
 	assets = append(assets, manifest.ReleaseAsset{Asset: RootName, SHA256: digest(payload)}, manifest.ReleaseAsset{Asset: RegistryName, SHA256: digest(entry)})
 	if len(signature) > 0 {
 		assets = append(assets, manifest.ReleaseAsset{Asset: SignatureName, SHA256: digest(signature)})
@@ -255,7 +256,7 @@ func regularFile(filename string) error {
 
 func verifyAssets(root manifest.ReleaseRoot, directory string) ([]manifest.PackageManifest, error) {
 	names := make(map[string]bool)
-	for _, asset := range releaseAssets(root) {
+	for _, asset := range BoundAssets(root) {
 		if err := validateAsset(asset.Asset); err != nil {
 			return nil, err
 		}

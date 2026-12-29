@@ -100,7 +100,7 @@ func scanBundle(ctx context.Context, root *manifest.ReleaseRoot, directory, mode
 }
 
 func collectVT(ctx context.Context, root *manifest.ReleaseRoot, directory, mode string, key credentials.Secret, client vt.Client) (string, error) {
-	for _, asset := range releaseAssets(*root) {
+	for _, asset := range BoundAssets(*root) {
 		if asset.Asset == VTName {
 			return "failed", fmt.Errorf("generated VirusTotal snapshot conflicts with declared asset %s", VTName)
 		}
