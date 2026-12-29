@@ -346,12 +346,77 @@ jobs:
         if: steps.plan.outputs.publish != 'true'
         run: echo "::notice::Nothing is published for this run; the bundle is kept as a workflow artifact"
 
+  # Separate from the other jobs, so that only this one, which builds nothing
+  # and runs no code from a repository, can request a signing identity.
+  attest:
+    name: Attest the release
+    needs: bundle
+    # For other repositories GitHub signs with a private Sigstore instance that
+    # mtpm does not trust, or refuses.
+    if: >-
+      ${{ !cancelled() && needs.bundle.result == 'success' && needs.bundle.outputs.publish == 'true'
+      && github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Check how this workflow was called
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ @refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+            echo "::warning::This workflow was called as $WORKFLOW_REF. mtpm will accept the attestation only if it is called by a Federation release tag, such as @v1.2.3"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.bundle.outputs.artifact_id }}
+          path: ${{ runner.temp }}/federation-release
+          digest-mismatch: error
+
+      - name: List the manifest and the packages
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/federation-release"
+          jq -er '"release-manifest.json", .artifacts[].asset' release-manifest.json |
+            xargs -d '\n' sha256sum -- > "$RUNNER_TEMP/subjects.txt"
+          cat "$RUNNER_TEMP/subjects.txt"
+
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/subjects.txt
+
+      - name: Name the attestation
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/attestation"
+          jq -ec . "$BUNDLE" > "$RUNNER_TEMP/attestation/release-manifest.sigstore.json"
+
+      - name: Upload the attestation
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mtmod-attestation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/attestation/release-manifest.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   publish:
     name: Attach to the GitHub Release
-    needs: bundle
+    needs: [bundle, attest]
     # The explicit status check keeps this job alive when the caller skipped an
-    # earlier job in its own graph.
-    if: ${{ !cancelled() && needs.bundle.result == 'success' && needs.bundle.outputs.publish == 'true' }}
+    # earlier job in its own graph, and when the attestation does not apply.
+    if: >-
+      ${{ !cancelled() && needs.bundle.result == 'success' && needs.bundle.outputs.publish == 'true'
+      && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -398,6 +463,18 @@ jobs:
           artifact-ids: ${{ needs.bundle.outputs.artifact_id }}
           path: ${{ runner.temp }}/federation-publish
           digest-mismatch: error
+
+      - name: Add the attestation
+        if: needs.attest.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.attest.outputs.artifact_id }}
+          path: ${{ runner.temp }}/federation-publish
+          digest-mismatch: error
+
+      - name: Explain the missing attestation
+        if: needs.attest.result == 'skipped'
+        run: echo "::notice::The release has no attestation, because the repository is not public"
 
       - name: Attach the signed Federation envelope
         env:

@@ -24,6 +24,7 @@ const (
 	manifestAsset  = "release-manifest.json"
 	signatureAsset = "release-manifest.sig"
 	maxMetadata    = 16 << 20
+	maxAttestation = 1 << 20
 	defaultAPI     = "https://api.github.com"
 )
 

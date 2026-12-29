@@ -27,6 +27,11 @@ jobs:
           path: mod
           if-no-files-found: error
 
+  # The next Federation release also attests the mod. When you move to it, call it
+  # by its tag (mod-release.yml@vX.Y.Z), not by a commit, and add these
+  # permissions, or the run does not start:
+  #   id-token: write
+  #   attestations: write
   release:
     needs: files
     permissions:

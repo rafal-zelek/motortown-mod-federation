@@ -21,6 +21,10 @@ const (
 	RegistryName  = "registry-entry.json"
 	ChecksumsName = "SHA256SUMS"
 	VTName        = "virustotal.attestation.json"
+	// AttestationName is the Sigstore bundle of GitHub's artifact attestation. It
+	// is made after the release and covers RootName, so neither RootName nor
+	// ChecksumsName can list it. A release may lack it.
+	AttestationName = "release-manifest.sigstore.json"
 )
 
 type CreatorRelease struct {
@@ -243,7 +247,7 @@ func validateAsset(asset string) error {
 		return err
 	}
 	name := ownership.Fold(asset)
-	if strings.Contains(asset, "/") || name == ownership.Fold(RootName) || name == ownership.Fold(SignatureName) || name == ownership.Fold(RegistryName) || name == ownership.Fold(ChecksumsName) {
+	if strings.Contains(asset, "/") || name == ownership.Fold(RootName) || name == ownership.Fold(SignatureName) || name == ownership.Fold(RegistryName) || name == ownership.Fold(ChecksumsName) || name == ownership.Fold(AttestationName) {
 		return fmt.Errorf("invalid release asset name %q", asset)
 	}
 	return nil
