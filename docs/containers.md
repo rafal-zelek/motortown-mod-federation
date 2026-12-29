@@ -35,7 +35,8 @@ The same command works for a downloaded archive: give the file name instead of
 ## Kubernetes
 
 1. Create `server.toml`, its lock file and `keyring.json` on a copy of the server,
-   as in [Install a mod](operators.md). Use `--file server.toml`.
+   as in [Install a mod](operators.md). Use `--file server.toml`. The copy must
+   contain `MotorTownServer-Win64-Shipping.exe`, or the lock file will not fit.
 2. Set `target.root` in `server.toml` to where the game volume is mounted, here
    `/game`. The lock file does not contain the path, so it stays valid.
 3. Put the three files in a ConfigMap or volume and add this init container:
@@ -58,13 +59,17 @@ volumes:
   - { name: tmp, emptyDir: {} }
 ```
 
-4. Set `WINEDLLOVERRIDES="dwmapi=n,b"` on the game container.
+4. Set `WINEDLLOVERRIDES="version=n,b"` on the game container. If it already has a
+   value, add `;version=n,b` to the end, for example
+   `WINEDLLOVERRIDES="mscoree,mshtml=;version=n,b"`.
 
 If nothing changed, the init container prints `Installation is already current`
 and uses no network.
 
 ## Things to get right
 
+- **Game first.** If another init container downloads the game, it must run before
+  `mtpm`.
 - **Same user.** Run `mtpm` as the user the game runs as. That user must own
   `/game/.mtpm`, and nobody else may have access to it.
 - **No `fsGroup` on the game volume.** It opens `.mtpm` to a group, and `mtpm`

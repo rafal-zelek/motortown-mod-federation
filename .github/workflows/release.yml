@@ -174,11 +174,16 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: motortown-federation-*
           path: artifacts
           merge-multiple: true
+      # The proxy that mtpm embeds, so that anyone can compare the installed file.
+      - run: cp runtime/proxy/version.dll artifacts/motortown-federation-version.dll
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/motortown-federation-*

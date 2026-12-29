@@ -183,6 +183,9 @@ modified mtmod/mods/you.hello-mod/Scripts/main.lua
 
 If all is well, it prints `No recorded drift`.
 
+It also reports if UE4SS did not start with the server. See
+[The mod does not run](troubleshooting.md#the-mod-does-not-run).
+
 ### `uninstall`
 
 Removes all mods and UE4SS. Your settings, mod data and files you changed stay.
@@ -467,11 +470,17 @@ acknowledge_findings = ["<fingerprint>"]
 the UE4SS consoles, key bindings and reload functions. Your other settings in
 `UE4SS-settings.ini` and `mods.txt` stay.
 
+- On a dedicated server, `version.dll` starts UE4SS. `mtpm` installs its own; do not
+  delete it. Under Wine, `WINEDLLOVERRIDES` must include `version=n,b`.
+- In a folder without `MotorTownServer-Win64-Shipping.exe`, `mtpm` installs the
+  official `dwmapi.dll` instead. This is for the game client and is not tested.
+- `mtpm` checks that the server can load UE4SS before it installs anything, and at
+  every `install --locked`.
 - Files of another UE4SS version must be moved away first.
 - The built-in mods `CheatManagerEnablerMod`, `ConsoleCommandsMod`,
   `ConsoleEnablerMod` and `Keybinds` must be off.
-- An old UE4SS may load through `version.dll` or `xinput1_3.dll` instead of
-  `dwmapi.dll`. `mtpm` does not find those; delete them yourself.
+- An old UE4SS may load through `xinput1_3.dll`. `mtpm` does not find it; delete it
+  yourself. An old `version.dll` that `mtpm` did not install must be moved away.
 - To avoid the download, use a local copy:
 
   ```sh

@@ -13,7 +13,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"time"
+
+	"github.com/rafal-zelek/motortown-mod-federation/internal/gameexe"
+	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
 const (
@@ -22,34 +26,54 @@ const (
 	ArchiveSHA256 = "251ad0d1381a241750e036f5918cbf2b5d7ec58ebc608cb2dd09d459d0c81e45"
 	Win64Path     = "MotorTown/Binaries/Win64"
 	archiveSize   = 8758673
+
+	// ServerProxy starts UE4SS in the dedicated server, which does not load the
+	// official dwmapi.dll.
+	ServerProxy = "version.dll"
+	clientProxy = "dwmapi.dll"
 )
 
-// These hashes are for the specific files used from the verified release archive.
-var pinnedFiles = []struct {
+type pinnedFile struct {
 	name, hash string
 	size       int64
-}{
-	{"dwmapi.dll", "21fafb3e49958e2b16721d57d5c1af3efcaaae6d91a430bb6124a67e80f5fb42", 279552},
+}
+
+// These hashes are for the specific files used from the verified release archive.
+var pinnedFiles = []pinnedFile{
+	{clientProxy, "21fafb3e49958e2b16721d57d5c1af3efcaaae6d91a430bb6124a67e80f5fb42", 279552},
 	{"ue4ss/UE4SS.dll", "3843d81a8280096b0de3c750eebf15507e374c250dc551cbf07e7be7acc1e2ba", 20713984},
 	{"ue4ss/LICENSE", "99e1d8f8b7cb68e8b2313380ae3b0c8115e39dfbc443fcf21fd67ab74ce1d57e", 1085},
 	{"ue4ss/UE4SS_SDK_Backends/UE4SS.json", "6b8c1725ff59a318b812d5952f63107778b4ceb22b882b297a3666ee9e06c8ff", 8032},
 }
 
-// Reuse the Motor Town startup signatures shipped with the standalone Companion.
+// Overrides for UE4SS's built-in patterns; signatures/README.md says why there
+// are none now.
 //
-//go:embed signatures/*.lua
+//go:embed signatures
 var signatures embed.FS
 
 // Files obtains verified host files with names relative to the game root.
 // A complete installation of the pinned files can serve offline. An explicit
-// archive path is always verified before use. The installer owns shared INI and
+// archive path is always verified before use. A folder with the dedicated
+// server's program gets version.dll, any other dwmapi.dll. The installer owns shared INI and
 // mod registration entries separately.
 func Files(ctx context.Context, targetRoot, localZIP string) (map[string][]byte, error) {
-	existing, err := installedFiles(targetRoot)
+	server := false
+	if targetRoot != "" {
+		var err error
+		if server, err = gameexe.HasServer(targetRoot); err != nil {
+			return nil, err
+		}
+	}
+	pinned := pinnedFiles
+	if server {
+		pinned = slices.DeleteFunc(slices.Clone(pinned), func(file pinnedFile) bool { return file.name == clientProxy })
+	}
+	existing, err := installedFiles(targetRoot, pinned)
 	if err != nil {
 		return nil, err
 	}
-	if localZIP != "" || len(existing) != len(pinnedFiles) {
+	if localZIP != "" || len(existing) != len(pinned) {
 		var raw []byte
 		if localZIP != "" {
 			raw, err = readLocalArchive(localZIP)
@@ -59,16 +83,22 @@ func Files(ctx context.Context, targetRoot, localZIP string) (map[string][]byte,
 		if err != nil {
 			return nil, err
 		}
-		existing, err = extractArchive(raw)
+		existing, err = extractArchive(raw, pinned)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if server {
+		existing[path.Join(Win64Path, ServerProxy)] = runtime.ServerProxy
 	}
 	entries, err := signatures.ReadDir("signatures")
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
+		if path.Ext(entry.Name()) != ".lua" {
+			continue
+		}
 		data, err := signatures.ReadFile("signatures/" + entry.Name())
 		if err != nil {
 			return nil, err
@@ -78,7 +108,7 @@ func Files(ctx context.Context, targetRoot, localZIP string) (map[string][]byte,
 	return existing, nil
 }
 
-func installedFiles(targetRoot string) (map[string][]byte, error) {
+func installedFiles(targetRoot string, pinnedFiles []pinnedFile) (map[string][]byte, error) {
 	result := make(map[string][]byte, len(pinnedFiles))
 	if targetRoot == "" {
 		return result, nil
@@ -176,7 +206,7 @@ func downloadArchive(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
-func extractArchive(raw []byte) (map[string][]byte, error) {
+func extractArchive(raw []byte, pinnedFiles []pinnedFile) (map[string][]byte, error) {
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, err

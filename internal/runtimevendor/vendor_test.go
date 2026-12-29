@@ -3,10 +3,14 @@ package runtimevendor
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/rafal-zelek/motortown-mod-federation/internal/gameexe/exetest"
 )
 
 func TestFilesRejectsUnverifiedRuntimes(t *testing.T) {
@@ -55,15 +59,27 @@ func TestFilesOfficialInstallation(t *testing.T) {
 	if localZIP == "" {
 		t.Skip("set MTMOD_UE4SS_TEST_ARCHIVE to the pinned official UE4SS archive for offline integration testing")
 	}
+	for proxy, server := range map[string]bool{ServerProxy: true, clientProxy: false} {
+		t.Run(proxy, func(t *testing.T) { testOfficialInstallation(t, localZIP, proxy, server) })
+	}
+}
+
+func testOfficialInstallation(t *testing.T, localZIP, proxy string, server bool) {
 	root := t.TempDir()
+	if server {
+		exetest.WriteServer(t, root, nil, "VERSION.dll")
+		// The server never loads this file, so its content does not matter.
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(Win64Path), clientProxy), []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	files, err := Files(t.Context(), root, localZIP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 6 ||
-		!bytes.Contains(files[Win64Path+"/ue4ss/UE4SS.dll"], []byte("RestartCurrentMod")) ||
-		len(files[Win64Path+"/ue4ss/UE4SS_Signatures/GUObjectArray.lua"]) == 0 {
-		t.Fatalf("unexpected vendor payload (%d files)", len(files))
+	if len(files) != 4 || len(files[Win64Path+"/"+proxy]) == 0 ||
+		!bytes.Contains(files[Win64Path+"/ue4ss/UE4SS.dll"], []byte("RestartCurrentMod")) {
+		t.Fatalf("unexpected vendor payload: %v", slices.Collect(maps.Keys(files)))
 	}
 	if os.Getenv("MTMOD_UE4SS_TEST_DOWNLOAD") == "1" {
 		downloaded, err := Files(t.Context(), root, "")

@@ -501,6 +501,11 @@ func (s Service) Doctor(path string) error {
 	if index.DesiredSHA256 == "" {
 		s.printf("No installed profile recorded\n")
 	}
+	problems, err := s.loaderProblems(&p, index)
+	if err != nil {
+		return err
+	}
+	drift = append(drift, problems...)
 	if len(drift) > 0 {
 		return errors.New(strings.Join(drift, "\n"))
 	}

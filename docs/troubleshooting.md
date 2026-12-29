@@ -256,16 +256,45 @@ mtpm prune
 
 ### `existing ... does not match pinned UE4SS 4.0.0`
 
-Another UE4SS version is installed. Move it away and run your command again.
+Another UE4SS version is installed. Move it away and run your command again. Do the
+same with an old `version.dll` or `dwmapi.dll` in `Win64`.
 
 ```sh
-mkdir ue4ss-old
-mv MotorTown/Binaries/Win64/dwmapi.dll MotorTown/Binaries/Win64/ue4ss ue4ss-old/
+mkdir -p ue4ss-old
+mv MotorTown/Binaries/Win64/ue4ss ue4ss-old/
 ```
 
 ### `runtime path ... belongs to an unmanaged installation`
 
-The same cause and the same fix as the one above.
+The same cause as the one above. Move away the file that the message names, for
+example an old `version.dll`:
+
+```sh
+mkdir -p ue4ss-old
+mv MotorTown/Binaries/Win64/version.dll ue4ss-old/
+```
+
+### `expected it to import version.dll, which starts UE4SS, but it does not`
+
+This server program cannot load UE4SS. Check that the game files are complete. If
+they are, a game update changed the program: wait for a new `mtpm`.
+
+If the message names `dwmapi.dll`, the mods were installed before the game was
+there. Run `mtpm install` once without `--locked`.
+
+### `expected the UE4SS signature ... to match once`
+
+UE4SS would stop on this game version. Wait for a new `mtpm`.
+
+### `bundled runtime files or pinned UE4SS archive differ from lock`
+
+The lock file is from another `mtpm` version, or was made in a folder without
+`MotorTownServer-Win64-Shipping.exe`. Run this once in the server folder, and keep
+the new lock file:
+
+```sh
+mtpm install
+```
 
 ### `UE4SS would load legacy standalone mods`
 
@@ -301,15 +330,42 @@ MTModHost : 1
 
 ## The mod does not run
 
-Look in `UE4SS.log`.
+Run `mtpm doctor`, then look in `MotorTown/Binaries/Win64/ue4ss/UE4SS.log`.
 
 ### There is no `UE4SS.log`
 
 UE4SS did not start. Under Wine or Proton, set this for the server and restart it.
 
 ```sh
-export WINEDLLOVERRIDES="dwmapi=n,b"
+export WINEDLLOVERRIDES="version=n,b"
 ```
+
+If it already has a value, add `;version=n,b` to the end. With an `mtpm` that
+installed `dwmapi.dll` on the server, UE4SS never starts: update `mtpm` and run
+`mtpm install`.
+
+### `cannot load ue4ss\UE4SS.dll (GetLastError ...)`
+
+This is in `MotorTown/Binaries/Win64/mtmod-loader.log`. With `126`, the file is
+missing: run `mtpm install`. With another number, Windows or Wine refused the file.
+
+### `AOB scans could not be completed`
+
+UE4SS does not know this game version, so it stopped. The full lines are:
+
+```text
+Fatal Error: AOB scans could not be completed because of the following reasons:
+Was unable to find AOB for 'GUObjectArray' via Lua script
+```
+
+If the second line ends with `via Lua script`, delete the old file and restart:
+
+```sh
+rm MotorTown/Binaries/Win64/ue4ss/UE4SS_Signatures/GUObjectArray.lua
+```
+
+An old `mtpm` installed that file; a new one removes it with `mtpm install`.
+Otherwise, wait for a new `mtpm`.
 
 ### `[MTModHost] mod ... is inactive: ...`
 
