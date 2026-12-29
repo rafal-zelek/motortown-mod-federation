@@ -9,7 +9,6 @@ permissions:
 
 jobs:
   test:
-    if: github.event.repository.private
     uses: ./.github/workflows/ci.yml
 
   build:
@@ -68,7 +67,7 @@ jobs:
           pattern: motortown-federation-*
           path: artifacts
           merge-multiple: true
-      - name: Publish private GitHub release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
