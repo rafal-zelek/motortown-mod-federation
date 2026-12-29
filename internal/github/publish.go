@@ -350,10 +350,27 @@ func (a *publishAPI) uploadURL(raw string, releaseID int64) (string, error) {
 }
 
 // The envelope lists exact verified files in sorted order with stable ZIP headers.
+// The attestation, if the directory has one, is carried along unchecked.
 func createEnvelope(directory string, root manifest.ReleaseRoot) (string, string, error) {
 	names := []string{fedrelease.RootName, fedrelease.SignatureName, fedrelease.RegistryName, fedrelease.ChecksumsName}
 	for _, asset := range fedrelease.BoundAssets(root) {
 		names = append(names, asset.Asset)
+	}
+	attestation := filepath.Join(directory, fedrelease.AttestationName)
+	if info, err := os.Lstat(attestation); err == nil {
+		if !info.Mode().IsRegular() || info.Size() > maxAttestation {
+			return "", "", fmt.Errorf("%s is not a regular file of at most %d bytes", fedrelease.AttestationName, maxAttestation)
+		}
+		data, err := os.ReadFile(attestation)
+		if err != nil {
+			return "", "", err
+		}
+		if !json.Valid(data) {
+			return "", "", fmt.Errorf("%s is not valid JSON", fedrelease.AttestationName)
+		}
+		names = append(names, fedrelease.AttestationName)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
 	}
 	sort.Strings(names)
 	seen := make(map[string]bool, len(names))

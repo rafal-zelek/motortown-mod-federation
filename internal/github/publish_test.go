@@ -17,6 +17,11 @@ import (
 )
 
 func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
+	t.Run("without attestation", func(t *testing.T) { testPublishSharedRelease(t, nil) })
+	t.Run("with attestation", func(t *testing.T) { testPublishSharedRelease(t, []byte(`{"mediaType":"bundle"}`+"\n")) })
+}
+
+func testPublishSharedRelease(t *testing.T, attestation []byte) {
 	f := newFixture(t)
 	t.Setenv("GH_TOKEN", "fixture-token")
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "fixture-token")
@@ -49,6 +54,11 @@ func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
 	directory := filepath.Join(work, "release")
 	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory, KeyFile: key}); err != nil {
 		t.Fatal(err)
+	}
+	if attestation != nil {
+		if err := os.WriteFile(filepath.Join(directory, fedrelease.AttestationName), attestation, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var uploaded []byte
 	uploads := 0
@@ -123,6 +133,9 @@ func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
 	if resolved.Package.ID != "test.core" {
 		t.Fatalf("wrong published package: %s", resolved.Package.ID)
 	}
+	if !bytes.Equal(resolved.Attestation, attestation) || (resolved.Attestation == nil) != (attestation == nil) {
+		t.Fatalf("read the attestation %q, want %q", resolved.Attestation, attestation)
+	}
 	resolved.Close()
 	baseline := filepath.Join(work, "baseline")
 	tag, err := client.FetchBaseline(t.Context(), fixtureRepository, "mods-v", "1.11.0", baseline)
@@ -165,6 +178,15 @@ func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
 	f.commit = strings.Repeat("b", 40)
 	if _, err := client.Publish(t.Context(), directory); err == nil || !strings.Contains(err.Error(), "resolves to") {
 		t.Fatalf("expected tag mismatch, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, fedrelease.AttestationName), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Publish(t.Context(), directory); err == nil || !strings.Contains(err.Error(), "not valid JSON") {
+		t.Fatalf("expected broken attestation rejection, got %v", err)
+	}
+	if err := os.Remove(filepath.Join(directory, fedrelease.AttestationName)); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(directory, "extra"), []byte("extra"), 0600); err != nil {
 		t.Fatal(err)

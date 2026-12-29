@@ -43,6 +43,8 @@ type Resolved struct {
 	ArchiveURL   string
 	ConfigSchema []byte
 	Warnings     []string
+	// Attestation is the unverified Sigstore bundle of the release, or nil.
+	Attestation []byte
 	// Scan is the conclusive VirusTotal report in the signed release, or nil.
 	Scan *vt.VTReport
 }
@@ -566,6 +568,14 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Only the envelope carries an attestation. Asking for it among separate
+	// release files would cost a request for each release without one.
+	if session.bundle != nil {
+		result.Attestation, err = session.bytes(ctx, c.release, fedrelease.AttestationName, maxAttestation)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("read %s: %w", fedrelease.AttestationName, err)
+		}
 	}
 	return result, nil
 }

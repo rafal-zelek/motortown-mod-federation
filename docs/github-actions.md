@@ -7,6 +7,7 @@ needs only a short file that calls it.
 - [A mod that ships with another product](#a-mod-that-ships-with-another-product)
 - [Channels](#channels)
 - [Inputs, secrets and outputs](#inputs-secrets-and-outputs)
+- [Attestation](#attestation)
 - [VirusTotal](#virustotal)
 - [When a run fails](#when-a-run-fails)
 - [Upgrading the workflow](#upgrading-the-workflow)
@@ -48,7 +49,9 @@ the release, `build` the one that uploads the mod's files as `mod-input`.
     permissions:
       contents: write
       actions: read
-    uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@<sha>
+      id-token: write
+      attestations: write
+    uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@<tag>
     with:
       channel: rc
       tag: v1.2.3-rc.1
@@ -74,8 +77,9 @@ A snapshot is signed only on the default branch. It is then kept as
 Snapshots of pull requests, other branches and forks without the key are unsigned.
 They are kept as `mtmod-unsigned-<commit>`, and `mtpm` does not install them.
 
-All channels need the permissions `contents: write` and `actions: read`, because
-GitHub checks them before the run starts.
+All channels need the permissions `contents: write`, `actions: read`,
+`id-token: write` and `attestations: write`, because GitHub checks them before the
+run starts.
 
 ## Inputs, secrets and outputs
 
@@ -103,6 +107,17 @@ GitHub checks them before the run starts.
 
 `promote-from` must be on the default branch and must be a test release of the same
 version: `v1.2.3-rc.1` for `v1.2.3`.
+
+## Attestation
+
+For a public repository, the workflow also has GitHub attest each `rc` and `stable`
+release: a public, signed statement that this workflow made these files for your
+repository. It is stored in the published ZIP as `release-manifest.sigstore.json`.
+`mtpm` does not check it yet; your key still decides.
+
+Call the workflow by a release tag of Federation, such as `@v1.2.3`. A later `mtpm`
+will not accept an attestation from a workflow that was called by a commit or a
+branch. A private repository gets no attestation.
 
 ## VirusTotal
 
@@ -134,15 +149,17 @@ or, without a result, `Not scanned by VirusTotal`. Your own text in the notes st
 ## When a run fails
 
 If only the publishing job failed, re-run the failed job within 7 days. It uploads
-the same files. A finished upload counts as success.
+the same files. A finished upload counts as success. Do not re-run all jobs: that makes
+a new attestation, and a release that already has the mod does not accept other files.
 
 Publishing jobs of one repository run one at a time. GitHub keeps one waiting and
 cancels older waiting ones.
 
 ## Upgrading the workflow
 
-The workflow builds `mtmod` from the same commit you name after `@`. To upgrade,
-change that commit. It works on github.com, not on GitHub Enterprise Server.
+The workflow builds `mtmod` from the same version you name after `@`. To upgrade,
+change that tag. From a version without [attestation](#attestation), also add the two
+new permissions. It works on github.com, not on GitHub Enterprise Server.
 
 The inputs `artifact_id`, `version` and `publish` and the secret
 `MTMOD_SIGNING_KEY_PEM` are from an earlier version. They still work when `channel`
