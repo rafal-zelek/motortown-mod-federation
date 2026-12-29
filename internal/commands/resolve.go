@@ -10,13 +10,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/config"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
@@ -27,7 +27,11 @@ type resolution struct {
 	runtimeArchive  string
 	// decisions describes the scan results this command records as accepted.
 	decisions []string
+	// origins says who attested the releases that the lock did not hold yet.
+	origins []string
 }
+
+var errNoSource = errors.New("no release source")
 
 func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselected *github.Resolved, findingsOnly, writes bool) (resolution, func(), error) {
 	cache := make(map[string]*github.Resolved)
@@ -99,7 +103,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			release := cache[request.ID]
 			if release == nil {
 				if s.Source == nil {
-					return manifest.PackageManifest{}, "", errors.New("trusted release source is required")
+					return manifest.PackageManifest{}, "", errNoSource
 				}
 				var fetchErr error
 				if pinned {
@@ -107,14 +111,6 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 						release, fetchErr = s.Source.ResolveLocked(ctx, selection, pin)
 					} else {
 						release, fetchErr = s.Source.ResolveTag(ctx, selection, pin.Release)
-					}
-					// A commit dependency names its build, so only a rebuild replaces it.
-					if retiredKey(fetchErr) && p.project.Dependencies[request.ID].Commit == "" {
-						if locked {
-							return manifest.PackageManifest{}, "", fmt.Errorf("locked release cannot be installed: %w; run install without --locked to move the lock to a currently signed release of the same bytes", fetchErr)
-						}
-						release, fetchErr = s.repin(ctx, selection, pin, proposedRuntimeTarget(p.project.Target), fetchErr)
-						pinned = false
 					}
 				} else {
 					release, fetchErr = s.Source.Resolve(ctx, selection, proposedRuntimeTarget(p.project.Target))
@@ -133,7 +129,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				}
 			}
 			if dep := p.project.Dependencies[request.ID]; !locked && dep.Asset != "" && dep.Asset != release.Artifact.Asset {
-				return manifest.PackageManifest{}, "", fmt.Errorf("desired asset %q differs from signed asset %q", dep.Asset, release.Artifact.Asset)
+				return manifest.PackageManifest{}, "", fmt.Errorf("desired asset %q differs from released asset %q", dep.Asset, release.Artifact.Asset)
 			}
 			selectedPath := release.Artifact.PackagePath
 			if selectedPath == "" {
@@ -159,7 +155,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		}
 		target := effectiveTarget
 		target.Root = ""
-		result.lock = manifest.Lock{LockfileVersion: 1, Project: p.project.Project.Name, Target: target, TrustPolicyRevision: s.TrustRevision}
+		result.lock = manifest.Lock{LockfileVersion: 1, Project: p.project.Project.Name, Target: target}
 		if locked {
 			result.lock = p.lock
 		}
@@ -202,7 +198,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				dependencies = append(dependencies, id+"@"+pkg.Dependencies[id])
 			}
 			if locked && !slices.Equal(dependencies, pin.DependsOn) {
-				return fmt.Errorf("%s: signed dependency graph differs from lock", pkg.ID)
+				return fmt.Errorf("%s: released dependency graph differs from lock", pkg.ID)
 			}
 			if pinned && pin.Version == request.Version && resolver.RepositoryName(pin.Source) == request.Source && !slices.Equal(dependencies, pin.DependsOn) {
 				return fmt.Errorf("%s: dependency graph differs from lock", pkg.ID)
@@ -274,12 +270,16 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 					ID: pkg.ID, Version: pkg.Version, Source: "github:" + request.Source, PackagePath: release.Artifact.PackagePath,
 					Release: release.Root.Tag, Asset: release.Artifact.Asset, URL: release.ArchiveURL,
 					ReleaseManifestSHA256: release.RootSHA256, PackageManifestSHA256: release.Artifact.PackageManifestSHA256,
-					SHA256: release.Artifact.ArchiveSHA256, Size: release.Artifact.ArchiveSize, SignatureKey: release.Root.Signature.KeyID,
+					SHA256: release.Artifact.ArchiveSHA256, Size: release.Artifact.ArchiveSize,
+					SourceRepositoryID: release.Signer.RepositoryID, SignerWorkflow: release.Signer.WorkflowRef, SignerDigest: release.Signer.WorkflowSHA,
 					Features: enabled, FeatureValues: effective.Features, Config: dependency.Config, ConfigSHA256: digest,
 					DependsOn: dependencies, CompatibilityStatus: string(rating.Status), CompatibilityReason: rating.Reason,
 					CompatibilityContractSHA256: contract, AcknowledgedFindings: scan.acknowledged, Scan: scan.scan,
 					Replaces: replaces, KeepReplaced: dependency.KeepReplaced,
 				})
+			}
+			if origin := attestedBy(release.Signer); writes && !locked && !pinned && !slices.Contains(result.origins, origin) {
+				result.origins = append(result.origins, origin)
 			}
 			archive.Manifest.Replaces = replaces
 			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
@@ -298,23 +298,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 	return result, cleanup, err
 }
 
-func retiredKey(err error) bool {
-	return errors.Is(err, signing.ErrRevokedKey) || errors.Is(err, signing.ErrExpiredKey)
-}
-
-// repin finds the locked package bytes in a release signed with a current key
-// after the pinned release's key was retired for the given reason.
-func (s Service) repin(ctx context.Context, selection resolver.SourceSelector, pin manifest.LockedPackage, target manifest.Target, reason error) (*github.Resolved, error) {
-	release, err := s.Source.Resolve(ctx, selection, target)
-	if err != nil {
-		return nil, fmt.Errorf("locked release %q cannot be installed and has no usable replacement: %w", pin.Release, err)
-	}
-	if release.Artifact.PackageID != pin.ID || release.Artifact.ArchiveSize != pin.Size || !samePinnedBytes(pin, release.Artifact) {
-		release.Close()
-		return nil, fmt.Errorf("release %q carries different package bytes than the locked release: %w", release.Root.Tag, reason)
-	}
-	s.printf("WARNING: %s: locked %v; using release %q with identical package bytes\n", pin.ID, reason, release.Root.Tag)
-	return release, nil
+// attestedBy says in one line who built a release and what released it.
+func attestedBy(signer attest.Signer) string {
+	_, tag, _ := strings.Cut(signer.WorkflowRef, "@refs/tags/")
+	return fmt.Sprintf("Attested by GitHub: built by %s, released through Mod Federation %s", strings.TrimPrefix(signer.Repository, "https://"), tag)
 }
 
 func samePinnedBytes(pin manifest.LockedPackage, artifact manifest.ReleaseArtifact) bool {
@@ -325,20 +312,25 @@ func samePinnedBytes(pin manifest.LockedPackage, artifact manifest.ReleaseArtifa
 
 func verifyPin(pin manifest.LockedPackage, release *github.Resolved) error {
 	artifact := release.Artifact
-	if release.Root.Signature == nil ||
-		pin.ID != artifact.PackageID || pin.Version != artifact.Version || pin.PackagePath != artifact.PackagePath ||
+	signer := release.Signer
+	if source := "https://github.com/" + resolver.RepositoryName(pin.Source); !strings.EqualFold(signer.Repository, source) {
+		return fmt.Errorf("%s: the release is attested for %s, but the lock names %s", pin.ID, signer.Repository, source)
+	}
+	if signer.RepositoryID != pin.SourceRepositoryID {
+		return fmt.Errorf("%s: %s is another repository than the locked one (GitHub ID %s, locked %s); its name was taken over", pin.ID, signer.Repository, signer.RepositoryID, pin.SourceRepositoryID)
+	}
+	if pin.ID != artifact.PackageID || pin.Version != artifact.Version || pin.PackagePath != artifact.PackagePath ||
 		pin.Release != release.Root.Tag || pin.Asset != artifact.Asset || !samePinnedArchiveURL(pin, release) ||
 		!strings.EqualFold(pin.ReleaseManifestSHA256, release.RootSHA256) ||
 		!strings.EqualFold(pin.PackageManifestSHA256, artifact.PackageManifestSHA256) ||
-		!strings.EqualFold(pin.SHA256, artifact.ArchiveSHA256) || pin.Size != artifact.ArchiveSize ||
-		pin.SignatureKey != release.Root.Signature.KeyID {
-		return fmt.Errorf("%s: signed release identity or digest differs from lock", pin.ID)
+		!strings.EqualFold(pin.SHA256, artifact.ArchiveSHA256) || pin.Size != artifact.ArchiveSize {
+		return fmt.Errorf("%s: release identity or digest differs from lock", pin.ID)
 	}
 	return nil
 }
 
-// CI retention can replace the transport artifact without changing authenticated
-// package identity. Every signed digest and size is still checked by verifyPin.
+// CI retention can replace the transport artifact without changing the attested
+// package identity. Every digest and size is still checked by verifyPin.
 func samePinnedArchiveURL(pin manifest.LockedPackage, release *github.Resolved) bool {
 	if pin.URL == release.ArchiveURL {
 		return true

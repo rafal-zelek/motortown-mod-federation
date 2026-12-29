@@ -46,3 +46,18 @@ func TestSelectArtifact(t *testing.T) {
 		t.Fatal("allowed ambiguous repository")
 	}
 }
+
+func TestParseShortSource(t *testing.T) {
+	want, err := ParseSourceURL("https://github.com/Owner/repo/path@1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ParseSourceURL("github:Owner/repo/path@1.2.3"); err != nil || got != want {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, bad := range []string{"github:owner@1.2.3", "github:/owner/repo@1.2.3", "github:https://github.com/owner/repo@1.2.3"} {
+		if got, err := ParseSourceURL(bad); err == nil {
+			t.Errorf("%s accepted as %+v", bad, got)
+		}
+	}
+}

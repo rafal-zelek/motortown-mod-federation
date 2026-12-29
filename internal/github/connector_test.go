@@ -3,28 +3,31 @@ package github
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
 const fixtureRepository = "https://github.com/acme/game-mod"
 
-func TestResolveSignedReleaseAndRejectChangedZIP(t *testing.T) {
+func TestResolveAttestedRelease(t *testing.T) {
 	f := newFixture(t)
-	f.sign("1.2.3", "federation-v1.2.3", true, "dedicated-prod", "memory-bridge")
+	f.attest("1.2.3", "federation-v1.2.3", true, "dedicated-prod", "memory-bridge")
 	f.releases["v2.0.0"] = release{Tag: "v2.0.0", Assets: []asset{{99999, manifestAsset}}}
 	client := f.client()
 	for _, name := range []string{"dedicated-prod", "memory-bridge"} {
@@ -55,22 +58,69 @@ func TestResolveSignedReleaseAndRejectChangedZIP(t *testing.T) {
 	}
 	latest.Close()
 
-	r := f.releases["federation-v1.2.3"]
-	dedicated, err := r.asset("dedicated-prod.zip")
-	if err != nil {
-		t.Fatal(err)
+	if want := (attest.Signer{Repository: fixtureRepository, RepositoryID: attesttest.RepositoryID,
+		WorkflowRef: "rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@refs/tags/v1.2.3",
+		WorkflowSHA: "0123456789abcdef0123456789abcdef01234567"}); latest.Signer != want {
+		t.Fatalf("signer %+v, want %+v", latest.Signer, want)
 	}
-	f.files[dedicated.ID][10] ^= 0xff
-	source.Selector = "1.2.3"
-	if _, err := client.ResolveTag(t.Context(), source, r.Tag); err == nil || !strings.Contains(err.Error(), "signed size or SHA-256") {
-		t.Fatalf("expected rejection before ZIP parsing, got %v", err)
+}
+
+// Whatever is wrong with an attestation, no way to read the release accepts it.
+func TestUntrustedReleaseIsRejected(t *testing.T) {
+	const tag = "federation-v1.2.3"
+	attested := func(change func(*attesttest.Claims)) func(*fixture) {
+		return func(f *fixture) {
+			var payload []byte
+			f.change(tag, manifestAsset, func(data []byte) []byte { payload = data; return data })
+			f.change(tag, fedrelease.AttestationName, func([]byte) []byte { return f.sigstore.AttestManifest(payload, change) })
+		}
+	}
+	for _, test := range []struct {
+		name, want string
+		change     func(*fixture)
+	}{
+		{"no attestation", "no GitHub attestation", func(f *fixture) { f.change(tag, fedrelease.AttestationName, drop) }},
+		{"broken attestation", "attestation", func(f *fixture) { f.change(tag, fedrelease.AttestationName, flip) }},
+		{"changed package", "does not match the size or SHA-256", func(f *fixture) { f.change(tag, "memory-bridge.zip", flip) }},
+		{"changed manifest", "does not cover the file", func(f *fixture) {
+			f.change(tag, manifestAsset, func(data []byte) []byte {
+				return bytes.Replace(data, []byte(strings.Repeat("a", 40)), []byte(strings.Repeat("b", 40)), 1)
+			})
+		}},
+		{"another repository", `belongs to the repository "https://github.com/evil/mod"`, attested(func(c *attesttest.Claims) { c.Repository = "https://github.com/evil/mod" })},
+		{"workflow called by branch", "only a release tag of Federation", attested(func(c *attesttest.Claims) { c.Workflow = attesttest.Workflow + "@refs/heads/main" })},
+		{"package not attested", "does not cover the file", attested(func(c *attesttest.Claims) { c.Subjects = c.Subjects[:1] })},
+		{"another Sigstore", "unknown to the trusted root", func(f *fixture) {
+			f.sigstore = attesttest.New(f.t, "other")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.attest("1.2.3", tag, true, "memory-bridge")
+			test.change(f)
+			client := f.client()
+			for name, resolve := range map[string]func() (*Resolved, error){
+				"exact": func() (*Resolved, error) { return client.Resolve(t.Context(), bridge("1.2.3"), manifest.Target{}) },
+				"latest": func() (*Resolved, error) {
+					return client.Resolve(t.Context(), bridge(resolver.Latest), manifest.Target{})
+				},
+				"tag": func() (*Resolved, error) { return client.ResolveTag(t.Context(), bridge("1.2.3"), tag) },
+				"locked": func() (*Resolved, error) {
+					return client.ResolveLocked(t.Context(), bridge("1.2.3"), manifest.LockedPackage{Release: tag})
+				},
+			} {
+				if _, err := resolve(); err == nil || !strings.Contains(err.Error(), test.want) {
+					t.Errorf("%s: want %q, got %v", name, test.want, err)
+				}
+			}
+		})
 	}
 }
 
 func TestLatestBareRepositoryChecksSelectedRelease(t *testing.T) {
 	f := newFixture(t)
-	f.sign("1.2.3", "federation-v1.2.3", false, "dedicated-prod", "memory-bridge")
-	f.sign("1.3.0", "federation-v1.3.0", false, "dedicated-prod")
+	f.attest("1.2.3", "federation-v1.2.3", false, "dedicated-prod", "memory-bridge")
+	f.attest("1.3.0", "federation-v1.3.0", false, "dedicated-prod")
 	client := f.client()
 	source := resolver.SourceSelector{RepositoryURL: fixtureRepository, Selector: resolver.Latest}
 	resolved, err := client.Resolve(t.Context(), source, manifest.Target{})
@@ -85,8 +135,8 @@ func TestLatestBareRepositoryChecksSelectedRelease(t *testing.T) {
 
 func TestLatestCompatibleAndFederationFailure(t *testing.T) {
 	f := newFixture(t)
-	f.sign("2.0.0", "federation-v2.0.0", false, "memory-bridge")
-	f.sign("1.2.3", "federation-v1.2.3", true, "memory-bridge")
+	f.attest("2.0.0", "federation-v2.0.0", false, "memory-bridge")
+	f.attest("1.2.3", "federation-v1.2.3", true, "memory-bridge")
 	client := f.client()
 	source := resolver.SourceSelector{RepositoryURL: fixtureRepository, PackagePath: "memory-bridge", Selector: resolver.LatestCompatible}
 	result, err := client.Resolve(t.Context(), source, manifest.Target{Game: "motortown", GameBuild: "0.7.12-B100"})
@@ -98,20 +148,18 @@ func TestLatestCompatibleAndFederationFailure(t *testing.T) {
 		t.Fatalf("resolved version %s, expected older tested version", result.Package.Version)
 	}
 
-	for _, name := range []string{manifestAsset, signatureAsset, EnvelopeName} {
-		f.releases["federation-v3.0.0"] = release{Tag: "federation-v3.0.0", Assets: []asset{{99999, name}}}
-		for _, selector := range []string{"2.5.0", resolver.Latest, resolver.LatestCompatible} {
-			source.Selector = selector
-			if _, err := client.Resolve(t.Context(), source, manifest.Target{}); err == nil || errors.Is(err, resolver.ErrPackageNotFound) {
-				t.Fatalf("%s beside a federation release with only %s: %v", selector, name, err)
-			}
+	f.releases["federation-v3.0.0"] = release{Tag: "federation-v3.0.0", Assets: []asset{{99999, EnvelopeName}}}
+	for _, selector := range []string{"2.5.0", resolver.Latest, resolver.LatestCompatible} {
+		source.Selector = selector
+		if _, err := client.Resolve(t.Context(), source, manifest.Target{}); err == nil || errors.Is(err, resolver.ErrPackageNotFound) {
+			t.Fatalf("%s beside an unreadable federation release: %v", selector, err)
 		}
 	}
 }
 
 func TestEmptyFederationReleaseIsIgnored(t *testing.T) {
 	f := newFixture(t)
-	f.signProduct("2.0.0", "1.0.0", "v2.0.0", true, "memory-bridge")
+	f.attestProduct("2.0.0", "1.0.0", "v2.0.0", true, "memory-bridge")
 	// Placeholders under the package version tag and a newer product tag.
 	for _, tag := range []string{"federation-v1.0.0", "federation-v3.0.0"} {
 		f.releases[tag] = release{Tag: tag}
@@ -124,88 +172,10 @@ func TestEmptyFederationReleaseIsIgnored(t *testing.T) {
 	}
 }
 
-func TestDiscoveryAfterKeyRotation(t *testing.T) {
-	f := newFixture(t)
-	f.sign("1.0.0", "federation-v1.0.0", true, "memory-bridge")
-	retiredPrivate := f.private
-
-	public, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.private = private
-	f.keyring.Revision = 2
-	f.keyring.Keys[0].Status = signing.Revoked
-	f.keyring.Keys = append(f.keyring.Keys, signing.Key{
-		ID: signing.KeyID(public), PublicKey: public, Repository: fixtureRepository,
-		Status: signing.Active, IntroducedRevision: 2,
-	})
-	f.sign("2.0.0", "federation-v2.0.0", true, "memory-bridge")
-	client := f.client()
-	source := resolver.SourceSelector{RepositoryURL: fixtureRepository, PackagePath: "memory-bridge"}
-	target := manifest.Target{Game: "motortown", GameBuild: "0.7.12-B100"}
-	for _, selector := range []string{resolver.Latest, resolver.LatestCompatible} {
-		source.Selector = selector
-		resolved, err := client.Resolve(t.Context(), source, target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resolved.Package.Version != "2.0.0" || len(resolved.Warnings) != 1 ||
-			!strings.Contains(resolved.Warnings[0], "federation-v1.0.0") {
-			t.Fatalf("unexpected resolution after rotation: %+v", resolved)
-		}
-		resolved.Close()
-	}
-
-	source.Selector = "1.0.0"
-	if _, err := client.Resolve(t.Context(), source, target); !errors.Is(err, signing.ErrRevokedKey) {
-		t.Fatalf("exact selector must still reject revoked releases: %v", err)
-	}
-	if _, err := client.ResolveTag(t.Context(), source, "federation-v1.0.0"); !errors.Is(err, signing.ErrRevokedKey) {
-		t.Fatalf("pinned tag must still reject revoked releases: %v", err)
-	}
-
-	expiration := time.Now().Add(-time.Hour)
-	f.keyring.Keys[0].Status, f.keyring.Keys[0].NotAfter = signing.Active, &expiration
-	source.Selector = resolver.Latest
-	resolved, err := client.Resolve(t.Context(), source, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(resolved.Warnings) != 1 || !strings.Contains(resolved.Warnings[0], "expired") {
-		t.Fatalf("expected a skipped-expired-release warning, got %v", resolved.Warnings)
-	}
-	resolved.Close()
-	f.keyring.Keys[0].Status, f.keyring.Keys[0].NotAfter = signing.Revoked, nil
-
-	const newest = "federation-v3.0.0"
-	f.sign("3.0.0", newest, true, "memory-bridge")
-	sig, err := f.releases[newest].asset(signatureAsset)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.files[sig.ID][0] ^= 0xff
-	for _, selector := range []string{resolver.Latest, resolver.LatestCompatible} {
-		source.Selector = selector
-		if _, err := client.Resolve(t.Context(), source, target); err == nil ||
-			!strings.Contains(err.Error(), "signature verification failed") {
-			t.Fatalf("discovery silently downgraded past corrupt newer release: %v", err)
-		}
-	}
-	f.private = retiredPrivate
-	f.sign("3.0.0", newest, true, "memory-bridge")
-	for _, selector := range []string{resolver.Latest, resolver.LatestCompatible} {
-		source.Selector = selector
-		if _, err := client.Resolve(t.Context(), source, target); !errors.Is(err, signing.ErrRevokedKey) {
-			t.Fatalf("discovery silently downgraded past revoked newer release: %v", err)
-		}
-	}
-}
-
 func TestAssetRedirectStripsPrivateCredential(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "test-token")
-	f.sign("1.2.3", "v1.2.3", false, "memory-bridge")
+	f.attest("1.2.3", "v1.2.3", false, "memory-bridge")
 	f.requireToken = true
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -226,8 +196,7 @@ func TestAssetRedirectStripsPrivateCredential(t *testing.T) {
 
 type fixture struct {
 	t            *testing.T
-	keyring      *signing.Keyring
-	private      ed25519.PrivateKey
+	sigstore     *attesttest.Sigstore
 	releases     map[string]release
 	files        map[int64][]byte
 	requireToken bool
@@ -240,33 +209,21 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "")
-	public, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := signing.Key{ID: signing.KeyID(public), PublicKey: public, Repository: fixtureRepository, Status: signing.Active, IntroducedRevision: 1}
-	return &fixture{t: t, keyring: &signing.Keyring{Revision: 1, Keys: []signing.Key{key}},
-		private: private, releases: map[string]release{}, files: map[int64][]byte{}}
+	return &fixture{t: t, sigstore: attesttest.New(t, "sigstore"), commit: strings.Repeat("a", 40),
+		releases: map[string]release{}, files: map[int64][]byte{}}
 }
 
-func (f *fixture) sign(version, tag string, tested bool, packages ...string) {
+func (f *fixture) attest(version, tag string, tested bool, packages ...string) {
 	f.t.Helper()
-	f.signProduct(version, version, tag, tested, packages...)
+	f.attestProduct(version, version, tag, tested, packages...)
 }
 
-// signProduct publishes package version inside an independently versioned
+// attestProduct publishes package version inside an independently versioned
 // product release. Equal inputs give byte-identical package archives.
-func (f *fixture) signProduct(product, version, tag string, tested bool, packages ...string) {
+func (f *fixture) attestProduct(product, version, tag string, tested bool, packages ...string) {
 	f.t.Helper()
-	r := release{Tag: tag}
-	add := func(name string, data []byte) {
-		id := int64(len(f.files) + 1)
-		f.files[id] = data
-		r.Assets = append(r.Assets, asset{ID: id, Name: name})
-	}
-	public := f.private.Public().(ed25519.PublicKey)
-	root := manifest.ReleaseRoot{Schema: 1, Release: product, Repository: fixtureRepository, Tag: tag,
-		Commit: strings.Repeat("a", 40), Signature: &manifest.ReleaseSignature{Algorithm: "ed25519", KeyID: signing.KeyID(public), PolicyRevision: f.keyring.Revision}}
+	envelope := map[string][]byte{}
+	root := manifest.ReleaseRoot{Schema: 1, Release: product, Repository: fixtureRepository, Tag: tag, Commit: strings.Repeat("a", 40)}
 	for _, name := range packages {
 		pkg := manifest.PackageManifest{Schema: "motortown/package/v1", ID: name, Version: version, Engine: manifest.Engine{Game: "motortown"},
 			ManagedPaths: []manifest.ManagedPath{{Source: "contents", Target: name, Strategy: "directory"}}}
@@ -277,31 +234,79 @@ func (f *fixture) signProduct(product, version, tag string, tested bool, package
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		var compressed bytes.Buffer
-		writer := zip.NewWriter(&compressed)
-		entry, err := writer.Create("meta/mod.toml")
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		if _, err := entry.Write(data); err != nil {
-			f.t.Fatal(err)
-		}
-		if err := writer.Close(); err != nil {
-			f.t.Fatal(err)
-		}
-		filename := name + ".zip"
-		add(filename, compressed.Bytes())
-		root.Artifacts = append(root.Artifacts, manifest.ReleaseArtifact{PackageID: name, Asset: filename, Version: version,
-			ArchiveSize: int64(compressed.Len()), ArchiveSHA256: manifest.SHA256(compressed.Bytes()), ManifestPath: "meta/mod.toml",
+		archive := zipped(f.t, map[string][]byte{"meta/mod.toml": data})
+		envelope[name+".zip"] = archive
+		root.Artifacts = append(root.Artifacts, manifest.ReleaseArtifact{PackageID: name, Asset: name + ".zip", Version: version,
+			ArchiveSize: int64(len(archive)), ArchiveSHA256: manifest.SHA256(archive), ManifestPath: "meta/mod.toml",
 			PackageManifestSize: int64(len(data)), PackageManifestSHA256: manifest.SHA256(data)})
 	}
-	rootBytes, err := manifest.CanonicalRelease(root)
+	payload, err := manifest.CanonicalRelease(root)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	add(manifestAsset, rootBytes)
-	add(signatureAsset, ed25519.Sign(f.private, rootBytes))
-	f.releases[tag] = r
+	envelope[manifestAsset], envelope[fedrelease.AttestationName] = payload, f.sigstore.AttestManifest(payload)
+	id := int64(len(f.files) + 1)
+	f.files[id] = zipped(f.t, envelope)
+	f.releases[tag] = release{Tag: tag, Assets: []asset{{ID: id, Name: EnvelopeName}}}
+}
+
+func zipped(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	writer := zip.NewWriter(&data)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(files[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+// rewrite replaces one file inside a ZIP, or removes it if change returns nil.
+func rewrite(t *testing.T, archive []byte, name string, change func([]byte) []byte) []byte {
+	t.Helper()
+	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for _, member := range reader.File {
+		body, err := member.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files[member.Name], err = io.ReadAll(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if files[name] == nil {
+		t.Fatalf("no %s in the archive", name)
+	}
+	if files[name] = change(files[name]); files[name] == nil {
+		delete(files, name)
+	}
+	return zipped(t, files)
+}
+
+// change rewrites one file of a published envelope.
+func (f *fixture) change(tag, name string, change func([]byte) []byte) {
+	f.t.Helper()
+	id := f.releases[tag].Assets[0].ID
+	f.files[id] = rewrite(f.t, f.files[id], name, change)
+}
+
+func flip(data []byte) []byte { data[len(data)/2] ^= 0xff; return data }
+func drop([]byte) []byte      { return nil }
+
+func (f *fixture) trust() *attest.Verifier {
+	return attest.NewVerifier(attest.Roots{Override: f.sigstore.Root()})
 }
 
 func (f *fixture) client() *Client {
@@ -362,5 +367,5 @@ func (f *fixture) client() *Client {
 		}
 	}))
 	f.t.Cleanup(server.Close)
-	return &Client{APIBaseURL: server.URL, Keyring: f.keyring}
+	return &Client{APIBaseURL: server.URL, Trust: f.trust()}
 }

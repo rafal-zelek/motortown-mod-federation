@@ -20,7 +20,6 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
@@ -34,7 +33,7 @@ func releaseFixture(t *testing.T) (CreatorRelease, string) {
 	spec.Release.Tag = "v1.0.0"
 	spec.Release.Commit, spec.Release.SourceSnapshot = commit, commit
 	spec.Release.Repository = "example/mods"
-	spec.Bundle.VT, spec.Bundle.Sign = "off", "required"
+	spec.Bundle.VT = "off"
 	for _, name := range []string{"alpha", "beta"} {
 		root := filepath.Join(input, name)
 		if err := os.MkdirAll(root, 0755); err != nil {
@@ -77,55 +76,37 @@ func mustWrite(t *testing.T, path string, data []byte) {
 	}
 }
 
-func testKey(t *testing.T) (string, *signing.Keyring) {
-	t.Helper()
-	filename := filepath.Join(t.TempDir(), "test.seed")
-	seed := bytes.Repeat([]byte{0x42}, 32)
-	mustWrite(t, filename, seed)
-	public, err := signing.PublicKey(seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring := &signing.Keyring{Revision: 1, Keys: []signing.Key{{
-		ID: signing.KeyID(public), PublicKey: public, Repository: "https://github.com/example/mods",
-		Status: signing.Active, IntroducedRevision: 1,
-	}}}
-	return filename, keyring
-}
-
 func TestBundleAndVerifyMultiPackage(t *testing.T) {
 	spec, input := releaseFixture(t)
-	keyFile, keyring := testKey(t)
-	spec.Bundle.Sign = "required"
 	output := filepath.Join(input, "release")
 	extra := filepath.Join(input, "undeclared.zip")
 	mustWrite(t, extra, []byte("stray file"))
-	if _, err := Bundle(context.Background(), input, spec, BundleOptions{KeyFile: keyFile}); err == nil || !strings.Contains(err.Error(), "undeclared") {
+	if _, err := Bundle(context.Background(), input, spec, BundleOptions{}); err == nil || !strings.Contains(err.Error(), "undeclared") {
 		t.Fatalf("undeclared input: %v", err)
 	}
 	if err := os.Remove(extra); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Bundle(context.Background(), input, spec, BundleOptions{KeyFile: keyFile})
+	result, err := Bundle(context.Background(), input, spec, BundleOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.SignStatus != "signed" || result.VTStatus != "skipped_by_policy" {
+	if result.VTStatus != "skipped_by_policy" {
 		t.Fatalf("unexpected bundle statuses %+v", result)
 	}
-	verified, err := Verify(result.ReleaseRootPath, keyring)
+	verified, err := Verify(result.ReleaseRootPath)
 	if err != nil || len(verified.Packages) != 2 {
 		t.Fatalf("verify: %+v %v", verified, err)
 	}
-	if _, err := Diff(result.ReleaseRootPath, result.ReleaseRootPath, keyring); err != nil {
+	if _, err := Diff(result.ReleaseRootPath, result.ReleaseRootPath); err != nil {
 		t.Fatal(err)
 	}
 	archive := filepath.Join(output, "beta.zip")
 	mustWrite(t, archive, []byte("changed asset"))
-	if _, err := Verify(result.ReleaseRootPath, keyring); err == nil || !strings.Contains(err.Error(), "signed SHA-256") {
+	if _, err := Verify(result.ReleaseRootPath); err == nil || !strings.Contains(err.Error(), "differs from the SHA-256") {
 		t.Fatalf("changed archive accepted: %v", err)
 	}
-	if _, err := Diff(result.ReleaseRootPath, result.ReleaseRootPath, keyring); err == nil {
+	if _, err := Diff(result.ReleaseRootPath, result.ReleaseRootPath); err == nil {
 		t.Fatal("diff accepted changed asset")
 	}
 }
@@ -157,9 +138,8 @@ func TestValidateInconsistentPackageAndBreakingContract(t *testing.T) {
 	}
 }
 
-func TestPublisherFindingAckAndSign(t *testing.T) {
+func TestPublisherFindingAck(t *testing.T) {
 	spec, _ := releaseFixture(t)
-	keyFile, trust := testKey(t)
 	root, err := Validate(spec, BundleOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -186,10 +166,7 @@ func TestPublisherFindingAckAndSign(t *testing.T) {
 	if err := Ack(path, id, "likely_false_positive", "Synthetic detector fixture", []string{"source-review"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sign(path, spec, keyFile); err != nil {
-		t.Fatal(err)
-	}
-	built, err := Verify(result.ReleaseRootPath, trust)
+	built, err := Verify(result.ReleaseRootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,8 +175,10 @@ func TestPublisherFindingAckAndSign(t *testing.T) {
 		got.AuthorDisposition.Status != "acknowledged" || got.AuthorDisposition.ReviewedAt == "" {
 		t.Fatalf("invalid finding after ACK %+v", got)
 	}
-	if _, err := Diff(result.ReleaseRootPath, result.ReleaseRootPath, &signing.Keyring{}); err == nil {
-		t.Fatal("diff accepted an untrusted release")
+	// GitHub has attested the manifest now; a change would break that.
+	mustWrite(t, filepath.Join(path, AttestationName), []byte("{}"))
+	if err := Ack(path, id, "likely_false_positive", "Again", nil); err == nil || !strings.Contains(err.Error(), "already has an attestation") {
+		t.Fatalf("changed an attested release: %v", err)
 	}
 }
 
@@ -220,12 +199,11 @@ func TestReleaseAllowsAlternativePackageTargets(t *testing.T) {
 	}
 	alpha, _, _ = bytes.Cut(alpha, []byte("[dependencies]"))
 	mustWrite(t, spec.Artifacts[0].PackageManifest, alpha)
-	key, ring := testKey(t)
-	result, err := Bundle(context.Background(), input, spec, BundleOptions{KeyFile: key})
+	result, err := Bundle(context.Background(), input, spec, BundleOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified, err := Verify(result.ReleaseRootPath, ring)
+	verified, err := Verify(result.ReleaseRootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,19 +294,10 @@ func TestLookupOnlyAttestationRecordsUnknownWithoutUpload(t *testing.T) {
 					t.Fatalf("unexpected report %+v", record)
 				}
 			}
-			filename, trust := testKey(t)
-			key, err := os.ReadFile(filename)
-			if err != nil {
+			if err := writeRelease(dir, root); err != nil {
 				t.Fatal(err)
 			}
-			signature, err := sign(&root, spec, key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := writeRelease(dir, root, signature); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := Verify(result.ReleaseRootPath, trust); err != nil {
+			if _, err := Verify(result.ReleaseRootPath); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -336,7 +305,7 @@ func TestLookupOnlyAttestationRecordsUnknownWithoutUpload(t *testing.T) {
 }
 
 // A new package is unknown to VirusTotal, so bundle has to wait for the scan of
-// its own upload, or the signed release would say "not scanned".
+// its own upload, or the release would say "not scanned".
 func TestUploadedPackageIsReleasedWithItsScan(t *testing.T) {
 	uploaded := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -374,9 +343,9 @@ func TestUploadedPackageIsReleasedWithItsScan(t *testing.T) {
 	if _, err := verifyAssets(root, dir); err != nil {
 		t.Fatal(err)
 	}
-	report, err := SignedScan(root, root.Artifacts[0], func(name string, _ int64) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
+	report, err := PublishedScan(root, root.Artifacts[0], func(name string, _ int64) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
 	if err != nil || report == nil || !strings.HasPrefix(report.Summary(), "VirusTotal: 1 of 3 engines flags this package (scanned 2026-12-29) ") {
-		t.Fatalf("signed scan %+v, %v", report, err)
+		t.Fatalf("published scan %+v, %v", report, err)
 	}
 }
 

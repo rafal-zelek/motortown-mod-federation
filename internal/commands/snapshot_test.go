@@ -82,7 +82,7 @@ func TestAddCommitRetainsSelectorWhenLockRemoved(t *testing.T) {
 	snap.changedDigest = true
 	forgetVerification(t, project)
 	if err := svc.Install(t.Context(), project, true); err == nil || !strings.Contains(err.Error(), "differs from lock") {
-		t.Fatalf("changed signed digest must fail: %v", err)
+		t.Fatalf("changed digest must fail: %v", err)
 	}
 
 }

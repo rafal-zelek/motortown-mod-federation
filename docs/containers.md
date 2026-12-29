@@ -19,7 +19,7 @@ file.
 | `ghcr.io/rafal-zelek/motortown-mod-federation/mtmod` | mod authors' CI |
 
 Both are for `linux/amd64` and `linux/arm64`. The tag is the release, such as
-`v0.0.1-rc.3`. `latest` appears with the first release that is not a test release.
+`v0.0.1-rc.7`. `latest` appears with the first release that is not a test release.
 
 Pin by digest. The `IMAGES` file of each
 [release](https://github.com/rafal-zelek/motortown-mod-federation/releases) lists
@@ -35,19 +35,19 @@ The same command works for a downloaded archive: give the file name instead of
 
 ## Kubernetes
 
-1. Create `server.toml`, its lock file and `keyring.json` on a copy of the server,
+1. Create `server.toml` and its lock file on a copy of the server,
    as in [Install a mod](operators.md). Use `--file server.toml`. The copy must
    contain `MotorTownServer-Win64-Shipping.exe`, or the lock file will not fit.
 2. Set `target.root` in `server.toml` to where the game volume is mounted, here
    `/game`. The lock file does not contain the path, so it stays valid.
-3. Put the three files in a ConfigMap or volume and add this init container:
+3. Put the two files in a ConfigMap or volume and add this init container:
 
 ```yaml
 initContainers:
   - name: mtpm
     image: ghcr.io/rafal-zelek/motortown-mod-federation/mtpm@sha256:<digest>
     args: [install, --locked, --non-interactive, --file, /profile/server.toml,
-           --lockfile, /profile/server.lock, --keyring, /profile/keyring.json]
+           --lockfile, /profile/server.lock]
     securityContext:
       runAsUser: 1000 # the user the game server runs as
       runAsNonRoot: true
@@ -109,22 +109,25 @@ it and deploys both files, the container stops with an error.
 | Host | When |
 | --- | --- |
 | `github.com`, `*.githubusercontent.com` | downloading mods and, unless `MTMOD_UE4SS_ARCHIVE` names a local copy, UE4SS |
-| `api.github.com` | commands without `--locked`, private repositories, mods pinned to a commit |
+| `tuf-repo-cdn.sigstore.dev` | commands without `--locked`; they go on without it as long as they [know the keys](trust.md#when-githubs-signing-keys-change) |
+| `api.github.com` | commands without `--locked`, mods pinned to a commit |
 | `*.blob.core.windows.net` | mods pinned to a commit |
 | `www.virustotal.com` | only with a VirusTotal key |
 
 All over HTTPS. The image has no password store, so pass `MOTORTOWN_GITHUB_TOKEN`
 and `MOTORTOWN_VT_API_KEY` as environment variables if you need them.
 
-`install --locked` needs no GitHub token for public repositories. For `add`,
+`install --locked` needs no GitHub token, except for mods pinned to a commit. For `add`,
 `update` and `outdated`, set one if other programs share your network address:
 without a token, GitHub allows 60 API requests per hour for the whole address.
 
 ## Upgrading
 
-A lock file from an `mtpm` that did not ask for scans keeps working. An unscanned
-package in it counts as accepted, and `mtpm` prints a line about it until the lock
-file is refreshed.
+A container that only runs `--locked` never learns new Sigstore keys. If it stops with
+`is unknown to`, use a newer `mtpm` image. Or put
+`.mtpm/sigstore/trusted_root.json` from the copy of the server next to the other two
+files and add `--trusted-root, /profile/trusted_root.json` to `args`.
+[Why](trust.md#when-githubs-signing-keys-change)
 
 After changing the `mtpm` version, run `mtpm install` once with the new version and
 save the new lock file. Until then every start needs the network.

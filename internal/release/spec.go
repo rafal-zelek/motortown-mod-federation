@@ -17,20 +17,18 @@ import (
 
 const (
 	RootName      = "release-manifest.json"
-	SignatureName = "release-manifest.sig"
 	RegistryName  = "registry-entry.json"
 	ChecksumsName = "SHA256SUMS"
 	VTName        = "virustotal.attestation.json"
 	// AttestationName is the Sigstore bundle of GitHub's artifact attestation. It
 	// is made after the release and covers RootName, so neither RootName nor
-	// ChecksumsName can list it. A release may lack it.
+	// ChecksumsName can list it.
 	AttestationName = "release-manifest.sigstore.json"
 )
 
 type CreatorRelease struct {
 	previousArchives map[string]string
 	unchangedSince   *unchangedPackage
-	activeKeys       []string // trusted signing key IDs; nil without a keyring
 	productVersion   string
 	recipeMaterials  map[string]string
 	Schema           string `toml:"schema"`
@@ -41,11 +39,6 @@ type CreatorRelease struct {
 		Repository     string `toml:"repository"`
 		SourceSnapshot string `toml:"source_snapshot"`
 	} `toml:"release"`
-	Signing struct {
-		KeyID          string `toml:"key_id"`
-		Algorithm      string `toml:"algorithm"`
-		PolicyRevision uint64 `toml:"policy_revision"`
-	} `toml:"signing"`
 	Artifacts []ArtifactSpec `toml:"artifacts"`
 	Previous  string         `toml:"previous"`
 	Security  struct {
@@ -55,15 +48,13 @@ type CreatorRelease struct {
 	} `toml:"security"`
 	Bundle struct {
 		VT      string `toml:"vt"`
-		Sign    string `toml:"sign"`
 		Publish string `toml:"publish"`
 	} `toml:"bundle"`
 	Output struct {
-		Directory        string `toml:"directory"`
-		RegistryEntry    string `toml:"registry_entry"`
-		ReleaseManifest  string `toml:"release_manifest"`
-		ReleaseSignature string `toml:"release_signature"`
-		Checksums        string `toml:"checksums"`
+		Directory       string `toml:"directory"`
+		RegistryEntry   string `toml:"registry_entry"`
+		ReleaseManifest string `toml:"release_manifest"`
+		Checksums       string `toml:"checksums"`
 	} `toml:"output"`
 	base string
 }
@@ -171,23 +162,11 @@ func (spec *CreatorRelease) validate(output string) error {
 			return fmt.Errorf("release.commit %s differs from HEAD %s", spec.Release.Commit, head)
 		}
 	}
-	if spec.Signing.Algorithm != "" && spec.Signing.Algorithm != "ed25519" {
-		return fmt.Errorf("unsupported signing algorithm %q", spec.Signing.Algorithm)
-	}
-	if spec.Signing.PolicyRevision == 0 {
-		spec.Signing.PolicyRevision = 1
-	}
 	if spec.Bundle.VT == "" {
 		spec.Bundle.VT = "if-available"
 	}
-	if spec.Bundle.Sign == "" {
-		spec.Bundle.Sign = "if-key"
-	}
 	if !slices.Contains([]string{"off", "lookup-only", "if-available", "required"}, spec.Bundle.VT) {
 		return fmt.Errorf("invalid bundle.vt policy %q", spec.Bundle.VT)
-	}
-	if !slices.Contains([]string{"off", "if-key", "required"}, spec.Bundle.Sign) {
-		return fmt.Errorf("invalid bundle.sign policy %q", spec.Bundle.Sign)
 	}
 	if spec.Bundle.Publish != "" && spec.Bundle.Publish != "none" {
 		return fmt.Errorf("invalid bundle.publish policy %q; publish assets in CI", spec.Bundle.Publish)
@@ -195,7 +174,6 @@ func (spec *CreatorRelease) validate(output string) error {
 	configuredOutput := spec.OutputDirectory("", "")
 	outputFiles := map[string]string{
 		RootName:      spec.Output.ReleaseManifest,
-		SignatureName: spec.Output.ReleaseSignature,
 		RegistryName:  spec.Output.RegistryEntry,
 		ChecksumsName: spec.Output.Checksums,
 	}
@@ -247,48 +225,8 @@ func validateAsset(asset string) error {
 		return err
 	}
 	name := ownership.Fold(asset)
-	if strings.Contains(asset, "/") || name == ownership.Fold(RootName) || name == ownership.Fold(SignatureName) || name == ownership.Fold(RegistryName) || name == ownership.Fold(ChecksumsName) || name == ownership.Fold(AttestationName) {
+	if strings.Contains(asset, "/") || name == ownership.Fold(RootName) || name == ownership.Fold(RegistryName) || name == ownership.Fold(ChecksumsName) || name == ownership.Fold(AttestationName) {
 		return fmt.Errorf("invalid release asset name %q", asset)
-	}
-	return nil
-}
-
-func (spec CreatorRelease) separateSigningKey(filename string) error {
-	filename, err := signingKeyFile(filename)
-	if err != nil {
-		return err
-	}
-	if filename == "" {
-		return nil
-	}
-	keyInfo, err := os.Stat(filename)
-	if err != nil {
-		return err
-	}
-	sources := []string{spec.Security.SBOM, spec.Security.Provenance}
-	for _, scan := range spec.Security.ScanAttestations {
-		sources = append(sources, scan.Report)
-	}
-	for _, artifact := range spec.Artifacts {
-		if artifact.SourceRoot != "" {
-			inside, err := archive.Within(spec.resolve(artifact.SourceRoot), filename)
-			if err != nil {
-				return err
-			}
-			if inside {
-				return fmt.Errorf("signing key is inside a package source root")
-			}
-		}
-		sources = append(sources, artifact.Archive, artifact.PackageManifest)
-	}
-	for _, source := range sources {
-		if source == "" {
-			continue
-		}
-		info, err := os.Stat(spec.resolve(source))
-		if err == nil && os.SameFile(info, keyInfo) {
-			return fmt.Errorf("signing key is configured as a release input")
-		}
 	}
 	return nil
 }

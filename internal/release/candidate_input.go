@@ -57,7 +57,7 @@ func ExtractCandidateInput(directory string, verified Verified, packagePath, pac
 		if !match || name == "" {
 			continue
 		}
-		// This signed member is generated from the release identity. The
+		// This member is generated from the release identity. The
 		// next channel generates its own descriptor for the new version.
 		if name == runtimeDescriptor {
 			continue

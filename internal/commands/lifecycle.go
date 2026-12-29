@@ -59,19 +59,12 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if err != nil {
 			return err
 		}
-		if s.TrustRevision < state.TrustRevision {
-			return fmt.Errorf("trust policy revision %d is below revision %d already used on this target", s.TrustRevision, state.TrustRevision)
+		s.useRoot(p, !locked, locked)
+		if locked && p.oldLock != nil {
+			return p.oldLock
 		}
 		if locked && edit == nil && p.lockBytes != nil {
 			if done, err := s.keepCurrent(p, tx, index, state); done || err != nil {
-				return err
-			}
-		}
-		// Recorded before the releases are checked: a policy that revokes a key
-		// must hold even when it makes this install fail.
-		if s.TrustRevision > state.TrustRevision {
-			state.TrustRevision = s.TrustRevision
-			if err := saveState(p, state); err != nil {
 				return err
 			}
 		}
@@ -86,6 +79,12 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		defer cleanup()
 		if err != nil {
 			return err
+		}
+		for _, origin := range resolved.origins {
+			s.printf("%s\n", origin)
+		}
+		if s.Trust != nil && s.Trust.Warning() != "" {
+			s.printf("WARNING: %s\n", s.Trust.Warning())
 		}
 		updated, warnings, err := tx.Prepare(resolved.packages, removed(index, resolved.lock), index)
 		for _, warning := range warnings {
@@ -262,7 +261,7 @@ func removed(index ownership.Index, lock manifest.Lock) []string {
 
 func (s Service) Add(ctx context.Context, path string, source resolver.SourceSelector, over Overrides) error {
 	if s.Source == nil {
-		return errors.New("trusted release source is required")
+		return errNoSource
 	}
 	return s.apply(ctx, path, false, func(p *profile) (*github.Resolved, error) {
 		release, err := s.Source.Resolve(ctx, source, proposedRuntimeTarget(p.project.Target))
@@ -271,9 +270,6 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 		}
 		if p.project.Dependencies == nil {
 			p.project.Dependencies = make(map[string]manifest.Dependency)
-		}
-		for _, warning := range release.Warnings {
-			s.printf("WARNING: %s\n", warning)
 		}
 		commit := ""
 		if resolver.IsCommit(source.Selector) {
@@ -324,6 +320,7 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 	if err != nil {
 		return nil, err
 	}
+	s.useRoot(&p, false, false)
 	var notices []UpdateNotice
 	for _, id := range slices.Sorted(maps.Keys(p.project.Dependencies)) {
 		dep := p.project.Dependencies[id]
@@ -332,14 +329,11 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 			repo = resolver.RepositoryName(p.project.Source.Repository)
 		}
 		if s.Source == nil {
-			return nil, errors.New("trusted release source is required")
+			return nil, errNoSource
 		}
 		release, err := s.Source.Resolve(ctx, selector(repo, id, dep.PackagePath, resolver.Latest), proposedRuntimeTarget(p.project.Target))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", id, err)
-		}
-		for _, warning := range release.Warnings {
-			s.printf("WARNING: %s\n", warning)
 		}
 		latest := release.Package.Version
 		err = release.Close()
@@ -380,8 +374,7 @@ func (s Service) Uninstall(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
-		// Nothing is installed now, whatever the profile and lock still say. The
-		// trust revision stays.
+		// Nothing is installed now, whatever the profile and lock still say.
 		state, err := loadState(p)
 		if err != nil {
 			return err
@@ -435,6 +428,10 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 	if err != nil {
 		return err
 	}
+	if locked && p.oldLock != nil {
+		return p.oldLock
+	}
+	s.useRoot(&p, false, locked)
 	resolved, cleanup, err := s.resolve(ctx, &p, locked, nil, findingsOnly, false)
 	defer cleanup()
 	if err != nil {

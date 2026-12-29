@@ -134,6 +134,6 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 		os.Remove(*filename)
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Created %s. Put finished files in dist/ and run mtmod bundle ./dist with a signing key, or add --unsigned for a local trial.\n", *filename)
+	_, err = fmt.Fprintf(out, "Created %s. Put finished files in dist/ and run mtmod bundle ./dist.\n", *filename)
 	return err
 }

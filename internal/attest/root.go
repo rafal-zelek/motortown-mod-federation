@@ -54,17 +54,34 @@ type rootVersion struct {
 // Roots finds the Sigstore trusted root of one installation.
 type Roots struct {
 	// Dir is where the last verified root is stored, such as .mtpm/sigstore.
+	// Empty means that nothing is stored.
 	Dir string
+	// ReadOnly uses the root in Dir, but does not store a newer one there.
+	ReadOnly bool
 	// Override is the path of a root to use instead of all others. It disables
 	// the refresh.
 	Override string
 	// Offline forbids network access, as in install --locked.
 	Offline bool
 
-	// Tests replace these; the zero value means Sigstore's public instance.
-	mirror   string
-	tufRoot  []byte
-	embedded *snapshot
+	// Source replaces Sigstore's public instance in tests.
+	Source *Source
+}
+
+// Source is a TUF repository and what the binary knows of it.
+type Source struct {
+	Mirror   string
+	TUFRoot  []byte
+	Embedded []byte
+	Version  int64
+}
+
+func (r Roots) source() (Source, error) {
+	if r.Source != nil {
+		return *r.Source, nil
+	}
+	embedded, err := checkedSnapshot(embeddedRoot, embeddedVersion)
+	return Source{Mirror: tuf.DefaultMirror, TUFRoot: tuf.DefaultRoot(), Embedded: embedded.data, Version: embedded.version}, err
 }
 
 type snapshot struct {
@@ -86,7 +103,8 @@ type TrustedRoot struct {
 
 // Open returns the newest of the stored and the embedded trusted root. Unless
 // Offline is set, it first refreshes the stored one from Sigstore's TUF
-// repository. A failed refresh is not an error; see TrustedRoot.Notice.
+// repository. A failed refresh is not an error: what the last known root covers
+// still verifies, and Verify names the refresh if it does not.
 func (r Roots) Open(ctx context.Context) (*TrustedRoot, error) {
 	if r.Override != "" {
 		data, err := readRootFile(r.Override)
@@ -99,29 +117,26 @@ func (r Roots) Open(ctx context.Context) (*TrustedRoot, error) {
 		}
 		return &TrustedRoot{material: material, skipped: skipped, override: r.Override}, nil
 	}
-	if r.mirror == "" {
-		r.mirror = tuf.DefaultMirror
-	}
-	if r.tufRoot == nil {
-		r.tufRoot = tuf.DefaultRoot()
-	}
-	mirror, err := url.Parse(r.mirror)
+	source, err := r.source()
 	if err != nil {
 		return nil, err
 	}
-	best, err := r.embeddedSnapshot()
+	mirror, err := url.Parse(source.Mirror)
 	if err != nil {
 		return nil, err
 	}
+	best := snapshot{data: source.Embedded, version: source.Version}
 	if stored, err := r.stored(); err == nil && stored.version >= best.version {
 		best = stored
 	}
 	result := &TrustedRoot{offline: r.Offline, host: mirror.Hostname()}
 	if !r.Offline {
-		fresh, err := r.refresh(ctx, best.version)
+		fresh, err := source.refresh(ctx, best.version)
 		if err == nil {
 			best = fresh
-			result.storeErr = r.store(fresh)
+			if r.Dir != "" && !r.ReadOnly {
+				result.storeErr = r.store(fresh)
+			}
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -133,24 +148,6 @@ func (r Roots) Open(ctx context.Context) (*TrustedRoot, error) {
 		return nil, fmt.Errorf("sigstore trusted root: %w", err)
 	}
 	return result, nil
-}
-
-// Notice is one line for the user if the refresh failed, or empty.
-func (t *TrustedRoot) Notice() string {
-	if t.storeErr != nil {
-		return fmt.Sprintf("Could not keep the refreshed Sigstore trusted root for later offline use: %v", t.storeErr)
-	}
-	if t.refreshErr == nil {
-		return ""
-	}
-	return fmt.Sprintf("Could not refresh the Sigstore trusted root from %s; using the last known one: %v", t.host, t.refreshErr)
-}
-
-func (r Roots) embeddedSnapshot() (snapshot, error) {
-	if r.embedded != nil {
-		return *r.embedded, nil
-	}
-	return checkedSnapshot(embeddedRoot, embeddedVersion)
 }
 
 func checkedSnapshot(data, versionData []byte) (snapshot, error) {
@@ -168,6 +165,9 @@ func checkedSnapshot(data, versionData []byte) (snapshot, error) {
 // expires within days, but that limits only what a refresh accepts, never the
 // use of this file.
 func (r Roots) stored() (snapshot, error) {
+	if r.Dir == "" {
+		return snapshot{}, fs.ErrNotExist
+	}
 	data, err := readRootFile(filepath.Join(r.Dir, rootTarget))
 	if err != nil {
 		return snapshot{}, err
@@ -210,7 +210,7 @@ func (r Roots) store(s snapshot) error {
 // TUF root in the binary and follows every rotation since, so an expired TUF
 // root in an old binary still works. TUF metadata is not kept between runs;
 // minimum takes over its protection against a rollback.
-func (r Roots) refresh(ctx context.Context, minimum int64) (snapshot, error) {
+func (s Source) refresh(ctx context.Context, minimum int64) (snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
 	cache, err := os.MkdirTemp("", "mtpm-tuf-*")
@@ -219,7 +219,7 @@ func (r Roots) refresh(ctx context.Context, minimum int64) (snapshot, error) {
 	}
 	defer os.RemoveAll(cache)
 	client, err := tuf.New(&tuf.Options{
-		Root: r.tufRoot, RepositoryBaseURL: r.mirror, CachePath: cache, Fetcher: newFetcher(ctx),
+		Root: s.TUFRoot, RepositoryBaseURL: s.Mirror, CachePath: cache, Fetcher: newFetcher(ctx),
 	})
 	if err != nil {
 		return snapshot{}, err
@@ -229,7 +229,7 @@ func (r Roots) refresh(ctx context.Context, minimum int64) (snapshot, error) {
 		return snapshot{}, err
 	}
 	// The client writes targets.json only after it has verified it.
-	raw, err := os.ReadFile(filepath.Join(cache, tuf.URLToPath(r.mirror), "targets.json"))
+	raw, err := os.ReadFile(filepath.Join(cache, tuf.URLToPath(s.Mirror), "targets.json"))
 	if err != nil {
 		return snapshot{}, err
 	}

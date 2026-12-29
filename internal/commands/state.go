@@ -11,9 +11,6 @@ import (
 // targetState lives beside the ownership index in its own file, which older
 // mtpm versions ignore.
 type targetState struct {
-	// TrustRevision is the highest policy revision used on this target. It only
-	// rises, so that an older keyring cannot bring a revoked key back.
-	TrustRevision uint64 `json:"trust_revision,omitempty"`
 	// Verified records what the last successful install was checked with. An
 	// unchanged locked install needs it to skip the network.
 	Verified *verification `json:"verified,omitempty"`
@@ -22,9 +19,8 @@ type targetState struct {
 // verification identifies the inputs of an install that the desired file and
 // the lock do not cover.
 type verification struct {
-	Installer     string `json:"installer"`
-	TrustRevision uint64 `json:"trust_revision"`
-	Strict        bool   `json:"strict,omitempty"`
+	Installer string `json:"installer"`
+	Strict    bool   `json:"strict,omitempty"`
 }
 
 func statePath(p *profile) string {

@@ -43,7 +43,7 @@ func TestResolveGraph(t *testing.T) {
 	}
 }
 
-func TestResolveGraphUsesSignedDependencySourcePath(t *testing.T) {
+func TestResolveGraphUsesDependencySourcePath(t *testing.T) {
 	request := DependencyRequest{ID: "frontend", Version: "1.0.0", Source: "first/repository"}
 	order, err := ResolveGraph([]DependencyRequest{request}, func(next DependencyRequest) (manifest.PackageManifest, string, error) {
 		pkg := manifest.PackageManifest{ID: next.ID, Version: next.Version}

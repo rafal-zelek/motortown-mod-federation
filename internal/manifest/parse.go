@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -148,7 +149,41 @@ func ParseProject(data []byte) (Project, error) {
 	return project, nil
 }
 
+// ErrOldLock marks a lock from the time when authors signed releases with their
+// own keys. It says nothing about who attested a release.
+var ErrOldLock = errors.New("written by an older mtpm, before GitHub attestations. Run mtpm install once without --locked and keep the new lock file")
+
+func signedWithAuthorKeys(data []byte) bool {
+	var old struct {
+		Policy  any `toml:"trust_policy_revision"`
+		Package []struct {
+			Key any `toml:"signature_key"`
+		} `toml:"package"`
+	}
+	if toml.Unmarshal(data, &old) != nil {
+		return false
+	}
+	if old.Policy != nil {
+		return true
+	}
+	for _, pkg := range old.Package {
+		if pkg.Key != nil {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	repositoryID   = regexp.MustCompile(`^[1-9][0-9]*$`)
+	signerWorkflow = regexp.MustCompile(`^[^@\s]+/\.github/workflows/[^@\s]+@refs/tags/\S+$`)
+	commitSHA      = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
 func ParseLock(data []byte) (Lock, error) {
+	if signedWithAuthorKeys(data) {
+		return Lock{}, ErrOldLock
+	}
 	if err := rejectRuntimeKey(data, "flavor", "motortown.lock: runtime.flavor is no longer supported; delete the lockfile and run install without --locked"); err != nil {
 		return Lock{}, err
 	}
@@ -186,8 +221,14 @@ func ParseLock(data []byte) (Lock, error) {
 		if err := validateRepository(p.Source); err != nil {
 			return lock, fmt.Errorf("%s.source: %w", field, err)
 		}
-		if p.SignatureKey == "" {
-			return lock, fmt.Errorf("%s.signature_key: expected key ID", field)
+		if !repositoryID.MatchString(p.SourceRepositoryID) {
+			return lock, fmt.Errorf("%s.source_repository_id: expected GitHub's repository ID", field)
+		}
+		if !signerWorkflow.MatchString(p.SignerWorkflow) {
+			return lock, fmt.Errorf("%s.signer_workflow: expected owner/repository/.github/workflows/file@refs/tags/tag", field)
+		}
+		if !commitSHA.MatchString(p.SignerDigest) {
+			return lock, fmt.Errorf("%s.signer_digest: expected a full commit SHA", field)
 		}
 		if err := ValidateExactVersion(p.Version); err != nil {
 			return lock, fmt.Errorf("%s.version: %w", field, err)
@@ -208,7 +249,7 @@ func ParseLock(data []byte) (Lock, error) {
 			return lock, fmt.Errorf("%s.url: expected an HTTPS GitHub release asset", field)
 		}
 		repo, releaseAsset, _ := strings.Cut(strings.TrimPrefix(parsed.Path, "/"), "/releases/download/")
-		validRelease := strings.EqualFold(repo, repositoryName(p.Source)) && (releaseAsset == p.Release+"/"+p.Asset || releaseAsset == p.Release+"/mtmod-federation.zip")
+		validRelease := strings.EqualFold(repo, repositoryName(p.Source)) && releaseAsset == p.Release+"/mtmod-federation.zip"
 		actionRepo, artifactID, actionURL := strings.Cut(strings.TrimPrefix(parsed.Path, "/"), "/actions/artifacts/")
 		validSnapshot := actionURL && strings.EqualFold(actionRepo, repositoryName(p.Source)) && regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(artifactID) && regexp.MustCompile(`^ci-[0-9a-f]{40}$`).MatchString(p.Release)
 		if !validRelease && !validSnapshot {

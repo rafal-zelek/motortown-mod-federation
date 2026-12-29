@@ -1,9 +1,6 @@
 package github
 
 import (
-	"archive/zip"
-	"bytes"
-	"crypto/ed25519"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,10 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
 const (
@@ -127,18 +123,14 @@ func newPublishHistory(t *testing.T) (*publishHistory, *Client) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	return h, &Client{APIBaseURL: server.URL, Keyring: h.keyring}
+	return h, &Client{APIBaseURL: server.URL, Trust: h.trust()}
 }
 
-// bundle builds a signed release offline, without any previous-release check,
+// bundle builds an attested release offline, without any previous-release check,
 // and prepares the existing empty GitHub Release that will carry it.
 func (h *publishHistory) bundle(t *testing.T, version, tag, loaderRange, payload string) string {
 	t.Helper()
 	work, err := os.MkdirTemp(h.work, "bundle-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ring, err := json.Marshal(h.keyring)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,25 +141,24 @@ func (h *publishHistory) bundle(t *testing.T, version, tag, loaderRange, payload
 	recipe := strings.Replace(baselineRecipe, "[[packages.manifest.managed_paths]]",
 		"[packages.manifest.engine]\nmod_loader = \""+loaderRange+"\"\n[[packages.manifest.managed_paths]]", 1)
 	for name, data := range map[string][]byte{
-		"dist/file.txt": []byte(payload), "trusted.json": ring,
-		"creator-release.toml": []byte(recipe), "seed": h.private.Seed(),
+		"dist/file.txt": []byte(payload), "creator-release.toml": []byte(recipe),
 	} {
 		if err := os.WriteFile(filepath.Join(work, name), data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	key := filepath.Join(work, "seed")
 	spec, cleanup, err := fedrelease.LoadCreatorRecipe(filepath.Join(work, "creator-release.toml"), input, fedrelease.RecipeOptions{
-		Version: version, Tag: tag, Commit: h.commit, KeyFile: key,
+		Version: version, Tag: tag, Commit: h.commit,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	directory := filepath.Join(work, "release")
-	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory, KeyFile: key}); err != nil {
+	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory}); err != nil {
 		t.Fatal(err)
 	}
+	h.sigstore.AttestRelease(directory)
 	for _, existing := range h.tags {
 		if existing == tag {
 			return directory
@@ -225,22 +216,22 @@ func TestPublishFailsClosedWithoutVerifiedPredecessor(t *testing.T) {
 	h.files[1001] = []byte("not a ZIP")
 	h.reject(t, c, next, "baseline mods-v1.10.0")
 	h.files[1001] = envelope
-	// Authentic bytes from a publisher that is not trusted here.
+	// Attested by a Sigstore that is not trusted here.
 	foreign := newFixture(t)
 	other := *c
-	other.Keyring = foreign.keyring
-	if err := c.checkPublishedHistory(t.Context(), "fixture-token", h.verified(t, next, c), ""); err != nil {
+	other.Trust = foreign.trust()
+	if err := c.checkPublishedHistory(t.Context(), "fixture-token", h.verified(t, next), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := other.checkPublishedHistory(t.Context(), "fixture-token", h.verified(t, next, c), ""); err == nil {
-		t.Fatal("accepted a predecessor with an untrusted signature")
+	if err := other.checkPublishedHistory(t.Context(), "fixture-token", h.verified(t, next), ""); err == nil {
+		t.Fatal("accepted a predecessor with an untrusted attestation")
 	}
 	h.publish(t, c, next)
 }
 
-func (h *publishHistory) verified(t *testing.T, directory string, c *Client) fedrelease.Verified {
+func (h *publishHistory) verified(t *testing.T, directory string) fedrelease.Verified {
 	t.Helper()
-	result, err := fedrelease.Verify(filepath.Join(directory, fedrelease.RootName), c.Keyring)
+	result, err := fedrelease.Verify(filepath.Join(directory, fedrelease.RootName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,117 +270,12 @@ func TestPublishRejectsChangedBytesUnderPublishedVersion(t *testing.T) {
 	}
 }
 
-func TestPublishIgnoresUnsignedPrereleaseFlag(t *testing.T) {
+func TestPublishIgnoresPrereleaseFlag(t *testing.T) {
 	h, c := newPublishHistory(t)
 	h.publish(t, c, h.bundle(t, "1.10.0", "mods-v1.10.0", historyOldLoader, "one"))
-	// Anyone with write access can flip this flag; the signed root says stable.
+	// Anyone with write access can flip this flag; the attested manifest says stable.
 	h.flagged = map[string]bool{"mods-v1.10.0": true}
 	h.reject(t, c, h.bundle(t, "1.9.0", "mods-v1.9.0", historyNarrow, "two"), "predates published stable package")
-}
-
-// rotate introduces a second active key, which signs all later bundles.
-func (h *publishHistory) rotate(t *testing.T) {
-	t.Helper()
-	public, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.private = private
-	h.keyring.Revision++
-	h.keyring.Keys = append(h.keyring.Keys, signing.Key{ID: signing.KeyID(public), PublicKey: public,
-		Repository: fixtureRepository, Status: signing.Active, IntroducedRevision: h.keyring.Revision})
-}
-
-func TestPublishAcrossKeyRotation(t *testing.T) {
-	expired := time.Now().Add(-time.Hour)
-	for name, retire := range map[string]func(*signing.Key){
-		"revoked": func(key *signing.Key) { key.Status = signing.Revoked },
-		"expired": func(key *signing.Key) { key.NotAfter = &expired },
-	} {
-		t.Run(name, func(t *testing.T) {
-			h, c := newPublishHistory(t)
-			h.publish(t, c, h.bundle(t, "1.10.0", "mods-v1.10.0", historyOldLoader, "one"))
-			h.rotate(t)
-			// Both keys are active: the supplied one signs, the old contract applies.
-			h.reject(t, c, h.bundle(t, "1.10.1", "mods-v1.10.1", historyNarrow, "two"), "requires version 2.0.0")
-			next := h.bundle(t, "1.11.0", "mods-v1.11.0", historyOldLoader, "two")
-			if got := h.verified(t, next, c).Root.Signature.KeyID; got != h.keyring.Keys[1].ID {
-				t.Fatalf("signed with %s", got)
-			}
-
-			retire(&h.keyring.Keys[0])
-			h.keyring.Revision++
-			t.Setenv("MOTORTOWN_GITHUB_TOKEN", "fixture-token")
-			// Without a valid predecessor there is no contract baseline, but the
-			// retired release still bounds versions and witnesses its bytes.
-			h.reject(t, c, h.bundle(t, "1.9.0", "mods-v1.9.0", historyOldLoader, "two"), "predates published stable package 1.10.0")
-			h.reject(t, c, h.bundle(t, "1.10.0", "rebuild", historyOldLoader, "changed"), "different bytes")
-			for version, want := range map[string]string{"1.9.0": "predates", "1.10.0-rc.1": "predates", "1.11.0": ""} {
-				tag, err := c.FetchPackageBaseline(t.Context(), fixtureRepository, version, "test.core", "core", filepath.Join(t.TempDir(), "baseline"))
-				if tag != "" || (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
-					t.Fatalf("package baseline for %s = %q, %v", version, tag, err)
-				}
-			}
-			baseline := filepath.Join(t.TempDir(), "baseline")
-			if tag, err := c.FetchBaseline(t.Context(), fixtureRepository, "mods-v", "1.11.0", baseline); err != nil || tag != "" {
-				t.Fatalf("baseline = %q, %v", tag, err)
-			}
-			h.publish(t, c, next)
-			// The next contract baseline is the newest validly signed release.
-			h.reject(t, c, h.bundle(t, "1.12.0", "mods-v1.12.0", historyNarrow, "three"), "requires version 2.0.0")
-			if tag, err := c.FetchBaseline(t.Context(), fixtureRepository, "mods-v", "1.12.0", baseline); err != nil || tag != "mods-v1.11.0" {
-				t.Fatalf("baseline = %q, %v", tag, err)
-			}
-			h.publish(t, c, h.bundle(t, "1.12.0", "mods-v1.12.0", historyOldLoader, "three"))
-		})
-	}
-}
-
-func TestPublishRejectsRetiredKeyAndUnknownPredecessor(t *testing.T) {
-	h, c := newPublishHistory(t)
-	h.publish(t, c, h.bundle(t, "1.10.0", "mods-v1.10.0", historyOldLoader, "one"))
-	old := h.bundle(t, "1.11.0", "mods-v1.11.0", historyOldLoader, "two")
-	h.rotate(t)
-	h.keyring.Keys[0].Status = signing.Revoked
-	// The tolerance covers history only, never the release being published.
-	h.reject(t, c, old, "release signing key is revoked")
-	next := h.bundle(t, "1.12.0", "mods-v1.12.0", historyOldLoader, "three")
-	// An invalid signature under the revoked key is not a witness of anything.
-	envelope := h.files[1001]
-	h.files[1001] = replaceSignature(t, envelope)
-	h.reject(t, c, next, "signature verification failed")
-	h.files[1001] = envelope
-	h.keyring.Keys = h.keyring.Keys[1:]
-	h.reject(t, c, next, "unknown signing key")
-}
-
-func replaceSignature(t *testing.T, envelope []byte) []byte {
-	t.Helper()
-	source, err := zip.NewReader(bytes.NewReader(envelope), int64(len(envelope)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var output bytes.Buffer
-	writer := zip.NewWriter(&output)
-	for _, member := range source.File {
-		if member.Name != signatureAsset {
-			if err := writer.Copy(member); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		file, err := writer.CreateHeader(&zip.FileHeader{Name: member.Name, Method: zip.Store})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := file.Write(make([]byte, ed25519.SignatureSize)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return output.Bytes()
 }
 
 func TestPackageBaselineIgnoresTagNaming(t *testing.T) {
@@ -408,10 +294,10 @@ func TestPackageBaselineIgnoresTagNaming(t *testing.T) {
 	}
 }
 
-// compete makes another signed release appear once the candidate is uploaded.
+// compete makes another release appear once the candidate is uploaded.
 func (h *publishHistory) compete(t *testing.T, c *Client, directory string) {
 	t.Helper()
-	root := h.verified(t, directory, c).Root
+	root := h.verified(t, directory).Root
 	file, _, err := createEnvelope(directory, root)
 	if err != nil {
 		t.Fatal(err)
@@ -460,7 +346,7 @@ func TestPublishReportsConflictOnSharedRelease(t *testing.T) {
 	}
 }
 
-// tags of the federation- namespace are signed releases even before their
+// Tags of the federation- namespace are package releases even before their
 // assets exist, so the default publish mode must be able to fill an empty one.
 func TestPublishFillsEmptyFederationRelease(t *testing.T) {
 	h, c := newPublishHistory(t)
@@ -477,7 +363,7 @@ func TestPublishFillsEmptyFederationRelease(t *testing.T) {
 	if result := h.publish(t, c, next); result.Status != "published" || h.uploads != 2 {
 		t.Fatalf("shared release: %+v, uploads %d", result, h.uploads)
 	}
-	// Signed history is still enforced, and so is the envelope already there.
+	// The history is still enforced, and so is the envelope already there.
 	h.reject(t, c, h.bundle(t, "1.12.0", "federation-v1.12.0", historyNarrow, "three"), "requires version 2.0.0")
 	h.reject(t, c, h.bundle(t, "1.11.0", "federation-v1.11.0", historyOldLoader, "changed"), "different bytes")
 
@@ -496,39 +382,36 @@ func TestPublishFillsEmptyFederationRelease(t *testing.T) {
 	}
 }
 
-func TestPublishFailsClosedOnUnreadableSignedAssets(t *testing.T) {
-	for name, assets := range map[string][]asset{
-		"root only":      {{ID: 700, Name: manifestAsset}},
-		"signature only": {{ID: 701, Name: signatureAsset}},
-		"invalid pair":   {{ID: 700, Name: manifestAsset}, {ID: 701, Name: signatureAsset}},
-		"envelope":       {{ID: 700, Name: EnvelopeName}},
+func TestPublishFailsClosedOnUnreadablePredecessor(t *testing.T) {
+	for name, change := range map[string]struct {
+		want  string
+		apply func(*testing.T, []byte) []byte
+	}{
+		"broken envelope": {"invalid Federation envelope", func(*testing.T, []byte) []byte { return []byte("not a ZIP") }},
+		"no attestation": {"no GitHub attestation", func(t *testing.T, data []byte) []byte {
+			return rewrite(t, data, fedrelease.AttestationName, drop)
+		}},
+		"foreign attestation": {"unknown to the trusted root", func(t *testing.T, data []byte) []byte {
+			var payload []byte
+			rewrite(t, data, fedrelease.RootName, func(data []byte) []byte { payload = data; return data })
+			return rewrite(t, data, fedrelease.AttestationName, func([]byte) []byte { return attesttest.New(t, "other").AttestManifest(payload) })
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, own := range []bool{false, true} {
-				// A broken envelope on the target is a different envelope,
-				// which the comparison with the candidate rejects.
-				if own && name == "envelope" {
-					continue
-				}
-				h, c := newPublishHistory(t)
-				h.files[700], h.files[701] = []byte("not a root"), make([]byte, ed25519.SignatureSize)
-				next := h.bundle(t, "1.11.0", "federation-v1.11.0", historyOldLoader, "two")
-				broken := "federation-v1.11.0"
-				if !own {
-					broken = "federation-v1.0.0"
-					h.tags = append(h.tags, broken)
-				}
-				h.assets[broken] = assets
-				h.reject(t, c, next, "baseline "+broken)
-			}
+			h, c := newPublishHistory(t)
+			h.publish(t, c, h.bundle(t, "1.10.0", "mods-v1.10.0", historyOldLoader, "one"))
+			next := h.bundle(t, "1.11.0", "mods-v1.11.0", historyOldLoader, "two")
+			h.files[1001] = change.apply(t, h.files[1001])
+			h.reject(t, c, next, change.want)
+			h.reject(t, c, next, "mods-v1.10.0")
 		})
 	}
 }
 
-func TestFetchBaselineIgnoresUnsignedPrereleaseFlag(t *testing.T) {
+func TestFetchBaselineIgnoresPrereleaseFlag(t *testing.T) {
 	h, c := newPublishHistory(t)
 	h.publish(t, c, h.bundle(t, "1.10.0", "mods-v1.10.0", historyOldLoader, "one"))
-	// Anyone with write access can flip this flag; the signed root says stable.
+	// Anyone with write access can flip this flag; the attested manifest says stable.
 	h.flagged = map[string]bool{"mods-v1.10.0": true}
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "fixture-token")
 	baseline := filepath.Join(t.TempDir(), "baseline")

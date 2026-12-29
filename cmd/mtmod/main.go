@@ -13,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
 )
@@ -162,7 +164,7 @@ func packageCommand(command string, args []string, out, stderr io.Writer) error 
 	}
 }
 
-type recipeBaselineFetcher func(ctx context.Context, filename, version, keyringPath, output string) (string, error)
+type recipeBaselineFetcher func(ctx context.Context, filename, version, output string, trust *attest.Verifier) (string, error)
 
 func bundleCommand(ctx context.Context, args []string, out, stderr io.Writer) error {
 	return bundleWithBaseline(ctx, args, out, stderr, fetchRecipeBaseline)
@@ -174,9 +176,8 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 	filename := flags.String("file", "creator-release.toml", "creator release spec")
 	output := flags.String("output", "", "release output directory")
 	previous := flags.String("previous", "", "previous package manifest")
-	key := flags.String("key-file", "", "external Ed25519 signing key")
-	recipe := recipeFlagsWithPrevious(flags, "previous signed release directory, or auto for GitHub discovery (use ./auto for a directory named auto)")
-	unsigned := flags.Bool("unsigned", false, "bundle without signing; without it a signing key is required")
+	trust := trustFlag(flags)
+	recipe := recipeFlagsWithPrevious(flags, "previous release directory, or auto for GitHub discovery (use ./auto for a directory named auto)")
 	flags.BoolVar(&recipe.Snapshot, "snapshot", false, "derive snapshot version and tag from the source commit")
 	fromCandidate := flags.String("from-candidate", "", "verified published RC tag supplying the exact build inputs")
 	positional, err := parse(flags, args)
@@ -184,14 +185,13 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 		return err
 	}
 	if (len(positional) != 1 && *fromCandidate == "") || (len(positional) != 0 && *fromCandidate != "") {
-		return fmt.Errorf("usage: mtmod bundle [DIR | --from-candidate RC_TAG] [--file SPEC] [--output DIR] [--previous-release auto|DIR] [--unsigned]")
+		return fmt.Errorf("usage: mtmod bundle [DIR | --from-candidate RC_TAG] [--file SPEC] [--output DIR] [--previous-release auto|DIR]")
 	}
 	input := ""
 	if len(positional) == 1 {
 		input = positional[0]
 	}
-	options := release.BundleOptions{OutputDir: *output, Previous: *previous, KeyFile: *key, Unsigned: *unsigned}
-	recipe.KeyFile = *key
+	options := release.BundleOptions{OutputDir: *output, Previous: *previous}
 	recipe.OutputDir = *output
 	if err := resolveBundleChannel(*filename, recipe); err != nil {
 		return err
@@ -203,7 +203,7 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 		if *output == "" {
 			return fmt.Errorf("--from-candidate requires --output DIR outside the temporary candidate input")
 		}
-		candidateInput, cleanupCandidate, err := fetchCandidateInput(ctx, *filename, *fromCandidate, recipe)
+		candidateInput, cleanupCandidate, err := fetchCandidateInput(ctx, *filename, *fromCandidate, recipe, &github.Client{Trust: trust()})
 		if err != nil {
 			return err
 		}
@@ -220,7 +220,7 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 		}
 		defer os.RemoveAll(temp)
 		baseline := filepath.Join(temp, "release")
-		tag, err := fetch(ctx, *filename, recipe.Version, recipe.Keyring, baseline)
+		tag, err := fetch(ctx, *filename, recipe.Version, baseline, trust())
 		if err != nil {
 			return fmt.Errorf("discover previous release: %w", err)
 		}
@@ -237,7 +237,7 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 	defer cleanup()
 	if stage := spec.RecipeInputDir(); stage != "" {
 		if *previous != "" {
-			return fmt.Errorf("use --previous-release with a trusted --keyring for a creator recipe")
+			return fmt.Errorf("use --previous-release for a creator recipe")
 		}
 		options.OutputDir = spec.OutputDirectory(input, options.OutputDir)
 		outPath, err := filepath.Abs(options.OutputDir)
@@ -257,7 +257,7 @@ func bundleWithBaseline(ctx context.Context, args []string, out, stderr io.Write
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "vt_status=%s\nsign_status=%s\n%s\n", result.VTStatus, result.SignStatus, result.ReleaseRootPath)
+	_, err = fmt.Fprintf(out, "vt_status=%s\n%s\n", result.VTStatus, result.ReleaseRootPath)
 	return err
 }
 

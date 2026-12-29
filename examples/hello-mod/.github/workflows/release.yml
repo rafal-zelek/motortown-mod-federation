@@ -27,17 +27,16 @@ jobs:
           path: mod
           if-no-files-found: error
 
-  # The next Federation release also attests the mod. When you move to it, call it
-  # by its tag (mod-release.yml@vX.Y.Z), not by a commit, and add these
-  # permissions, or the run does not start:
-  #   id-token: write
-  #   attestations: write
+  # GitHub attests the mod here, and mtpm checks that. Call this workflow by its
+  # release tag, not by a commit or a branch: mtpm accepts nothing else.
   release:
     needs: files
     permissions:
       contents: write
       actions: read
-    uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@8d5cf050f6979235cf4c59c9eeff5bbcf3530c10 # v0.0.1-rc.3
+      id-token: write
+      attestations: write
+    uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@v0.0.1-rc.7
     with:
       channel: ${{ contains(inputs.tag, '-rc.') && 'rc' || 'stable' }}
       tag: ${{ inputs.tag }}
@@ -45,6 +44,5 @@ jobs:
       input-artifact: ${{ !inputs.promote-from && 'mod' || '' }}
       create-release: true
     secrets:
-      signing-key: ${{ secrets.MTMOD_SIGNING_KEY_PEM }}
       # Optional. With this secret, VirusTotal scans the mod before each release.
       VT_API_KEY: ${{ secrets.VT_API_KEY }}

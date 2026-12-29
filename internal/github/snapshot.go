@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
@@ -17,7 +18,7 @@ import (
 const maxEnvelopeSize int64 = 1 << 30
 
 // openEnvelope keeps package bytes on disk; all inner reads remain bounded by
-// the existing signed metadata and package archive verification paths.
+// the attested metadata and package archive verification paths.
 func openEnvelope(body io.Reader) (*os.File, *zip.Reader, error) {
 	f, err := os.CreateTemp("", "mtpm-envelope-*.zip")
 	if err != nil {
@@ -42,6 +43,10 @@ func openEnvelope(body io.Reader) (*os.File, *zip.Reader, error) {
 		return fail(errors.New("GitHub artifact envelope has too many entries"))
 	}
 	return f, z, nil
+}
+
+func isSnapshot(r release) bool {
+	return strings.HasPrefix(r.Tag, "ci-") && resolver.IsCommit(strings.TrimPrefix(r.Tag, "ci-"))
 }
 
 func (c *Client) resolveSnapshot(ctx context.Context, s session, source resolver.SourceSelector) (*Resolved, error) {
@@ -81,7 +86,7 @@ func (c *Client) resolveSnapshot(ctx context.Context, s session, source resolver
 		}
 	}
 	if selected == 0 {
-		return nil, errors.New("signed CI artifact unavailable or expired: ensure the commit's workflow uploaded " + name + "; for private repositories set MOTORTOWN_GITHUB_TOKEN with Actions read permission; publish a durable release before retention expires")
+		return nil, errors.New("attested CI artifact unavailable or expired: ensure the commit's workflow run on the default branch uploaded " + name + "; publish a durable release before retention expires")
 	}
 	body, err := s.get(ctx, "/actions/artifacts/"+strconv.FormatInt(selected, 10)+"/zip", "application/vnd.github+json", true)
 	if err != nil {
@@ -103,7 +108,7 @@ func (c *Client) resolveSnapshot(ctx context.Context, s session, source resolver
 		return nil, errors.New("CI artifact must select exactly one package")
 	}
 	if items[0].root.Commit != source.Selector {
-		return nil, errors.New("signed CI manifest commit differs from requested SHA")
+		return nil, errors.New("attested CI manifest commit differs from requested SHA")
 	}
 	result, err := items[0].fetch(ctx, s)
 	if err != nil {

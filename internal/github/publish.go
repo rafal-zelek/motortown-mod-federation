@@ -34,7 +34,7 @@ type PublishResult struct {
 	SHA256 string
 }
 
-// Publish verifies local signed bytes, then adds a single immutable asset to
+// Publish verifies the local files and their attestation, then adds a single immutable asset to
 // an existing published GitHub Release. It never replaces or deletes assets.
 func (c *Client) Publish(ctx context.Context, directory string) (PublishResult, error) {
 	return c.publish(ctx, directory, false)
@@ -46,10 +46,7 @@ func (c *Client) PublishCreatingRelease(ctx context.Context, directory string) (
 }
 
 func (c *Client) publish(ctx context.Context, directory string, create bool) (PublishResult, error) {
-	if c.Keyring == nil {
-		return PublishResult{}, errors.New("publish requires a trusted keyring")
-	}
-	verified, err := fedrelease.Verify(filepath.Join(directory, fedrelease.RootName), c.Keyring)
+	verified, err := c.verifyForPublish(ctx, directory)
 	if err != nil {
 		return PublishResult{}, fmt.Errorf("verify release before publishing: %w", err)
 	}
@@ -58,11 +55,11 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 		return PublishResult{}, errors.New("CI snapshots are distributed as CI artifacts")
 	}
 	if root.Repository == "" || root.Tag == "" || len(root.Commit) != 40 {
-		return PublishResult{}, errors.New("signed release lacks repository, tag or full commit")
+		return PublishResult{}, errors.New("release lacks repository, tag or full commit")
 	}
 	for _, char := range root.Commit {
 		if !strings.ContainsRune("0123456789abcdefABCDEF", char) {
-			return PublishResult{}, errors.New("signed release has an invalid commit SHA")
+			return PublishResult{}, errors.New("release has an invalid commit SHA")
 		}
 	}
 	file, sum, err := createEnvelope(directory, root)
@@ -79,7 +76,7 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 	// one more check.
 	history := sync.OnceValue(func() error {
 		if err := c.checkPublishedHistory(ctx, api.token, verified, ""); err != nil {
-			return fmt.Errorf("refusing to publish: compare with previous signed releases: %w", err)
+			return fmt.Errorf("refusing to publish: compare with previous releases: %w", err)
 		}
 		return nil
 	})
@@ -114,7 +111,7 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 		if err := c.checkPublishedHistory(ctx, api.token, verified, root.Tag); err != nil {
 			state := fmt.Sprintf("%s is already attached to the published release %s; delete that asset before retrying", EnvelopeName, root.Tag)
 			if release.Draft {
-				state = fmt.Sprintf("draft %s is left unpublished with its envelope; retry with the same signed bundle, or delete the draft before publishing another one", root.Tag)
+				state = fmt.Sprintf("draft %s is left unpublished with its envelope; retry with the same bundle, or delete the draft before publishing another one", root.Tag)
 			}
 			return PublishResult{}, fmt.Errorf("published history check after upload: %w (%s)", err, state)
 		}
@@ -127,6 +124,36 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 		return PublishResult{}, err
 	}
 	return PublishResult{Status: "published", Tag: root.Tag, SHA256: sum}, nil
+}
+
+// verifyForPublish checks the files of a release directory and that GitHub
+// attested them for the repository they name.
+func (c *Client) verifyForPublish(ctx context.Context, directory string) (fedrelease.Verified, error) {
+	verified, err := fedrelease.Verify(filepath.Join(directory, fedrelease.RootName))
+	if err != nil {
+		return verified, err
+	}
+	name := filepath.Join(directory, fedrelease.AttestationName)
+	info, err := os.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return verified, errNoAttestation
+	}
+	if err != nil {
+		return verified, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxAttestation {
+		return verified, fmt.Errorf("%s is not a regular file of at most %d bytes", fedrelease.AttestationName, maxAttestation)
+	}
+	bundle, err := os.ReadFile(name)
+	if err != nil {
+		return verified, err
+	}
+	payload, err := manifest.CanonicalRelease(verified.Root)
+	if err != nil {
+		return verified, err
+	}
+	_, err = c.verifyAttestation(ctx, bundle, verified.Root.Repository, verified.Root, payload)
+	return verified, err
 }
 
 // checkPublishedHistory enforces for every package what bundle --previous-release
@@ -146,7 +173,7 @@ func (c *Client) checkPublishedHistory(ctx context.Context, token string, candid
 	if err != nil {
 		return err
 	}
-	// Read history with the publishing credential, so private repositories work.
+	// Read history with the publishing credential, which has a higher request limit.
 	s.token = token
 	found, err := c.selectPackageBaselines(ctx, s, source.RepositoryURL, queries, ownTag)
 	if err != nil {
@@ -169,7 +196,7 @@ func (c *Client) checkPublishedHistory(ctx context.Context, token string, candid
 			if err := c.stagePackageBaseline(ctx, s, source.RepositoryURL, baseline, directory); err != nil {
 				return fmt.Errorf("baseline %s: %w", tag, err)
 			}
-			previous, err = fedrelease.Verify(filepath.Join(directory, fedrelease.RootName), c.Keyring)
+			previous, err = fedrelease.Verify(filepath.Join(directory, fedrelease.RootName))
 			if err != nil {
 				return fmt.Errorf("baseline %s: %w", tag, err)
 			}
@@ -206,7 +233,7 @@ func (a *publishAPI) matchEnvelope(ctx context.Context, release publishRelease, 
 			return false, err
 		}
 		if hex.EncodeToString(h.Sum(nil)) != sum {
-			return false, fmt.Errorf("%s already exists with different bytes; use a new signed release/tag or resolve the conflict manually", EnvelopeName)
+			return false, fmt.Errorf("%s already exists with different bytes; use a new release/tag or resolve the conflict manually", EnvelopeName)
 		}
 		return true, nil
 	}
@@ -251,11 +278,12 @@ type publishAPI struct {
 	client            *http.Client
 	base, repo, token string
 	origin            *url.URL
+	neverLatest       bool
 }
 
 func newPublishAPI(c *Client, repository string) (*publishAPI, error) {
 	if !strings.HasPrefix(repository, "https://github.com/") || len(strings.Split(strings.TrimPrefix(repository, "https://github.com/"), "/")) != 2 {
-		return nil, errors.New("signed release repository must be a GitHub owner/repo URL")
+		return nil, errors.New("release repository must be a GitHub owner/repo URL")
 	}
 	token := os.Getenv("GH_TOKEN")
 	if token == "" || strings.ContainsAny(token, " \t\r\n") {
@@ -279,7 +307,7 @@ func newPublishAPI(c *Client, repository string) (*publishAPI, error) {
 	copyClient := *client
 	copyClient.Jar = nil
 	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("GitHub publish API redirect refused") }
-	return &publishAPI{client: &copyClient, base: base, repo: strings.TrimPrefix(repository, "https://github.com/"), token: token, origin: origin}, nil
+	return &publishAPI{client: &copyClient, base: base, repo: strings.TrimPrefix(repository, "https://github.com/"), token: token, origin: origin, neverLatest: c.NeverLatest}, nil
 }
 
 func (a *publishAPI) get(ctx context.Context, endpoint, accept string) (io.ReadCloser, error) {
@@ -350,27 +378,11 @@ func (a *publishAPI) uploadURL(raw string, releaseID int64) (string, error) {
 }
 
 // The envelope lists exact verified files in sorted order with stable ZIP headers.
-// The attestation, if the directory has one, is carried along unchecked.
+// The caller has verified the attestation, which no other file lists.
 func createEnvelope(directory string, root manifest.ReleaseRoot) (string, string, error) {
-	names := []string{fedrelease.RootName, fedrelease.SignatureName, fedrelease.RegistryName, fedrelease.ChecksumsName}
+	names := []string{fedrelease.RootName, fedrelease.AttestationName, fedrelease.RegistryName, fedrelease.ChecksumsName}
 	for _, asset := range fedrelease.BoundAssets(root) {
 		names = append(names, asset.Asset)
-	}
-	attestation := filepath.Join(directory, fedrelease.AttestationName)
-	if info, err := os.Lstat(attestation); err == nil {
-		if !info.Mode().IsRegular() || info.Size() > maxAttestation {
-			return "", "", fmt.Errorf("%s is not a regular file of at most %d bytes", fedrelease.AttestationName, maxAttestation)
-		}
-		data, err := os.ReadFile(attestation)
-		if err != nil {
-			return "", "", err
-		}
-		if !json.Valid(data) {
-			return "", "", fmt.Errorf("%s is not valid JSON", fedrelease.AttestationName)
-		}
-		names = append(names, fedrelease.AttestationName)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", "", err
 	}
 	sort.Strings(names)
 	seen := make(map[string]bool, len(names))

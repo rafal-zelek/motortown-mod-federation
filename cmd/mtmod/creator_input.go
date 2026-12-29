@@ -11,7 +11,7 @@ import (
 )
 
 func recipeFlags(flags *flag.FlagSet) *release.RecipeOptions {
-	return recipeFlagsWithPrevious(flags, "directory of the previous signed release")
+	return recipeFlagsWithPrevious(flags, "directory of the previous release")
 }
 
 func recipeFlagsWithPrevious(flags *flag.FlagSet, previousHelp string) *release.RecipeOptions {
@@ -19,7 +19,6 @@ func recipeFlagsWithPrevious(flags *flag.FlagSet, previousHelp string) *release.
 	flags.StringVar(&opts.Version, "version", "", "override the recipe release version")
 	flags.StringVar(&opts.Tag, "tag", "", "override the release tag")
 	flags.StringVar(&opts.Commit, "commit", "", "immutable source revision (default: checked-out HEAD)")
-	flags.StringVar(&opts.Keyring, "keyring", "", "trusted publisher keyring")
 	flags.StringVar(&opts.PreviousRelease, "previous-release", "", previousHelp)
 	flags.StringVar(&opts.VT, "vt", "", "override the recipe VirusTotal policy")
 	return opts
@@ -52,12 +51,9 @@ func loadCreatorInput(filename, input string, opts *release.RecipeOptions) (rele
 		return release.CreatorRelease{}, nil, err
 	}
 	if schema == "motortown/creator/v1" {
-		if opts.Keyring == "" {
-			opts.Keyring = os.Getenv("MTMOD_TRUSTED_KEYRING")
-		}
 		return release.LoadCreatorRecipe(filename, input, *opts)
 	}
-	if opts.Version != "" || opts.Tag != "" || opts.Commit != "" || opts.Keyring != "" || opts.PreviousRelease != "" || opts.VT != "" {
+	if opts.Version != "" || opts.Tag != "" || opts.Commit != "" || opts.PreviousRelease != "" || opts.VT != "" {
 		return release.CreatorRelease{}, nil, fmt.Errorf("recipe overrides require schema motortown/creator/v1")
 	}
 	spec, err := release.LoadSpec(filename)

@@ -12,11 +12,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
 )
 
-func fetchCandidateInput(ctx context.Context, filename, tag string, opts *release.RecipeOptions) (string, func(), error) {
-	return fetchCandidateInputWithClient(ctx, filename, tag, opts, &github.Client{})
-}
-
-func fetchCandidateInputWithClient(ctx context.Context, filename, tag string, opts *release.RecipeOptions, client *github.Client) (string, func(), error) {
+func fetchCandidateInput(ctx context.Context, filename, tag string, opts *release.RecipeOptions, client *github.Client) (string, func(), error) {
 	base, err := semver.StrictNewVersion(opts.ProductVersion)
 	if err != nil || base.Prerelease() != "" || base.Metadata() != "" {
 		return "", nil, fmt.Errorf("--from-candidate requires a stable product --tag")
@@ -27,7 +23,7 @@ func fetchCandidateInputWithClient(ctx context.Context, filename, tag string, op
 		!strings.HasPrefix(candidate.Prerelease(), "rc.") {
 		return "", nil, fmt.Errorf("candidate tag %q must be an RC of %s", tag, opts.Tag)
 	}
-	history, err := release.LoadRecipeHistory(filename, opts.Version, opts.Keyring)
+	history, err := release.LoadRecipeHistory(filename, opts.Version)
 	if err != nil {
 		return "", nil, err
 	}
@@ -50,11 +46,10 @@ func fetchCandidateInputWithClient(ctx context.Context, filename, tag string, op
 	}
 	cleanup := func() { os.RemoveAll(temp) }
 	directory := filepath.Join(temp, "release")
-	client.Keyring = history.Keyring
 	verified, err := client.FetchRelease(ctx, history.Repository, tag, directory)
 	if err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("fetch signed candidate: %w", err)
+		return "", nil, fmt.Errorf("fetch candidate: %w", err)
 	}
 	if !strings.EqualFold(verified.Root.Commit, commit) || verified.Root.Release != candidate.String() {
 		cleanup()

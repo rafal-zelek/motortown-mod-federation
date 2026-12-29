@@ -113,17 +113,6 @@ func Build(spec PackSpec) (ArchiveInfo, error) {
 	} else if inside {
 		return ArchiveInfo{}, fmt.Errorf("archive output is inside package source root")
 	}
-	var privateKeyInfo fs.FileInfo
-	if key := os.Getenv("MTMOD_SIGNING_KEY_FILE"); key != "" {
-		inside, err := Within(spec.Root, key)
-		if err != nil {
-			return ArchiveInfo{}, err
-		}
-		if inside {
-			return ArchiveInfo{}, fmt.Errorf("signing key is inside the package source root")
-		}
-		privateKeyInfo, _ = os.Stat(key)
-	}
 	canonical, err := canonicalManifest(spec.ManifestFile)
 	if err != nil {
 		return ArchiveInfo{}, err
@@ -169,9 +158,6 @@ func Build(spec PackSpec) (ArchiveInfo, error) {
 		info, err := item.Info()
 		if err != nil {
 			return err
-		}
-		if privateKeyInfo != nil && os.SameFile(info, privateKeyInfo) {
-			return fmt.Errorf("package source includes a signing key")
 		}
 		if !info.IsDir() && !info.Mode().IsRegular() {
 			return fmt.Errorf("non-regular package source %q", filename)

@@ -12,11 +12,11 @@ import (
 	"syscall"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
 	"golang.org/x/term"
 )
@@ -39,10 +39,9 @@ const usage = `Usage: mtpm <command> [options]
   doctor
   security findings [--locked]
   auth <vt|github> [status|logout|--stdin]
-  trust rotate --current PATH --candidate PATH --signature PATH --authority PATH
 
-Profile options: --file motortown.toml, --lockfile <path>, --keyring <path>,
-                 --strict, --non-interactive, --vt-key-stdin
+Profile options: --file motortown.toml, --lockfile <path>, --strict,
+                 --trusted-root <path>, --non-interactive, --vt-key-stdin
 `
 
 type repeated []string
@@ -77,15 +76,12 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 	if command == "auth" {
 		return authenticate(args, in, out, stderr)
 	}
-	if command == "trust" {
-		return rotateTrust(args, out, stderr)
-	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprint(out, usage) }
 	path := flags.String("file", "motortown.toml", "desired file")
 	lock := flags.String("lockfile", "", "lockfile")
-	keyPath := flags.String("keyring", os.Getenv("MOTORTOWN_TRUST_KEYRING"), "trusted keyring")
+	trustedRoot := flags.String("trusted-root", "", "Sigstore trusted root to use instead of the stored one")
 	strict := flags.Bool("strict", false, "fail on compatibility warnings")
 	flags.Bool("non-interactive", false, "accepted for older scripts; mtpm never asks")
 	stdinVT := flags.Bool("vt-key-stdin", false, "use a one-time VirusTotal credential")
@@ -150,16 +146,8 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 	svc := commands.Service{LockPath: *lock, Output: out, Strict: *strict, Allow: allow}
 	network := command != "uninstall" && command != "prune" && command != "doctor"
 	if network {
-		var keyring *signing.Keyring
-		if *keyPath != "" {
-			keyring, err = signing.LoadKeyring(*keyPath)
-			if err != nil {
-				return err
-			}
-			svc.TrustRevision = keyring.PolicyRevision()
-			svc.Keyring = keyring
-			svc.Source = &github.Client{Keyring: keyring}
-		}
+		svc.Trust = attest.NewVerifier(attest.Roots{Override: *trustedRoot})
+		svc.Source = &github.Client{Trust: svc.Trust}
 		if fromEnv := os.Getenv("MOTORTOWN_VT_API_KEY"); fromEnv != "" {
 			svc.VTKey = credentials.Secret(fromEnv)
 		} else if *stdinVT {

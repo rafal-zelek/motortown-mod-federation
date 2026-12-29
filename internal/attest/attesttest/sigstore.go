@@ -1,4 +1,5 @@
-package attest
+// Package attesttest is a Sigstore instance and a TUF repository for tests.
+package attesttest
 
 import (
 	"bytes"
@@ -17,41 +18,50 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
 )
 
-// testSigstore issues bundles like the ones of actions/attest. The virtual
+// Sigstore issues bundles like the ones of actions/attest. The virtual
 // Sigstore of sigstore-go cannot add GitHub's certificate extensions.
-type testSigstore struct {
-	t                                  *testing.T
+type Sigstore struct {
+	t                                  testing.TB
 	rootDER, intermediateDER           []byte
 	intermediate                       *x509.Certificate
 	caKey, certificateLogKey, rekorKey *ecdsa.PrivateKey
 	since                              string
 }
 
-// claims are the parts of a signing request that the policy looks at.
-type claims struct {
-	issuer, workflow, workflowSHA, runner string
-	repository, repositoryID              string
-	predicate                             string
-	subjects                              []string
-	noLogEntry, noCertificateLog          bool
+// Claims are the parts of a signing request that the policy looks at.
+type Claims struct {
+	Issuer, Workflow, WorkflowSHA, Runner string
+	Repository, RepositoryID              string
+	Predicate                             string
+	Subjects                              []string // SHA-256 digests
+	NoLogEntry, NoCertificateLog          bool
 }
 
-func goodClaims(subjects ...string) claims {
-	return claims{
-		issuer: issuer, workflow: signerWorkflow + "@refs/tags/v1.2.3", runner: githubHosted,
-		workflowSHA: "0123456789abcdef0123456789abcdef01234567",
-		repository:  "https://github.com/Acme/Game-Mod", repositoryID: "804070735",
-		predicate: predicateType, subjects: subjects,
+// Workflow is the release workflow of Federation, without a ref.
+const Workflow = "https://github.com/rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml"
+
+// RepositoryID is the ID that Good gives to every repository.
+const RepositoryID = "804070735"
+
+// Good returns the claims of a release that the policy accepts.
+func Good(repository string, subjects ...string) Claims {
+	return Claims{
+		Issuer: "https://token.actions.githubusercontent.com", Workflow: Workflow + "@refs/tags/v1.2.3", Runner: "github-hosted",
+		WorkflowSHA: "0123456789abcdef0123456789abcdef01234567",
+		Repository:  repository, RepositoryID: RepositoryID,
+		Predicate: "https://slsa.dev/provenance/v1", Subjects: subjects,
 	}
 }
 
-func newKey(t *testing.T) *ecdsa.PrivateKey {
+func newKey(t testing.TB) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -60,9 +70,9 @@ func newKey(t *testing.T) *ecdsa.PrivateKey {
 	return key
 }
 
-func newTestSigstore(t *testing.T, name string) *testSigstore {
+func New(t testing.TB, name string) *Sigstore {
 	t.Helper()
-	s := &testSigstore{t: t, caKey: newKey(t), certificateLogKey: newKey(t), rekorKey: newKey(t),
+	s := &Sigstore{t: t, caKey: newKey(t), certificateLogKey: newKey(t), rekorKey: newKey(t),
 		since: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
 	rootKey := newKey(t)
 	template := func(cn string) *x509.Certificate {
@@ -85,7 +95,7 @@ func newTestSigstore(t *testing.T, name string) *testSigstore {
 	return s
 }
 
-func (s *testSigstore) certificate(template, parent *x509.Certificate, subject, signer *ecdsa.PrivateKey) []byte {
+func (s *Sigstore) certificate(template, parent *x509.Certificate, subject, signer *ecdsa.PrivateKey) []byte {
 	s.t.Helper()
 	der, err := x509.CreateCertificate(rand.Reader, template, parent, &subject.PublicKey, signer)
 	if err != nil {
@@ -94,7 +104,7 @@ func (s *testSigstore) certificate(template, parent *x509.Certificate, subject, 
 	return der
 }
 
-func (s *testSigstore) sign(key *ecdsa.PrivateKey, message []byte) []byte {
+func (s *Sigstore) sign(key *ecdsa.PrivateKey, message []byte) []byte {
 	s.t.Helper()
 	sum := sha256.Sum256(message)
 	signature, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
@@ -104,7 +114,7 @@ func (s *testSigstore) sign(key *ecdsa.PrivateKey, message []byte) []byte {
 	return signature
 }
 
-func (s *testSigstore) public(key *ecdsa.PrivateKey) (der []byte, id [32]byte) {
+func (s *Sigstore) public(key *ecdsa.PrivateKey) (der []byte, id [32]byte) {
 	s.t.Helper()
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
@@ -113,7 +123,7 @@ func (s *testSigstore) public(key *ecdsa.PrivateKey) (der []byte, id [32]byte) {
 	return der, sha256.Sum256(der)
 }
 
-func (s *testSigstore) json(value any) []byte {
+func (s *Sigstore) JSON(value any) []byte {
 	s.t.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -122,10 +132,55 @@ func (s *testSigstore) json(value any) []byte {
 	return data
 }
 
-// trustedRoot is the trusted_root.json that knows this instance.
-func (s *testSigstore) trustedRoot() []byte { return s.json(s.trustedRootObject()) }
+// AttestRelease attests a release directory as the release workflow does, for
+// the repository in its manifest unless change says otherwise.
+func (s *Sigstore) AttestRelease(directory string, change ...func(*Claims)) {
+	s.t.Helper()
+	payload, err := os.ReadFile(filepath.Join(directory, "release-manifest.json"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "release-manifest.sigstore.json"), s.AttestManifest(payload, change...), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
 
-func (s *testSigstore) trustedRootObject() map[string]any {
+// AttestManifest attests a release manifest and the packages it lists.
+func (s *Sigstore) AttestManifest(payload []byte, change ...func(*Claims)) []byte {
+	s.t.Helper()
+	var root struct {
+		Repository string `json:"repository"`
+		Artifacts  []struct {
+			SHA256 string `json:"archiveSha256"`
+		} `json:"artifacts"`
+	}
+	if err := json.Unmarshal(payload, &root); err != nil {
+		s.t.Fatal(err)
+	}
+	claims := Good(root.Repository, fmt.Sprintf("%x", sha256.Sum256(payload)))
+	for _, artifact := range root.Artifacts {
+		claims.Subjects = append(claims.Subjects, artifact.SHA256)
+	}
+	for _, apply := range change {
+		apply(&claims)
+	}
+	return s.Attest(claims)
+}
+
+// Root writes the trusted root to a file, for --trusted-root.
+func (s *Sigstore) Root() string {
+	s.t.Helper()
+	name := filepath.Join(s.t.TempDir(), "trusted_root.json")
+	if err := os.WriteFile(name, s.TrustedRoot(), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+	return name
+}
+
+// TrustedRoot is the trusted_root.json that knows this instance.
+func (s *Sigstore) TrustedRoot() []byte { return s.JSON(s.TrustedRootObject()) }
+
+func (s *Sigstore) TrustedRootObject() map[string]any {
 	validity := map[string]any{"start": s.since}
 	log := func(key *ecdsa.PrivateKey, address string) map[string]any {
 		der, id := s.public(key)
@@ -149,9 +204,9 @@ func (s *testSigstore) trustedRootObject() map[string]any {
 
 // leaf issues a certificate with the Fulcio extensions of a GitHub workflow and
 // the signed timestamp of the certificate log.
-func (s *testSigstore) leaf(c claims, key *ecdsa.PrivateKey) []byte {
+func (s *Sigstore) leaf(c Claims, key *ecdsa.PrivateKey) []byte {
 	s.t.Helper()
-	san, err := url.Parse(c.workflow)
+	san, err := url.Parse(c.Workflow)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -164,12 +219,12 @@ func (s *testSigstore) leaf(c claims, key *ecdsa.PrivateKey) []byte {
 		id    asn1.ObjectIdentifier
 		value string
 	}{
-		{certificate.OIDIssuerV2, c.issuer},
-		{certificate.OIDBuildSignerURI, c.workflow},
-		{certificate.OIDBuildSignerDigest, c.workflowSHA},
-		{certificate.OIDRunnerEnvironment, c.runner},
-		{certificate.OIDSourceRepositoryURI, c.repository},
-		{certificate.OIDSourceRepositoryIdentifier, c.repositoryID},
+		{certificate.OIDIssuerV2, c.Issuer},
+		{certificate.OIDBuildSignerURI, c.Workflow},
+		{certificate.OIDBuildSignerDigest, c.WorkflowSHA},
+		{certificate.OIDRunnerEnvironment, c.Runner},
+		{certificate.OIDSourceRepositoryURI, c.Repository},
+		{certificate.OIDSourceRepositoryIdentifier, c.RepositoryID},
 	} {
 		value, err := asn1.MarshalWithParams(extension.value, "utf8")
 		if err != nil {
@@ -178,7 +233,7 @@ func (s *testSigstore) leaf(c claims, key *ecdsa.PrivateKey) []byte {
 		template.ExtraExtensions = append(template.ExtraExtensions, pkix.Extension{Id: extension.id, Value: value})
 	}
 	der := s.certificate(template, s.intermediate, key, s.caKey)
-	if c.noCertificateLog {
+	if c.NoCertificateLog {
 		return der
 	}
 	precertificate, err := x509.ParseCertificate(der)
@@ -199,7 +254,7 @@ func (s *testSigstore) leaf(c claims, key *ecdsa.PrivateKey) []byte {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	template.ExtraExtensions = append(template.ExtraExtensions, pkix.Extension{Id: sctExtension, Value: list})
+	template.ExtraExtensions = append(template.ExtraExtensions, pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 2}, Value: list})
 	return s.certificate(template, s.intermediate, key, s.caKey)
 }
 
@@ -207,27 +262,27 @@ func sized(data []byte) []byte {
 	return append(binary.BigEndian.AppendUint16(nil, uint16(len(data))), data...)
 }
 
-// attest returns a bundle in the format of actions/attest for a public
+// Attest returns a bundle in the format of actions/attest for a public
 // repository: v0.3 with an entry of the first Rekor version.
-func (s *testSigstore) attest(c claims) []byte {
+func (s *Sigstore) Attest(c Claims) []byte {
 	s.t.Helper()
 	var subjects []any
-	for i, digest := range c.subjects {
+	for i, digest := range c.Subjects {
 		subjects = append(subjects, map[string]any{"name": fmt.Sprintf("file-%d", i), "digest": map[string]any{"sha256": digest}})
 	}
-	payload := s.json(map[string]any{
+	payload := s.JSON(map[string]any{
 		"_type": "https://in-toto.io/Statement/v1", "subject": subjects,
-		"predicateType": c.predicate, "predicate": map[string]any{},
+		"predicateType": c.Predicate, "predicate": map[string]any{},
 	})
 	const payloadType = "application/vnd.in-toto+json"
 	key := newKey(s.t)
 	leaf := s.leaf(c, key)
 	signature := s.sign(key, fmt.Appendf(nil, "DSSEv1 %d %s %d %s", len(payloadType), payloadType, len(payload), payload))
 	material := map[string]any{"certificate": map[string]any{"rawBytes": leaf}}
-	if !c.noLogEntry {
+	if !c.NoLogEntry {
 		material["tlogEntries"] = []any{s.logEntry(payload, signature, leaf)}
 	}
-	return s.json(map[string]any{
+	return s.JSON(map[string]any{
 		"mediaType":            "application/vnd.dev.sigstore.bundle.v0.3+json",
 		"verificationMaterial": material,
 		"dsseEnvelope": map[string]any{
@@ -236,11 +291,11 @@ func (s *testSigstore) attest(c claims) []byte {
 	})
 }
 
-func (s *testSigstore) logEntry(payload, signature, leaf []byte) map[string]any {
+func (s *Sigstore) logEntry(payload, signature, leaf []byte) map[string]any {
 	hash := func(data []byte) map[string]any {
-		return map[string]any{"algorithm": "sha256", "value": sha256Hex(data)}
+		return map[string]any{"algorithm": "sha256", "value": fmt.Sprintf("%x", sha256.Sum256(data))}
 	}
-	body := s.json(map[string]any{"apiVersion": "0.0.1", "kind": "dsse", "spec": map[string]any{
+	body := s.JSON(map[string]any{"apiVersion": "0.0.1", "kind": "dsse", "spec": map[string]any{
 		"envelopeHash": hash(append([]byte("envelope"), payload...)), "payloadHash": hash(payload),
 		"signatures": []any{map[string]any{
 			"signature": base64.StdEncoding.EncodeToString(signature),
@@ -249,7 +304,7 @@ func (s *testSigstore) logEntry(payload, signature, leaf []byte) map[string]any 
 	}})
 	now := time.Now().Unix()
 	_, id := s.public(s.rekorKey)
-	promise := s.sign(s.rekorKey, s.json(map[string]any{
+	promise := s.sign(s.rekorKey, s.JSON(map[string]any{
 		"body": body, "integratedTime": now, "logID": hex.EncodeToString(id[:]), "logIndex": 0,
 	}))
 	leafHash := sha256.Sum256(append([]byte{0}, body...))

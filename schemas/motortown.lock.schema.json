@@ -4,10 +4,6 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "trust_policy_revision": {
-      "type": "integer",
-      "minimum": 1
-    },
     "lockfile_version": {
       "type": "integer",
       "const": 1
@@ -100,8 +96,17 @@
             "type": "integer",
             "minimum": 1
           },
-          "signature_key": {
-            "type": "string"
+          "source_repository_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "signer_workflow": {
+            "type": "string",
+            "minLength": 1
+          },
+          "signer_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
           },
           "features": {
             "type": "array",
@@ -188,7 +193,9 @@
           "package_manifest_sha256",
           "sha256",
           "size",
-          "signature_key",
+          "source_repository_id",
+          "signer_workflow",
+          "signer_digest",
           "compatibility_status",
           "compatibility_reason",
           "compatibility_contract_sha256"

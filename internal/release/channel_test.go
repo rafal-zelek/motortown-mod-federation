@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-func TestDeclarativeChannelSignedBundle(t *testing.T) {
+func TestDeclarativeChannelBundle(t *testing.T) {
 	for _, tc := range []struct {
-		name, tag, pkg, root, signedTag string
-		snapshot                        bool
+		name, tag, pkg, root, rootTag string
+		snapshot                      bool
 	}{
-		{name: "rc", tag: "v9.8.7-rc.2", pkg: "1.0.0-rc.2", root: "9.8.7-rc.2", signedTag: "v9.8.7-rc.2"},
-		{name: "snapshot", snapshot: true, pkg: "1.0.0-snapshot.g" + strings.Repeat("a", 40), root: "1.0.0-snapshot.g" + strings.Repeat("a", 40), signedTag: "ci-" + strings.Repeat("a", 40)},
+		{name: "rc", tag: "v9.8.7-rc.2", pkg: "1.0.0-rc.2", root: "9.8.7-rc.2", rootTag: "v9.8.7-rc.2"},
+		{name: "snapshot", snapshot: true, pkg: "1.0.0-snapshot.g" + strings.Repeat("a", 40), root: "1.0.0-snapshot.g" + strings.Repeat("a", 40), rootTag: "ci-" + strings.Repeat("a", 40)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			filename, input, opts := compactRecipeFixture(t)
@@ -29,18 +29,14 @@ func TestDeclarativeChannelSignedBundle(t *testing.T) {
 			}
 			defer cleanup()
 			out := filepath.Join(t.TempDir(), "bundle")
-			if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{KeyFile: opts.KeyFile, OutputDir: out}); err != nil {
+			if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{OutputDir: out}); err != nil {
 				t.Fatal(err)
 			}
-			history, err := LoadRecipeHistory(filename, "", opts.Keyring)
+			verified, err := Verify(filepath.Join(out, RootName))
 			if err != nil {
 				t.Fatal(err)
 			}
-			verified, err := Verify(filepath.Join(out, RootName), history.Keyring)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if verified.Root.Release != tc.root || verified.Root.Tag != tc.signedTag || verified.Packages[0].Version != tc.pkg {
+			if verified.Root.Release != tc.root || verified.Root.Tag != tc.rootTag || verified.Packages[0].Version != tc.pkg {
 				t.Fatalf("root=%s tag=%s package=%s", verified.Root.Release, verified.Root.Tag, verified.Packages[0].Version)
 			}
 		})
@@ -77,7 +73,7 @@ func TestSamePackageVersionRequiresIdenticalContent(t *testing.T) {
 	}
 	defer done()
 	prior := filepath.Join(t.TempDir(), "prior")
-	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{KeyFile: opts.KeyFile, OutputDir: prior}); err != nil {
+	if _, err := Bundle(context.Background(), spec.RecipeInputDir(), spec, BundleOptions{OutputDir: prior}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SOURCE_DATE_EPOCH", "1262304000")
@@ -90,7 +86,7 @@ func TestSamePackageVersionRequiresIdenticalContent(t *testing.T) {
 	}
 	defer cleanup()
 	sameDir := filepath.Join(t.TempDir(), "same")
-	if _, err := Bundle(context.Background(), next.RecipeInputDir(), next, BundleOptions{KeyFile: opts.KeyFile, OutputDir: sameDir}); err != nil {
+	if _, err := Bundle(context.Background(), next.RecipeInputDir(), next, BundleOptions{OutputDir: sameDir}); err != nil {
 		t.Fatalf("identical package: %v", err)
 	}
 	oldBytes, err := os.ReadFile(filepath.Join(prior, "dedicated.zip"))
@@ -107,7 +103,7 @@ func TestSamePackageVersionRequiresIdenticalContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanupChanged()
-	if _, err := Bundle(context.Background(), changed.RecipeInputDir(), changed, BundleOptions{KeyFile: opts.KeyFile, OutputDir: filepath.Join(t.TempDir(), "changed")}); err == nil || !strings.Contains(err.Error(), "bump [mod].version") {
+	if _, err := Bundle(context.Background(), changed.RecipeInputDir(), changed, BundleOptions{OutputDir: filepath.Join(t.TempDir(), "changed")}); err == nil || !strings.Contains(err.Error(), "bump [mod].version") {
 		t.Fatalf("changed same-version package: %v", err)
 	}
 }

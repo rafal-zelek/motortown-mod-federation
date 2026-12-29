@@ -69,7 +69,7 @@ func ResolveGraph(requests []DependencyRequest, load func(DependencyRequest) (ma
 				url := strings.Replace(raw, "github:", "https://github.com/", 1)
 				source, err := ParseSourceURL(url + "@" + child.Version)
 				if err != nil {
-					return fmt.Errorf("invalid signed source for %s: %w", id, err)
+					return fmt.Errorf("invalid source for %s: %w", id, err)
 				}
 				child.Source, child.Path = RepositoryName(source.RepositoryURL), source.PackagePath
 			}

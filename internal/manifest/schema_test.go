@@ -85,6 +85,12 @@ func TestSchemaRejectsInvalidFields(t *testing.T) {
 		{"duplicate-json", "release-manifest.json", `"schema": 1`, `"schema": 1, "schema": 1`, "schema", parseRelease},
 		{"mis-cased-json", "release-manifest.json", `"packageId"`, `"PackageId"`, "packageId", parseRelease},
 		{"lock-url", "motortown.lock", `https://github.com/`, `http://github.com/`, "url", parseLock},
+		{"lock-separate-asset", "motortown.lock", `mtmod-federation.zip`, `MTMemoryBridge-0.4.1.zip`, "url", parseLock},
+		{"lock-repository-id", "motortown.lock", `source_repository_id = "1508953090"`, "", "source_repository_id", parseLock},
+		{"lock-signer-branch", "motortown.lock", `@refs/tags/v0.1.0"`, `@refs/heads/main"`, "signer_workflow", parseLock},
+		{"lock-signer-digest", "motortown.lock", `signer_digest = "f0`, `signer_digest = "g0`, "signer_digest", parseLock},
+		{"old-lock-key", "motortown.lock", `size = 1024`, "size = 1024\nsignature_key = \"key\"", "without --locked", parseLock},
+		{"old-lock-policy", "motortown.lock", `lockfile_version = 1`, "lockfile_version = 1\ntrust_policy_revision = 1", "without --locked", parseLock},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := strings.Replace(fixture(t, tc.file), tc.before, tc.after, 1)

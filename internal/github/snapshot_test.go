@@ -1,8 +1,6 @@
 package github
 
 import (
-	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,42 +9,34 @@ import (
 	"testing"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 )
 
-func TestSignedCommitArtifactAndLockedReinstall(t *testing.T) {
+func TestAttestedCommitArtifactAndLockedReinstall(t *testing.T) {
 	for _, tc := range []struct {
 		name, requested string
 		expired, tamper bool
+		unattested      bool
 		want            string
 	}{
 		{name: "valid", requested: strings.Repeat("a", 40)},
-		{name: "signed commit mismatch", requested: strings.Repeat("b", 40), want: "commit differs"},
+		{name: "commit mismatch", requested: strings.Repeat("b", 40), want: "commit differs"},
 		{name: "expired", requested: strings.Repeat("a", 40), expired: true, want: "expired"},
-		{name: "tampered", requested: strings.Repeat("a", 40), tamper: true, want: "signed size or SHA-256"},
+		{name: "tampered", requested: strings.Repeat("a", 40), tamper: true, want: "size or SHA-256"},
+		{name: "unattested", requested: strings.Repeat("a", 40), unattested: true, want: "no GitHub attestation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			tag := "ci-" + tc.requested
-			f.sign("1.2.3", tag, false, "dedicated")
-			var envelope bytes.Buffer
-			zw := zip.NewWriter(&envelope)
-			for _, a := range f.releases[tag].Assets {
-				data := append([]byte(nil), f.files[a.ID]...)
-				if tc.tamper && a.Name == "dedicated.zip" {
-					data[0] ^= 1
-				}
-				w, err := zw.Create(a.Name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err = w.Write(data); err != nil {
-					t.Fatal(err)
-				}
+			f.attest("1.2.3", tag, false, "dedicated")
+			if tc.tamper {
+				f.change(tag, "dedicated.zip", flip)
 			}
-			if err := zw.Close(); err != nil {
-				t.Fatal(err)
+			if tc.unattested {
+				f.change(tag, fedrelease.AttestationName, drop)
 			}
+			envelope := f.files[f.releases[tag].Assets[0].ID]
 			var selectedID atomic.Int64
 			selectedID.Store(42)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,14 +51,14 @@ func TestSignedCommitArtifactAndLockedReinstall(t *testing.T) {
 					}
 					json.NewEncoder(w).Encode(map[string]any{"artifacts": artifacts})
 				case "/repos/acme/game-mod/actions/artifacts/42/zip", "/repos/acme/game-mod/actions/artifacts/43/zip":
-					w.Write(envelope.Bytes())
+					w.Write(envelope)
 				default:
 					t.Errorf("unexpected request %s", r.URL)
 					http.NotFound(w, r)
 				}
 			}))
 			defer server.Close()
-			client := &Client{APIBaseURL: server.URL, Keyring: f.keyring}
+			client := &Client{APIBaseURL: server.URL, Trust: f.trust()}
 			source := resolver.SourceSelector{RepositoryURL: fixtureRepository, PackagePath: "dedicated", Selector: tc.requested}
 			result, err := client.Resolve(t.Context(), source, manifest.Target{})
 			if tc.want != "" {

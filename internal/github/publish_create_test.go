@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,13 @@ import (
 
 func standalonePublishFixture(t *testing.T, version, tag string) (*Client, string, string) {
 	t.Helper()
+	f, client, directory := attestedBundle(t, version, tag)
+	return client, directory, f.commit
+}
+
+// attestedBundle is a release directory that is ready to be published.
+func attestedBundle(t *testing.T, version, tag string) (*fixture, *Client, string) {
+	t.Helper()
 	f := newFixture(t)
 	t.Setenv("GH_TOKEN", "fixture-token")
 	work := t.TempDir()
@@ -24,45 +32,42 @@ func standalonePublishFixture(t *testing.T, version, tag string) (*Client, strin
 	if err := os.Mkdir(input, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ring, err := json.Marshal(f.keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for name, data := range map[string][]byte{
-		"dist/file.txt": []byte("mod"), "trusted.json": ring,
-		"creator-release.toml": []byte(baselineRecipe), "seed": f.private.Seed(),
+		"dist/file.txt": []byte("mod"), "creator-release.toml": []byte(baselineRecipe),
 	} {
 		if err := os.WriteFile(filepath.Join(work, name), data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	commit := strings.Repeat("a", 40)
-	key := filepath.Join(work, "seed")
 	spec, cleanup, err := fedrelease.LoadCreatorRecipe(filepath.Join(work, "creator-release.toml"), input, fedrelease.RecipeOptions{
-		Version: version, Tag: tag, Commit: commit, KeyFile: key,
+		Version: version, Tag: tag, Commit: f.commit,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	directory := filepath.Join(work, "release")
-	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory, KeyFile: key}); err != nil {
+	if _, err := fedrelease.Bundle(t.Context(), spec.RecipeInputDir(), spec, fedrelease.BundleOptions{OutputDir: directory}); err != nil {
 		t.Fatal(err)
 	}
-	return &Client{Keyring: f.keyring}, directory, commit
+	f.sigstore.AttestRelease(directory)
+	return f, &Client{Trust: f.trust()}, directory
 }
 
 func TestPublishStandaloneResumesDraft(t *testing.T) {
 	for _, channel := range []struct {
 		version, latest string
 		prerelease      bool
+		neverLatest     bool
 	}{
-		{"1.2.3", "legacy", false},
-		{"1.2.3-rc.2", "false", true},
+		{"1.2.3", "legacy", false, false},
+		{"1.2.3", "false", false, true},
+		{"1.2.3-rc.2", "false", true, false},
 	} {
-		t.Run(channel.version, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s latest=%s", channel.version, channel.latest), func(t *testing.T) {
 			tag := "v" + channel.version
 			client, directory, commit := standalonePublishFixture(t, channel.version, tag)
+			client.NeverLatest = channel.neverLatest
 			const path = "/repos/acme/game-mod"
 			var writes []string
 			var release map[string]any
@@ -135,6 +140,13 @@ func TestPublishStandaloneResumesDraft(t *testing.T) {
 				case "PATCH " + path + "/releases/7":
 					var params map[string]any
 					_ = json.NewDecoder(r.Body).Decode(&params)
+					if release["draft"] == false {
+						if len(params) != 1 || params["make_latest"] != "false" {
+							t.Errorf("unexpected update of a published release: %v", params)
+						}
+						_ = json.NewEncoder(w).Encode(release)
+						return
+					}
 					if params["draft"] != false || params["make_latest"] != channel.latest || tagCommit != commit ||
 						!strings.HasSuffix(params["body"].(string), "\n\nNot scanned by VirusTotal") {
 						t.Errorf("unexpected finalize options: %v", params)
@@ -163,6 +175,9 @@ func TestPublishStandaloneResumesDraft(t *testing.T) {
 				t.Fatalf("published retry: %+v, %v", retry, err)
 			}
 			want := []string{"POST " + path + "/releases", "POST " + path + "/releases/7/assets", "POST " + path + "/git/refs", "PATCH " + path + "/releases/7"}
+			if channel.neverLatest {
+				want = append(want, "PATCH "+path+"/releases/7")
+			}
 			if !slices.Equal(writes, want) {
 				t.Fatalf("writes = %v, want %v", writes, want)
 			}

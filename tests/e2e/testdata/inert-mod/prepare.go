@@ -1,12 +1,7 @@
-// prepare materializes the low-level package fixture and an ephemeral test key.
+// prepare materializes the low-level package fixture.
 package main
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"github.com/pelletier/go-toml/v2"
 	"io/fs"
@@ -47,12 +42,6 @@ func main() {
 		}
 		return os.WriteFile(target, b, 0644)
 	}))
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	must(err)
-	defer clear(key)
-	must(os.WriteFile(filepath.Join(dst, "signing.seed"), key.Seed(), 0600))
-	id := sha256.Sum256(pub)
-	keyID := hex.EncodeToString(id[:])
 	b, err := os.ReadFile(filepath.Join(src, "creator-release.toml"))
 	must(err)
 	var spec map[string]any
@@ -60,13 +49,8 @@ func main() {
 	release := spec["release"].(map[string]any)
 	release["commit"] = commit
 	release["source_snapshot"] = commit
-	spec["signing"].(map[string]any)["key_id"] = keyID
 	b, err = toml.Marshal(spec)
 	must(err)
 	must(os.WriteFile(filepath.Join(dst, "creator-release.toml"), b, 0644))
-	policy := map[string]any{"revision": 1, "keys": []any{map[string]any{"id": keyID, "repository": release["repository"], "publicKey": []byte(pub), "status": "active", "introducedRevision": 1}}}
-	b, err = json.MarshalIndent(policy, "", "  ")
-	must(err)
-	must(os.WriteFile(filepath.Join(dst, "trusted-keyring.json"), b, 0644))
-	fmt.Println("Prepared inert package and ephemeral trust policy")
+	fmt.Println("Prepared inert package")
 }

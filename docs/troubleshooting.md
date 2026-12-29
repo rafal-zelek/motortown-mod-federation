@@ -12,22 +12,9 @@ fix. `...` stands for the part that differs.
 
 When `mtpm` stops with one of these errors, the installed mods stay as they were.
 
-Run the commands in the server folder. The `mtpm` commands need your keyring. Set it
-once:
-
-```sh
-export MOTORTOWN_TRUST_KEYRING=keyring.json
-```
+Run the commands in the server folder.
 
 ## Installing
-
-### `trusted release source is required`
-
-`mtpm` does not know your keyring.
-
-```sh
-export MOTORTOWN_TRUST_KEYRING=keyring.json
-```
 
 ### `source URL requires an exact SemVer...`
 
@@ -37,7 +24,7 @@ The address has no version.
 mtpm add https://github.com/you/hello-mod@latest
 ```
 
-### `no signed release matches "latest"`
+### `no release matches "latest"`
 
 There is no final release yet. Install a test release by its number.
 
@@ -45,7 +32,7 @@ There is no final release yet. Install a test release by its number.
 mtpm add https://github.com/you/hello-mod@0.1.0-rc.1
 ```
 
-### `no signed release matches "..."`
+### `no release matches "..."`
 
 That version does not exist. Look at the mod's releases page, or take the newest.
 
@@ -53,32 +40,58 @@ That version does not exist. Look at the mod's releases page, or take the newest
 mtpm add https://github.com/you/hello-mod@latest
 ```
 
-### `unknown signing key for ...`
+### `no GitHub attestation (release-manifest.sigstore.json)`
 
-Your keyring has no key for this mod, or the author has a new key. Get the author's
-file again.
+The release was not made by the current release workflow, so `mtpm` cannot know who made
+it. Ask the author to publish a new release. For authors: publishing stops with the same
+message until you delete `mtmod-federation.zip` from the old release that it names.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/you/hello-mod/main/keyring.json
+gh release delete-asset v0.1.0 mtmod-federation.zip
 ```
 
-With mods from several authors, [add the key to your own file](mtpm.md#mods-from-several-authors).
+### `the attestation belongs to the repository "...", not "..."`
 
-### `release signing key is revoked`, `release signing key has expired`
+These files were released by someone else. Use the address of the first repository, if
+you trust it. The repository may also have a new name; then its old releases still belong
+to the old one.
 
-Look for a release with a valid key. If this fails too, the author must publish
-again. [More](trust.md#installing-after-a-key-was-revoked)
+### `the attestation does not cover the file`, `does not match the size or SHA-256`
+
+The files in the release are not the ones that GitHub attested. Do not install them.
+Try again once, in case the download was damaged, then tell the author.
+
+### `the release workflow was called at "..."`
+
+The author has to call the workflow by a [release tag of Federation](github-actions.md#attestation)
+and publish again.
+
+### `the attestation was made in a private repository`
+
+`mtpm` installs only from public repositories. The author has to make the repository
+public and publish again.
+
+### `cannot verify the attestation: ... is unknown to ...`
+
+Sigstore has new keys that your `mtpm` does not know. If the message says that the
+trusted root could not be refreshed, allow HTTPS access to `tuf-repo-cdn.sigstore.dev` and
+try again. With `--locked`, run this once:
 
 ```sh
 mtpm install
 ```
 
-### `trust policy revision ... is below ...`
+If this server cannot do either, [copy the file](trust.md#when-githubs-signing-keys-change)
+or update `mtpm`.
 
-Your keyring is older than one used on this server before. Get the newest.
+### `its name was taken over`
+
+The repository in your lock file was deleted, and someone made a new one with the same
+name. Do not update. If the author did it, remove the mod and add it again.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/you/hello-mod/main/keyring.json
+mtpm remove you.hello-mod
+mtpm add https://github.com/you/hello-mod@latest
 ```
 
 ### `... is already declared`
@@ -202,26 +215,21 @@ needs no extra permissions.
 export MOTORTOWN_GITHUB_TOKEN=<token>
 ```
 
-`mtpm install --locked` does not use up this limit for public repositories. If it
-shows this message, update `mtpm`.
+`mtpm install --locked` does not use up this limit except for mods pinned to a
+commit.
 
 ### `GitHub HTTP status ...: access denied`
 
-The token is wrong, or it may not read this repository. Use a token
-[with read access](mtpm.md#private-repositories).
+The token is wrong or has expired. Use [another one](mtpm.md#github-token), or none.
 
 ```sh
-export MOTORTOWN_GITHUB_TOKEN=<token>
+unset MOTORTOWN_GITHUB_TOKEN
 ```
 
 ### `GitHub release resource not found`
 
-The address is wrong, or the repository is private. Check the address. For a private
-repository, use a token.
-
-```sh
-export MOTORTOWN_GITHUB_TOKEN=<token>
-```
+The address is wrong, the release was deleted, or the repository is private. Private
+repositories are not supported.
 
 ### `open motortown.toml: file exists`
 
@@ -251,13 +259,17 @@ There is no `motortown.lock` yet.
 mtpm install
 ```
 
-### `Offline starts are off for this lock`
+### `written by an older mtpm`
 
-The lock file is from an older `mtpm`. Refresh it and save the new file.
+The lock file is from the time when authors had signing keys. Write a new one and keep
+it.
 
 ```sh
 mtpm install
 ```
+
+If the author has not published an attested release yet, this stops with
+`no GitHub attestation`.
 
 ### `refusing to overwrite modified or unowned file "..."`
 
@@ -425,31 +437,10 @@ mod_loader = "1.x"
 
 ## Packing and publishing
 
-### `bundle signing requires a key`
+### `verify release before publishing: ...`
 
-```sh
-export MTMOD_SIGNING_KEY_FILE=signing-key.pem
-```
-
-To try without a key, add `--unsigned`.
-
-### `signing key ... is not a currently active key`
-
-The private key and `keyring.json` do not belong together. This prints the `id` that
-the file must have:
-
-```sh
-openssl pkey -in signing-key.pem -pubout -outform DER | tail -c 32 | openssl dgst -sha256 -r
-```
-
-### `no currently active signing key for ...`
-
-The recipe and `keyring.json` name different repositories, or the key is revoked.
-Compare them.
-
-```sh
-grep repository creator-release.toml keyring.json
-```
+`mtmod publish` found a missing or wrong attestation, or a changed file, and uploaded
+nothing. Let the [release workflow](github-actions.md) make the release.
 
 ### `cannot determine checkout revision`
 
@@ -531,15 +522,6 @@ You changed `[compatibility]`. Set at least the version in the message.
 version = "0.2.0"
 ```
 
-### `Algorithm ed25519 not found`
-
-The `openssl` that comes with macOS cannot make this key. Use another one.
-
-```sh
-brew install openssl
-export PATH="$(brew --prefix openssl)/bin:$PATH"
-```
-
 ### `Releases run only from a manual dispatch on the default branch`
 
 Start the workflow by hand, on the default branch.
@@ -548,12 +530,20 @@ Start the workflow by hand, on the default branch.
 gh workflow run release.yml -f tag=v0.1.0-rc.1
 ```
 
-### `No signing key. Pass the signing-key secret`
+### `This workflow was called as ...`
 
-The repository does not have your key.
+Name a release tag of Federation after `@`, not a branch or a commit.
+
+```yaml
+uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@v0.0.1-rc.7
+```
+
+### `This repository is private`
+
+Mods can be released only from public repositories.
 
 ```sh
-gh secret set MTMOD_SIGNING_KEY_PEM < signing-key.pem
+gh repo edit you/hello-mod --visibility public --accept-visibility-change-consequences
 ```
 
 ### `GitHub Release ... must already exist and be published`

@@ -13,7 +13,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 )
 
-// FetchRelease materializes an exact, signed Federation release from the one
+// FetchRelease materializes an exact, attested Federation release from the one
 // envelope on a shared product release. The destination must not exist.
 func (c *Client) FetchRelease(ctx context.Context, repository, tag, output string) (fedrelease.Verified, error) {
 	var zero fedrelease.Verified
@@ -34,7 +34,7 @@ func (c *Client) FetchRelease(ctx context.Context, repository, tag, output strin
 	if r.Prerelease == false {
 		return zero, fmt.Errorf("candidate release %s is not marked prerelease", tag)
 	}
-	if !r.hasEnvelope() {
+	if !r.published() {
 		return zero, fmt.Errorf("candidate release %s lacks %s", tag, EnvelopeName)
 	}
 	s, cleanup, err := s.releaseEnvelope(ctx, r)
@@ -42,7 +42,7 @@ func (c *Client) FetchRelease(ctx context.Context, repository, tag, output strin
 		return zero, err
 	}
 	defer cleanup()
-	signed, err := c.readSignedRoot(ctx, s, source.RepositoryURL, r)
+	attested, err := c.readAttestedRoot(ctx, s, source.RepositoryURL, r)
 	if err != nil {
 		return zero, err
 	}
@@ -52,18 +52,18 @@ func (c *Client) FetchRelease(ctx context.Context, repository, tag, output strin
 	if err := s.json(ctx, "/commits/"+url.PathEscape("refs/tags/"+tag), &commit); err != nil {
 		return zero, err
 	}
-	if !strings.EqualFold(signed.root.Commit, commit.SHA) {
-		return zero, errors.New("signed candidate commit differs from GitHub tag")
+	if !strings.EqualFold(attested.root.Commit, commit.SHA) {
+		return zero, errors.New("candidate commit differs from GitHub tag")
 	}
 	staging, err := os.MkdirTemp(filepath.Dir(output), ".mtmod-candidate-*")
 	if err != nil {
 		return zero, err
 	}
 	defer os.RemoveAll(staging)
-	if err := s.stageBaseline(ctx, r, signed, staging); err != nil {
+	if err := s.stageBaseline(ctx, r, attested, staging); err != nil {
 		return zero, err
 	}
-	verified, err := fedrelease.Verify(filepath.Join(staging, fedrelease.RootName), c.Keyring)
+	verified, err := fedrelease.Verify(filepath.Join(staging, fedrelease.RootName))
 	if err != nil {
 		return zero, err
 	}

@@ -11,24 +11,23 @@ Stop the server first. The commands are for Linux; see [Windows](#on-windows).
    ```
 2. Download the installer, `mtpm`.
    ```sh
-   curl -L https://github.com/rafal-zelek/motortown-mod-federation/releases/download/v0.0.1-rc.3/motortown-federation-linux-amd64.tar.gz | tar -xz --strip-components=1 motortown-federation-linux-amd64/mtpm
+   curl -L https://github.com/rafal-zelek/motortown-mod-federation/releases/download/v0.0.1-rc.7/motortown-federation-linux-amd64.tar.gz | tar -xz --strip-components=1 motortown-federation-linux-amd64/mtpm
    ```
 3. Create the settings file, `motortown.toml`.
    ```sh
    ./mtpm init
    ```
-4. Download the author's public key.
+4. Install the mod. The last line must be `Restart required: package files changed`.
    ```sh
-   curl -fLO https://raw.githubusercontent.com/you/hello-mod/main/keyring.json
+   ./mtpm add https://github.com/you/hello-mod@latest
    ```
-5. Install the mod. The last line must be `Restart required: package files changed`.
-   ```sh
-   ./mtpm add https://github.com/you/hello-mod@latest --keyring keyring.json
-   ```
-   `mtpm` shows what VirusTotal says about the mod, with a link. If a scanner flags
+   `mtpm` checks that GitHub built the mod from that repository and tells you so in
+   one line. If it did not, nothing is installed. [More](trust.md)
+
+   `mtpm` also shows what VirusTotal says about the mod, with a link. If a scanner flags
    it, or nobody scanned it, `mtpm` stops and prints what to add to the command if
    you want the mod anyway. [More](mtpm.md#virus-scan-results)
-6. Start the server. Under Wine or Proton, set this for it, or no mod starts:
+5. Start the server. Under Wine or Proton, set this for it, or no mod starts:
    ```sh
    export WINEDLLOVERRIDES="version=n,b"
    ```
@@ -48,7 +47,7 @@ interval_seconds = 30
 Apply it, then restart the server.
 
 ```sh
-./mtpm install --keyring keyring.json
+./mtpm install
 ```
 
 ## Update or remove
@@ -56,9 +55,9 @@ Apply it, then restart the server.
 Stop the server first.
 
 ```sh
-./mtpm update --check --keyring keyring.json                  # what is new?
-./mtpm update you.hello-mod --to 0.2.0 --keyring keyring.json
-./mtpm remove you.hello-mod --keyring keyring.json
+./mtpm update --check                  # what is new?
+./mtpm update you.hello-mod --to 0.2.0
+./mtpm remove you.hello-mod
 ```
 
 ## What is on disk now

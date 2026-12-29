@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/zip"
-	"crypto/ed25519"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -14,17 +13,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
-	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 )
 
-func TestBundleFromSignedCandidateThroughFakeGitHub(t *testing.T) {
-	t.Run("loose objects", func(t *testing.T) { testBundleFromSignedCandidate(t, false) })
-	t.Run("packed objects", func(t *testing.T) { testBundleFromSignedCandidate(t, true) })
+func TestBundleFromCandidateThroughFakeGitHub(t *testing.T) {
+	t.Run("loose objects", func(t *testing.T) { testBundleFromCandidate(t, false) })
+	t.Run("packed objects", func(t *testing.T) { testBundleFromCandidate(t, true) })
 }
 
-func testBundleFromSignedCandidate(t *testing.T, packed bool) {
+func testBundleFromCandidate(t *testing.T, packed bool) {
 	work := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
@@ -38,22 +38,6 @@ func testBundleFromSignedCandidate(t *testing.T, packed bool) {
 	}
 	git("init", "-q")
 	git("remote", "add", "origin", "https://github.com/acme/game-mod")
-	public, private, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring := &signing.Keyring{Revision: 1, Keys: []signing.Key{{ID: signing.KeyID(public), PublicKey: public, Repository: "https://github.com/acme/game-mod", Status: signing.Active, IntroducedRevision: 1}}}
-	ring, err := json.Marshal(keyring)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(work, "release/federation"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	keyringPath := filepath.Join(work, "release/federation/keyring.json")
-	if err := os.WriteFile(keyringPath, ring, 0600); err != nil {
-		t.Fatal(err)
-	}
 	recipe := filepath.Join(work, "creator-release.toml")
 	content := `[mod]
 id = "acme.test"
@@ -78,10 +62,6 @@ lua = "Scripts/main.lua"
 	}
 	// Promotion must work in the distroless image, which has no git.
 	t.Setenv("PATH", t.TempDir())
-	seed := filepath.Join(work, "seed")
-	if err := os.WriteFile(seed, private.Seed(), 0600); err != nil {
-		t.Fatal(err)
-	}
 	input := filepath.Join(work, "input")
 	if err := os.MkdirAll(filepath.Join(input, "Scripts"), 0755); err != nil {
 		t.Fatal(err)
@@ -96,7 +76,7 @@ lua = "Scripts/main.lua"
 		t.Fatal(err)
 	}
 	rc := filepath.Join(work, "rc")
-	rcOpts := release.RecipeOptions{Version: "1.0.0", Tag: "v2.0.0-rc.1", Commit: commit, Keyring: keyringPath, KeyFile: seed, OutputDir: rc,
+	rcOpts := release.RecipeOptions{Version: "1.0.0", Tag: "v2.0.0-rc.1", Commit: commit, OutputDir: rc,
 		InputExecutables: map[string]bool{"tool": true}}
 	if err := resolveBundleChannel(recipe, &rcOpts); err != nil {
 		t.Fatal(err)
@@ -106,9 +86,11 @@ lua = "Scripts/main.lua"
 		t.Fatal(err)
 	}
 	defer cleanup()
-	if _, err := release.Bundle(t.Context(), spec.RecipeInputDir(), spec, release.BundleOptions{OutputDir: rc, KeyFile: seed}); err != nil {
+	if _, err := release.Bundle(t.Context(), spec.RecipeInputDir(), spec, release.BundleOptions{OutputDir: rc}); err != nil {
 		t.Fatal(err)
 	}
+	sigstore := attesttest.New(t, "sigstore")
+	sigstore.AttestRelease(rc)
 	var envelope []byte
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -143,18 +125,18 @@ lua = "Scripts/main.lua"
 	}))
 	defer server.Close()
 	t.Setenv("GH_TOKEN", "fixture-token")
-	client := &github.Client{APIBaseURL: server.URL, Keyring: keyring}
+	client := &github.Client{APIBaseURL: server.URL, Trust: attest.NewVerifier(attest.Roots{Override: sigstore.Root()})}
 	if _, err := client.Publish(t.Context(), rc); err != nil {
 		t.Fatal(err)
 	}
 	if err := bundleCommand(t.Context(), []string{"--file", recipe, "--tag", "v2.0.0", "--from-candidate", "v2.0.0-rc.1"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "requires --output") {
 		t.Fatalf("allowed temporary promoted output: %v", err)
 	}
-	stableOpts := release.RecipeOptions{Version: "1.0.0", Tag: "v2.0.0", Commit: commit, Keyring: keyringPath, KeyFile: seed}
+	stableOpts := release.RecipeOptions{Version: "1.0.0", Tag: "v2.0.0", Commit: commit}
 	if err := resolveBundleChannel(recipe, &stableOpts); err != nil {
 		t.Fatal(err)
 	}
-	selected, done, err := fetchCandidateInputWithClient(t.Context(), recipe, "v2.0.0-rc.1", &stableOpts, client)
+	selected, done, err := fetchCandidateInput(t.Context(), recipe, "v2.0.0-rc.1", &stableOpts, client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +153,10 @@ lua = "Scripts/main.lua"
 	}
 	defer finish()
 	output := filepath.Join(work, "stable")
-	if _, err := release.Bundle(t.Context(), stable.RecipeInputDir(), stable, release.BundleOptions{OutputDir: output, KeyFile: seed}); err != nil {
+	if _, err := release.Bundle(t.Context(), stable.RecipeInputDir(), stable, release.BundleOptions{OutputDir: output}); err != nil {
 		t.Fatal(err)
 	}
-	verified, err := release.Verify(filepath.Join(output, release.RootName), keyring)
+	verified, err := release.Verify(filepath.Join(output, release.RootName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +184,7 @@ lua = "Scripts/main.lua"
 	if err := os.WriteFile(recipe, append([]byte(content), []byte("\n# uncommitted change\n")...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := fetchCandidateInputWithClient(t.Context(), recipe, "v2.0.0-rc.1", &stableOpts, client); err == nil || !strings.Contains(err.Error(), "differs from the checked-out source commit") {
+	if _, _, err := fetchCandidateInput(t.Context(), recipe, "v2.0.0-rc.1", &stableOpts, client); err == nil || !strings.Contains(err.Error(), "differs from the checked-out source commit") {
 		t.Fatalf("accepted changed source recipe: %v", err)
 	}
 }

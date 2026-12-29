@@ -23,18 +23,13 @@ import (
 type BundleOptions struct {
 	OutputDir string
 	Previous  string
-	KeyFile   string
-	// Unsigned is the author's explicit request to bundle without signing.
-	Unsigned bool
 }
 
 type BundleResult struct {
 	ReleaseRootPath string
-	SignaturePath   string
 	RegistryPath    string
 	ChecksumsPath   string
 	VTStatus        string
-	SignStatus      string
 }
 
 type prepared struct {
@@ -92,42 +87,12 @@ func emit(ctx context.Context, inputDir string, spec CreatorRelease, options Bun
 	if err := requireClean(output); err != nil {
 		return BundleResult{}, err
 	}
-	if err := spec.separateSigningKey(options.KeyFile); err != nil {
-		return BundleResult{}, err
-	}
 	if inputDir != "" {
 		if err := validateInput(spec, inputDir, output); err != nil {
 			return BundleResult{}, err
 		}
 	}
-	var privateKey []byte
-	result := BundleResult{VTStatus: "skipped_by_policy", SignStatus: "skipped_by_policy"}
-	switch {
-	case inputDir == "" || spec.Bundle.Sign == "off":
-	case options.Unsigned:
-		if spec.Bundle.Sign == "required" {
-			return result, fmt.Errorf("bundle.sign = \"required\" does not allow --unsigned")
-		}
-		if options.KeyFile != "" {
-			return result, fmt.Errorf("--unsigned cannot be combined with --key-file")
-		}
-		result.SignStatus = "skipped_by_flag"
-	default:
-		privateKey, err = readKey(options.KeyFile)
-		if err != nil {
-			return result, err
-		}
-		defer clear(privateKey)
-		if len(privateKey) == 0 {
-			hint := ", or pass --unsigned for a bundle that is not signed"
-			if spec.Bundle.Sign == "required" {
-				hint = ""
-			}
-			return result, fmt.Errorf("bundle signing requires a key: set MTMOD_SIGNING_KEY_FILE (or --key-file) or MTMOD_SIGNING_KEY_PEM%s", hint)
-		} else if _, err := signer(spec, privateKey); err != nil {
-			return result, err
-		}
-	}
+	result := BundleResult{VTStatus: "skipped_by_policy"}
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
 		return result, err
 	}
@@ -146,15 +111,7 @@ func emit(ctx context.Context, inputDir string, spec CreatorRelease, options Bun
 			return result, err
 		}
 	}
-	var signature []byte
-	if len(privateKey) > 0 {
-		signature, err = sign(&built.root, spec, privateKey)
-		if err != nil {
-			return result, err
-		}
-		result.SignStatus = "signed"
-	}
-	if err := writeRelease(stage, built.root, signature); err != nil {
+	if err := writeRelease(stage, built.root); err != nil {
 		return result, err
 	}
 	if err := requireClean(output); err != nil {
@@ -172,9 +129,6 @@ func emit(ctx context.Context, inputDir string, spec CreatorRelease, options Bun
 	result.ReleaseRootPath = filepath.Join(output, RootName)
 	result.RegistryPath = filepath.Join(output, RegistryName)
 	result.ChecksumsPath = filepath.Join(output, ChecksumsName)
-	if len(signature) > 0 {
-		result.SignaturePath = filepath.Join(output, SignatureName)
-	}
 	return result, nil
 }
 
@@ -381,9 +335,9 @@ func prepare(spec CreatorRelease, directory, previousOverride string) (prepared,
 						return built, spec.unchangedSince.changed(pkg)
 					}
 					if !same {
-						return built, fmt.Errorf("package %s version %s differs from the signed previous package; bump [mod].version", pkg.ID, pkg.Version)
+						return built, fmt.Errorf("package %s version %s differs from the published package; bump [mod].version", pkg.ID, pkg.Version)
 					}
-					// Reuse the signed archive so repeated product releases preserve the
+					// Reuse the published archive so repeated product releases preserve the
 					// exact package bytes, including ZIP metadata.
 					if err := os.Remove(path); err != nil {
 						return built, err
