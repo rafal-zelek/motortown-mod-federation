@@ -23,6 +23,17 @@ import (
 func runtimeFixture(t *testing.T, hotReload bool) (Service, string) {
 	t.Helper()
 	svc, registry, project := newFixture(t)
+	rewritePackages(t, registry, func(pkg *manifest.PackageManifest) { pkg.Engine.ModLoader = ">=1.0.0 <2.0.0" })
+	svc.RuntimeFiles = func(context.Context, string, string) (map[string][]byte, error) {
+		return map[string][]byte{"MotorTown/Binaries/Win64/dwmapi.dll": []byte("verified vendor fixture"), runtimePrefix + "UE4SS.dll": []byte("verified runtime fixture")}, nil
+	}
+	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.HotReload = hotReload })
+	return svc, project
+}
+
+// rewritePackages edits every fixture package manifest and signs the result.
+func rewritePackages(t *testing.T, registry *fixtureRegistry, edit func(*manifest.PackageManifest)) {
+	t.Helper()
 	registry.mu.Lock()
 	for _, rel := range registry.releases {
 		var rootID, sigID int
@@ -66,8 +77,9 @@ func runtimeFixture(t *testing.T, hotReload bool) (Service, string) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					pkg.Engine.ModLoader = ">=1.0.0 <2.0.0"
-					data, err = manifest.CanonicalPackage(pkg)
+					edit(&pkg)
+					// Not CanonicalPackage: tests also sign invalid manifests.
+					data, err = toml.Marshal(pkg)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -97,11 +109,6 @@ func runtimeFixture(t *testing.T, hotReload bool) (Service, string) {
 		registry.assets[sigID] = ed25519.Sign(ed25519.NewKeyFromSeed(make([]byte, 32)), raw)
 	}
 	registry.mu.Unlock()
-	svc.RuntimeFiles = func(context.Context, string, string) (map[string][]byte, error) {
-		return map[string][]byte{"MotorTown/Binaries/Win64/dwmapi.dll": []byte("verified vendor fixture"), runtimePrefix + "UE4SS.dll": []byte("verified runtime fixture")}, nil
-	}
-	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Runtime.HotReload = hotReload })
-	return svc, project
 }
 func editRuntimeProfile(t *testing.T, path string, edit func(*manifest.Project)) {
 	t.Helper()

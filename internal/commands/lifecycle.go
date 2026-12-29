@@ -441,6 +441,9 @@ func (s Service) Doctor(path string) error {
 	if index.LockSHA256 != "" && hash(lock) != index.LockSHA256 {
 		drift = append(drift, "lockfile changed or missing since install")
 	}
+	if err := s.rejectLegacyMods(p.target.Root, index.Replaces); err != nil {
+		drift = append(drift, err.Error())
+	}
 	if index.DesiredSHA256 == "" {
 		s.printf("No installed profile recorded\n")
 	}

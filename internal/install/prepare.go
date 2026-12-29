@@ -85,6 +85,16 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 
 	next := index
 	next.Claims = nil
+	// packages is the whole installation, so the lists are rebuilt from it.
+	next.Replaces = nil
+	for _, pkg := range packages {
+		if names := pkg.Archive.Manifest.Replaces; len(names) > 0 {
+			if next.Replaces == nil {
+				next.Replaces = make(map[string][]string)
+			}
+			next.Replaces[pkg.Archive.artifact.PackageID] = names
+		}
+	}
 	for _, claim := range index.Claims {
 		if !replacing[claim.Package] {
 			next.Claims = append(next.Claims, claim)

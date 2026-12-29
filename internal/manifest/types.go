@@ -93,6 +93,7 @@ type PackageManifest struct {
 	ID                           string             `toml:"id"`
 	Version                      string             `toml:"version"`
 	License                      string             `toml:"license,omitempty"`
+	Replaces                     []string           `toml:"replaces,omitempty"`
 	Engine                       Engine             `toml:"engine"`
 	TestedBuilds                 []string           `toml:"tested_builds,omitempty"`
 	CompatibilityContractVersion int                `toml:"compatibility_contract_version,omitempty"`

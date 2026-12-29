@@ -37,6 +37,8 @@ type declarativeRecipe struct {
 		Version    string `toml:"version"`
 		Repository string `toml:"repository"`
 		License    string `toml:"license"`
+		// Standalone UE4SS mod directories this package takes over from.
+		Replaces []string `toml:"replaces"`
 	} `toml:"mod"`
 	Compatibility struct {
 		GameBuilds []string `toml:"game_builds"`
@@ -103,6 +105,9 @@ func readDeclarativeRecipe(filename string, data []byte) (creatorRecipe, error) 
 	}
 	if err := manifest.ValidateExactVersion(r.Mod.Version); err != nil {
 		return recipe, fmt.Errorf("mod.version: %w", err)
+	}
+	if err := manifest.ValidateReplaces(r.Mod.Replaces); err != nil {
+		return recipe, fmt.Errorf("mod.replaces%w", err)
 	}
 	recipe.Release.Repository = r.Mod.Repository
 	if recipe.Release.Repository == "" {
@@ -198,6 +203,7 @@ func (r *declarativeRecipe) packageManifest() (manifest.PackageManifest, error) 
 	targetConfig := "mtmod/config/" + r.Mod.ID + ".json"
 	pkg := manifest.PackageManifest{
 		Schema: "motortown/package/v1", ID: r.Mod.ID, Version: r.Mod.Version, License: r.Mod.License,
+		Replaces:     r.Mod.Replaces,
 		Engine:       manifest.Engine{Game: "MotorTown", ModLoader: r.Compatibility.ModLoader},
 		TestedBuilds: r.Compatibility.GameBuilds,
 		Features:     make(map[string]manifest.Feature, len(r.Features)),

@@ -28,43 +28,54 @@ const runtimePrefix = "MotorTown/Binaries/Win64/ue4ss/"
 // allowed: it is the ordinary way to load Blueprint mods.
 var debugMods = []string{"CheatManagerEnablerMod", "ConsoleCommandsMod", "ConsoleEnablerMod", "Keybinds"}
 
+// readModsFile reads a small file below the UE4SS Mods directory, if present.
+func readModsFile(root, name string) ([]byte, bool, error) {
+	filename, err := ownership.SafePath(root, runtimePrefix+"Mods/"+name)
+	if err != nil {
+		return nil, false, err
+	}
+	info, err := os.Stat(filename)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, false, fmt.Errorf("%s must be a regular file no larger than 1 MiB", filepath.ToSlash(filename))
+	}
+	data, err := os.ReadFile(filename)
+	return data, true, err
+}
+
+// modsTxtLines returns the numbers of the mods.txt lines that start mod.
+func modsTxtLines(registrations []byte, mod string) []int {
+	var numbers []int
+	for i, line := range strings.Split(strings.TrimPrefix(string(registrations), "\ufeff"), "\n") {
+		// UE4SS skips lines containing ';' and ignores spaces.
+		if strings.Contains(line, ";") {
+			continue
+		}
+		fields := strings.Split(strings.ReplaceAll(strings.TrimSpace(line), " ", ""), ":")
+		if len(fields) > 1 && strings.EqualFold(fields[0], mod) && strings.HasPrefix(fields[len(fields)-1], "1") {
+			numbers = append(numbers, i+1)
+		}
+	}
+	return numbers
+}
+
 // rejectDebugMods refuses an install while UE4SS would start one of debugMods,
 // through mods.txt or an enabled.txt marker.
 func rejectDebugMods(root string) error {
-	read := func(name string) ([]byte, bool, error) {
-		filename, err := ownership.SafePath(root, runtimePrefix+"Mods/"+name)
-		if err != nil {
-			return nil, false, err
-		}
-		info, err := os.Stat(filename)
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return nil, false, fmt.Errorf("%s must be a regular file no larger than 1 MiB", filepath.ToSlash(filename))
-		}
-		data, err := os.ReadFile(filename)
-		return data, true, err
-	}
-	registrations, _, err := read("mods.txt")
+	registrations, _, err := readModsFile(root, "mods.txt")
 	if err != nil {
 		return err
 	}
 	for _, mod := range debugMods {
-		for _, line := range strings.Split(strings.TrimPrefix(string(registrations), "\ufeff"), "\n") {
-			// UE4SS skips lines containing ';' and ignores spaces.
-			if strings.Contains(line, ";") {
-				continue
-			}
-			fields := strings.Split(strings.ReplaceAll(strings.TrimSpace(line), " ", ""), ":")
-			if len(fields) > 1 && strings.EqualFold(fields[0], mod) && strings.HasPrefix(fields[len(fields)-1], "1") {
-				return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s enabled in mods.txt; set it to %s : 0", mod, mod)
-			}
+		if len(modsTxtLines(registrations, mod)) > 0 {
+			return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s enabled in mods.txt; set it to %s : 0", mod, mod)
 		}
-		if _, exists, err := read(mod + "/enabled.txt"); err != nil {
+		if _, exists, err := readModsFile(root, mod+"/enabled.txt"); err != nil {
 			return err
 		} else if exists {
 			return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s; remove %sMods/%s/enabled.txt", mod, runtimePrefix, mod)
