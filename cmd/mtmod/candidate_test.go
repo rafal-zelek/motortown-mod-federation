@@ -20,6 +20,11 @@ import (
 )
 
 func TestBundleFromSignedCandidateThroughFakeGitHub(t *testing.T) {
+	t.Run("loose objects", func(t *testing.T) { testBundleFromSignedCandidate(t, false) })
+	t.Run("packed objects", func(t *testing.T) { testBundleFromSignedCandidate(t, true) })
+}
+
+func testBundleFromSignedCandidate(t *testing.T, packed bool) {
 	work := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
@@ -65,6 +70,14 @@ lua = "Scripts/main.lua"
 	git("add", ".")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "source")
 	commit := git("rev-parse", "HEAD")
+	if packed {
+		git("gc", "-q")
+		if loose := git("count-objects"); !strings.HasPrefix(loose, "0 objects") {
+			t.Fatalf("fixture still has loose objects: %s", loose)
+		}
+	}
+	// Promotion must work in the distroless image, which has no git.
+	t.Setenv("PATH", t.TempDir())
 	seed := filepath.Join(work, "seed")
 	if err := os.WriteFile(seed, private.Seed(), 0600); err != nil {
 		t.Fatal(err)
@@ -178,11 +191,10 @@ lua = "Scripts/main.lua"
 		}
 	}
 	// A CRLF checkout of the committed recipe is not a source change.
-	git("config", "core.autocrlf", "true")
 	if err := os.WriteFile(recipe, []byte(strings.ReplaceAll(content, "\n", "\r\n")), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := requireCommittedRecipe(recipe); err != nil {
+	if err := release.RequireCommittedRecipe(recipe); err != nil {
 		t.Fatalf("rejected CRLF checkout: %v", err)
 	}
 	if err := os.WriteFile(recipe, append([]byte(content), []byte("\n# uncommitted change\n")...), 0600); err != nil {

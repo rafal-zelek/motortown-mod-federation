@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -42,7 +41,7 @@ func fetchCandidateInputWithClient(ctx context.Context, filename, tag string, op
 	if opts.Commit != "" && !strings.EqualFold(opts.Commit, commit) {
 		return "", nil, fmt.Errorf("requested commit differs from checked-out HEAD")
 	}
-	if err := requireCommittedRecipe(filename); err != nil {
+	if err := release.RequireCommittedRecipe(filename); err != nil {
 		return "", nil, err
 	}
 	temp, err := os.MkdirTemp("", "mtmod-candidate-*")
@@ -78,35 +77,4 @@ func fetchCandidateInputWithClient(ctx context.Context, filename, tag string, op
 	}
 	opts.InputExecutables = executables
 	return input, cleanup, nil
-}
-
-func requireCommittedRecipe(filename string) error {
-	abs, err := filepath.Abs(filename)
-	if err != nil {
-		return err
-	}
-	abs, err = filepath.EvalSymlinks(abs)
-	if err != nil {
-		return err
-	}
-	// "HEAD:./name" lets git locate the file, avoiding a comparison of its path
-	// spelling with ours (they can differ on Windows). hash-object applies the
-	// checkout filters, so CRLF conversion alone is not reported as a change.
-	git := func(args ...string) (string, error) {
-		out, err := exec.Command("git", append([]string{"-C", filepath.Dir(abs)}, args...)...).Output()
-		return strings.TrimSpace(string(out)), err
-	}
-	name := filepath.Base(abs)
-	committed, err := git("rev-parse", "--verify", "HEAD:./"+name)
-	if err != nil {
-		return fmt.Errorf("candidate recipe is not committed at HEAD: %w", err)
-	}
-	working, err := git("hash-object", "--", name)
-	if err != nil {
-		return fmt.Errorf("hash candidate recipe: %w", err)
-	}
-	if committed != working {
-		return fmt.Errorf("candidate recipe differs from the checked-out source commit")
-	}
-	return nil
 }

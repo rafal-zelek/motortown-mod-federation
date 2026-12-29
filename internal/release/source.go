@@ -10,17 +10,18 @@ import (
 
 // CheckoutCommit reads the checked-out Git revision without requiring a git executable.
 func CheckoutCommit(dir string) (string, error) {
-	gitdir, err := lookupGitDir(dir)
+	_, gitdir, err := lookupGitDir(dir)
 	if err != nil {
 		return "", err
 	}
 	return readCheckoutHead(gitdir)
 }
 
-func lookupGitDir(dir string) (string, error) {
+// lookupGitDir returns the work tree root containing dir and its Git directory.
+func lookupGitDir(dir string) (string, string, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	for {
 		dot := filepath.Join(dir, ".git")
@@ -30,21 +31,21 @@ func lookupGitDir(dir string) (string, error) {
 			if !info.IsDir() {
 				data, err := os.ReadFile(dot)
 				if err != nil {
-					return "", err
+					return "", "", err
 				}
 				raw := strings.TrimSpace(string(data))
 				if !strings.HasPrefix(raw, "gitdir: ") {
-					return "", fmt.Errorf("invalid .git file")
+					return "", "", fmt.Errorf("invalid .git file")
 				}
 				gitdir = strings.TrimSpace(strings.TrimPrefix(raw, "gitdir: "))
 				if !filepath.IsAbs(gitdir) {
 					gitdir = filepath.Join(dir, gitdir)
 				}
 			}
-			return gitdir, nil
+			return dir, gitdir, nil
 		}
 		if !os.IsNotExist(err) {
-			return "", err
+			return "", "", err
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -52,7 +53,7 @@ func lookupGitDir(dir string) (string, error) {
 		}
 		dir = parent
 	}
-	return "", fmt.Errorf("no Git checkout found")
+	return "", "", fmt.Errorf("no Git checkout found")
 }
 
 func readCheckoutHead(gitdir string) (string, error) {

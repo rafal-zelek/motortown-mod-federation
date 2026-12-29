@@ -123,7 +123,7 @@ func readDeclarativeRecipe(filename string, data []byte) (creatorRecipe, error) 
 }
 
 func inferRecipeRepository(dir string) (string, error) {
-	gitdir, err := lookupGitDir(dir)
+	_, gitdir, err := lookupGitDir(dir)
 	if err == nil {
 		dirs, dirErr := checkoutGitDirs(gitdir)
 		if dirErr != nil {
