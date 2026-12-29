@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -149,14 +148,12 @@ func (spec *CreatorRelease) validate(output string) error {
 			return fmt.Errorf("release.source_snapshot must equal the immutable release.commit")
 		}
 	} else {
-		cmd := exec.Command("git", "rev-parse", "--verify", "HEAD")
-		cmd.Dir = spec.base
-		head, err := cmd.Output()
+		head, err := CheckoutCommit(spec.base)
 		if err != nil {
 			return fmt.Errorf("read checked-out HEAD: %w", err)
 		}
-		if strings.TrimSpace(string(head)) != spec.Release.Commit {
-			return fmt.Errorf("release.commit %s differs from HEAD %s", spec.Release.Commit, strings.TrimSpace(string(head)))
+		if head != spec.Release.Commit {
+			return fmt.Errorf("release.commit %s differs from HEAD %s", spec.Release.Commit, head)
 		}
 	}
 	if spec.Signing.Algorithm != "" && spec.Signing.Algorithm != "ed25519" {

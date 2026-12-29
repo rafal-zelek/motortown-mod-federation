@@ -30,6 +30,7 @@ type publishHistory struct {
 	uploads       int
 	writes        []string
 	historyStatus int
+	flagged       map[string]bool
 }
 
 func newPublishHistory(t *testing.T) (*publishHistory, *Client) {
@@ -49,7 +50,7 @@ func newPublishHistory(t *testing.T) (*publishHistory, *Client) {
 		}
 		describe := func(index int) map[string]any {
 			tag := h.tags[index]
-			return map[string]any{"id": index + 1, "tag_name": tag, "assets": h.assets[tag],
+			return map[string]any{"id": index + 1, "tag_name": tag, "assets": h.assets[tag], "prerelease": h.flagged[tag],
 				"upload_url": server.URL + path + "/releases/" + strconv.Itoa(index+1) + "/assets{?name,label}"}
 		}
 		route := strings.TrimPrefix(r.URL.Path, path)
@@ -241,4 +242,12 @@ func TestPublishRejectsChangedBytesUnderPublishedVersion(t *testing.T) {
 			h.publish(t, c, h.bundle(t, version, "rebuild-2", historyOldLoader, "one"))
 		})
 	}
+}
+
+func TestPublishIgnoresUnsignedPrereleaseFlag(t *testing.T) {
+	h, c := newPublishHistory(t)
+	h.publish(t, c, h.bundle(t, "1.10.0", "mods-v1.10.0", historyOldLoader, "one"))
+	// Anyone with write access can flip this flag; the signed root says stable.
+	h.flagged = map[string]bool{"mods-v1.10.0": true}
+	h.reject(t, c, h.bundle(t, "1.9.0", "mods-v1.9.0", historyNarrow, "two"), "predates published stable package")
 }

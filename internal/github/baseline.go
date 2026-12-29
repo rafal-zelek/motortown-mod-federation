@@ -226,7 +226,8 @@ func (c *Client) selectPackageBaselines(ctx context.Context, s session, reposito
 			return nil, errors.New("invalid GitHub release history")
 		}
 		for _, r := range releases {
-			if r.Draft || r.Prerelease && !publishing || !r.publishedPackageRelease() {
+			// GitHub's prerelease flag is not signed, so it never decides the channel.
+			if r.Draft || !r.publishedPackageRelease() {
 				continue
 			}
 			product := versionFromTag(r.Tag)
@@ -250,14 +251,13 @@ func (c *Client) selectPackageBaselines(ctx context.Context, s session, reposito
 			if signed.root.Tag != r.Tag || !publishing && signed.root.Release != product.String() {
 				return nil, fmt.Errorf("signed baseline identity differs from tag %q", r.Tag)
 			}
-			stable := !r.Prerelease
 			if publishing {
 				product, err = semver.StrictNewVersion(signed.root.Release)
 				if err != nil {
 					return nil, fmt.Errorf("baseline %s: %w", r.Tag, err)
 				}
-				stable = stable && product.Prerelease() == ""
 			}
+			stable := product.Prerelease() == ""
 			for i, q := range queries {
 				for _, a := range signed.root.Artifacts {
 					if a.PackageID != q.id || !publishing && a.PackagePath != q.path {
