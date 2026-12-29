@@ -16,6 +16,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
 	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
@@ -96,6 +97,14 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				var fetchErr error
 				if pinned {
 					release, fetchErr = s.Source.ResolveTag(ctx, selection, pin.Release)
+					// A commit dependency names its build, so only a rebuild replaces it.
+					if retiredKey(fetchErr) && p.project.Dependencies[request.ID].Commit == "" {
+						if locked {
+							return manifest.PackageManifest{}, "", fmt.Errorf("locked release cannot be installed: %w; run install without --locked to move the lock to a currently signed release of the same bytes", fetchErr)
+						}
+						release, fetchErr = s.repin(ctx, selection, pin, proposedRuntimeTarget(p.project.Target), fetchErr)
+						pinned = false
+					}
 				} else {
 					release, fetchErr = s.Source.Resolve(ctx, selection, proposedRuntimeTarget(p.project.Target))
 				}
@@ -248,6 +257,25 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 	}
 	err := run()
 	return result, cleanup, err
+}
+
+func retiredKey(err error) bool {
+	return errors.Is(err, signing.ErrRevokedKey) || errors.Is(err, signing.ErrExpiredKey)
+}
+
+// repin finds the locked package bytes in a release signed with a current key
+// after the pinned release's key was retired for the given reason.
+func (s Service) repin(ctx context.Context, selection resolver.SourceSelector, pin manifest.LockedPackage, target manifest.Target, reason error) (*github.Resolved, error) {
+	release, err := s.Source.Resolve(ctx, selection, target)
+	if err != nil {
+		return nil, fmt.Errorf("locked release %q cannot be installed and has no usable replacement: %w", pin.Release, err)
+	}
+	if release.Artifact.PackageID != pin.ID || release.Artifact.ArchiveSize != pin.Size || !samePinnedBytes(pin, release.Artifact) {
+		release.Close()
+		return nil, fmt.Errorf("release %q carries different package bytes than the locked release: %w", release.Root.Tag, reason)
+	}
+	s.printf("WARNING: %s: locked %v; using release %q with identical package bytes\n", pin.ID, reason, release.Root.Tag)
+	return release, nil
 }
 
 func samePinnedBytes(pin manifest.LockedPackage, artifact manifest.ReleaseArtifact) bool {

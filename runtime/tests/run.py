@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from lupa.lua54 import LuaRuntime
@@ -95,6 +96,21 @@ LoopInGameThreadWithDelay(10,sample)
     execute("startup.lua", installed / "main.lua", mode)
 
 
+def loader_fixture(root):
+    name = "fixture.loaders"
+    mod = root / "mtmod/mods" / name
+    (mod / "Scripts").mkdir(parents=True)
+    settings(root, name)
+    (mod / "mtmod-runtime.json").write_text(json.dumps({
+        "id": name, "target": "dedicated", "version": "1.0.0",
+        "entrypoints": {"lua": "Scripts/main.lua"},
+    }))
+    (mod / "Scripts/main.lua").write_text("")
+    (mod / "Scripts/value.lua").write_text('answer = 42\nreturn "first", "second"\n')
+    (mod / "Scripts/named.lua").write_text("local name, path = ...\nreturn { name = name, path = path }\n")
+    execute("loaders.lua", root, SCRIPTS)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--companion-dist", type=Path)
@@ -103,7 +119,16 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as work:
             startup_fixture(Path(work), hot_reload)
     with tempfile.TemporaryDirectory() as work:
-        native_fixture(Path(work))
+        loader_fixture(Path(work))
+    # native_fixture builds its libraries with GCC/Clang flags. A missing
+    # compiler elsewhere stays a failure.
+    if sys.platform == "win32":
+        print("SKIPPED native.lua: the fixture libraries need a Unix C++ compiler")
+    else:
+        with tempfile.TemporaryDirectory() as work:
+            native_fixture(Path(work))
     if args.companion_dist:
         with tempfile.TemporaryDirectory() as work:
             companion_fixture(Path(work), args.companion_dist)
+    else:
+        print("SKIPPED companion.lua: no --companion-dist payload given")

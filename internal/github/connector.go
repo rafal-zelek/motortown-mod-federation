@@ -82,12 +82,17 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 			if err != nil {
 				return nil, err
 			}
-			if !r.publishedPackageRelease() {
+			if !r.publishedPackageRelease() || !r.hasSignedFiles() {
 				continue
 			}
 			candidate, err := c.readCandidates(ctx, session, source, r)
 			if errors.Is(err, resolver.ErrPackageNotFound) {
 				continue
+			}
+			var historical *retiredRelease
+			if errors.As(err, &historical) {
+				// Another release may carry the package under a current key.
+				break
 			}
 			if err != nil {
 				return nil, err
@@ -105,7 +110,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 			return nil, err
 		}
 		for _, release := range releases {
-			if !release.publishedPackageRelease() || (!exact && release.Prerelease) {
+			if !release.publishedPackageRelease() || !release.hasSignedFiles() || (!exact && release.Prerelease) {
 				continue
 			}
 			item, err := c.readCandidates(ctx, session, source, release)
@@ -113,7 +118,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 				continue
 			}
 			var historical *retiredRelease
-			if !exact && errors.As(err, &historical) {
+			if errors.As(err, &historical) {
 				retired = append(retired, historical)
 				continue
 			}
@@ -142,14 +147,21 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return preferred(candidates[i].root, candidates[j].root)
 	})
 	if len(candidates) == 0 {
-		if len(retired) != 0 {
-			return nil, retired[0]
+		for _, historical := range retired {
+			if artifacts, _ := historical.carried(source); len(artifacts) != 0 {
+				return nil, fmt.Errorf("no release signed with a current key matches %q; re-publish the package under a current key: %w", source.Selector, historical)
+			}
 		}
 		return nil, fmt.Errorf("no signed release matches %q: %w", source.Selector, resolver.ErrPackageNotFound)
 	}
-	if len(candidates) > 1 && exact {
+	if exact {
 		if err := interchangeable(source.Selector, candidates); err != nil {
 			return nil, err
+		}
+		for _, historical := range retired {
+			if err := historical.agreesWith(source, candidates[0]); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var result *Resolved
@@ -162,11 +174,11 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return nil, err
 	}
 	for _, historical := range retired {
-		if !historical.olderThan(source, result.Artifact.Version, newestCarrier(candidates, result)) {
+		if !exact && !historical.superseded(source, candidates, result.Artifact) {
 			result.Close()
 			return nil, historical
 		}
-		result.Warnings = append(result.Warnings, "Skipped older GitHub "+historical.Error())
+		result.Warnings = append(result.Warnings, "Skipped GitHub "+historical.Error())
 	}
 	sort.Strings(result.Warnings)
 	return result, nil
@@ -328,22 +340,54 @@ func versionFromTag(tag string) *semver.Version {
 	return version
 }
 
-func (r *retiredRelease) olderThan(source resolver.SourceSelector, packageVersion string, selectedRelease *semver.Version) bool {
-	releaseVersion := versionFromTag(r.root.Tag)
-	if releaseVersion == nil || !releaseVersion.LessThan(selectedRelease) {
-		return false
-	}
-	selectedVersion, _ := semver.StrictNewVersion(packageVersion)
+// carried returns the artifacts matching source. Without a package path, a
+// release of several packages returns all of them with ErrAmbiguousPackage.
+func (r *retiredRelease) carried(source resolver.SourceSelector) ([]manifest.ReleaseArtifact, error) {
 	artifacts, err := resolver.SelectSourceArtifacts(r.root, source)
 	if errors.Is(err, resolver.ErrPackageNotFound) {
-		return true
+		return nil, nil
 	}
 	if errors.Is(err, resolver.ErrAmbiguousPackage) {
-		artifacts = r.root.Artifacts
+		return r.root.Artifacts, err
+	}
+	return artifacts, err
+}
+
+// agreesWith rejects a retired release that carries the exact requested version
+// with other bytes than the validly signed candidate.
+func (r *retiredRelease) agreesWith(source resolver.SourceSelector, selected candidate) error {
+	artifacts, err := r.carried(source)
+	if err != nil {
+		return fmt.Errorf("GitHub release %q: %w", r.root.Tag, err)
 	}
 	for _, artifact := range artifacts {
+		if identityOf(artifact) != identityOf(selected.artifact) {
+			return fmt.Errorf("exact package version %q in %q has different contents than in a release that is no longer trusted: %w",
+				source.Selector, selected.root.Tag, r)
+		}
+	}
+	return nil
+}
+
+// superseded reports whether skipping the retired release cannot hide a newer
+// package. Each package it carries must be older than the selected one, or be
+// signed with identical bytes by a current key, in a newer product release.
+func (r *retiredRelease) superseded(source resolver.SourceSelector, candidates []candidate, selected manifest.ReleaseArtifact) bool {
+	release := versionFromTag(r.root.Tag)
+	if release == nil {
+		return false
+	}
+	artifacts, _ := r.carried(source)
+	if len(artifacts) == 0 {
+		return release.LessThan(newestCarrier(candidates, selected))
+	}
+	selectedVersion, _ := semver.StrictNewVersion(selected.Version)
+	for _, artifact := range artifacts {
+		if carrier := newestCarrier(candidates, artifact); carrier != nil && release.LessThan(carrier) {
+			continue
+		}
 		version, _ := semver.StrictNewVersion(artifact.Version)
-		if !version.LessThan(selectedVersion) {
+		if !version.LessThan(selectedVersion) || !release.LessThan(newestCarrier(candidates, selected)) {
 			return false
 		}
 	}

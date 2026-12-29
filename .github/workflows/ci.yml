@@ -38,3 +38,17 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -race ./...
+
+  lua-runtime:
+    name: Lua runtime host
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      # lupa embeds Lua 5.4; native.lua builds its fixture libraries with the
+      # runner's c++. The Companion fixture needs a payload built elsewhere.
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/lua-tests"
+          "$RUNNER_TEMP/lua-tests/bin/pip" install --only-binary=:all: lupa==2.9
+          "$RUNNER_TEMP/lua-tests/bin/python" runtime/tests/run.py
