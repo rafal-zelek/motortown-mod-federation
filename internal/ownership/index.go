@@ -52,6 +52,9 @@ type Index struct {
 	DesiredSHA256 string  `json:"desired_sha256"`
 	LockSHA256    string  `json:"lock_sha256"`
 	Claims        []Claim `json:"claims"`
+	// Replaces keeps each installed package's signed replaces list, so that
+	// doctor can check it without the release.
+	Replaces map[string][]string `json:"replaces,omitempty"`
 }
 
 func Load(path string) (Index, error) {

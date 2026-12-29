@@ -19,6 +19,15 @@
     "license": {
       "type": "string"
     },
+    "replaces": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_]([A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$"
+      }
+    },
     "engine": {
       "type": "object",
       "additionalProperties": false,

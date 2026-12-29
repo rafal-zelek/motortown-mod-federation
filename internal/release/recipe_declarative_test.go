@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,6 +60,7 @@ func compactRecipeFixture(t *testing.T) (string, string, RecipeOptions) {
 
 func TestDeclarativeRecipeSignedBundle(t *testing.T) {
 	recipe, input, opts := compactRecipeFixture(t)
+	mustWrite(t, recipe, []byte(strings.Replace(compactRecipe, "license = \"MIT\"", "license = \"MIT\"\nreplaces = [\"OldMod\", \"OldReload\"]", 1)))
 	spec, done, err := LoadCreatorRecipe(recipe, input, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +79,9 @@ func TestDeclarativeRecipeSignedBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	pkg := verified.Packages[0]
+	if !slices.Equal(pkg.Replaces, []string{"OldMod", "OldReload"}) {
+		t.Fatalf("replaces: %q", pkg.Replaces)
+	}
 	if verified.Root.Artifacts[0].PackagePath != "dedicated" || pkg.ID != "test.demo" || pkg.License != "MIT" ||
 		pkg.Engine.ModLoader != ">=1.0.0-rc.1 <2.0.0" || len(pkg.TestedBuilds) != 1 || pkg.TestedBuilds[0] != "0.7.21-B1194" {
 		t.Fatalf("unexpected verified manifest: %+v", pkg)
@@ -158,6 +163,11 @@ func TestDeclarativeRecipeRejectsInvalidInputs(t *testing.T) {
 		{"default = 0.1", "default = 1.1", "validate config"},
 		{"min = 0", "min = false", "compile schema"},
 		{"target = \"dedicated\"", "target = \"Mods/Custom\"", "mod.target"},
+		{"license = \"MIT\"", "replaces = [\"../Old\"]", "mod.replaces[0]"},
+		{"license = \"MIT\"", "replaces = [\"Old\", \"OLD\"]", "mod.replaces[1]: duplicate"},
+		{"license = \"MIT\"", "replaces = [\"Keybinds\"]", "mod.replaces[0]"},
+		{"license = \"MIT\"", "replaces = [\"\"]", "mod.replaces[0]"},
+		{"license = \"MIT\"", "replaces = \"Old\"", "creator recipe"},
 	} {
 		t.Run(tc.replace, func(t *testing.T) {
 			filename, input, opts := compactRecipeFixture(t)

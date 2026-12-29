@@ -161,6 +161,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {
 				return fmt.Errorf("%s: %w", pkg.ID, err)
 			}
+			if len(pkg.Replaces) > 0 {
+				s.printf("%s@%s replaces standalone UE4SS mods: %s (refused while UE4SS would load one)\n", pkg.ID, pkg.Version, strings.Join(pkg.Replaces, ", "))
+			}
 			contract, err := compatibility.ContractSHA256(pkg)
 			if err != nil {
 				return err
@@ -246,6 +249,11 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				}
 			}
 			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
+		}
+		if !findingsOnly {
+			if err := s.rejectLegacyMods(p.target.Root, replacedMods(result.packages)); err != nil {
+				return err
+			}
 		}
 		if err := s.resolveRuntime(ctx, p, locked, needsRuntime, &result); err != nil {
 			return err

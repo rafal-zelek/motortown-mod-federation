@@ -94,6 +94,23 @@ credential values out of the lock and ownership metadata. Secret
 destinations use mode `0600` on POSIX. Protect these paths with the target
 directory's ACL on Windows. The settings remain after uninstall.
 
+### Legacy standalone mods
+
+A package can declare the standalone UE4SS mods it replaces. `plan`, `add`,
+`install` and `update` print those names. While UE4SS would load one of them,
+the command is refused and `doctor` reports it, because the mod would run twice.
+UE4SS loads `ue4ss/Mods/<Name>/` when `mods.txt` has `<Name> : 1` or the
+directory contains `enabled.txt`.
+
+1. Stop the server.
+2. Remove each listed directory, or set `<Name> : 0` in `mods.txt` and delete
+   its `enabled.txt`. Also stop any deployment script from restoring it.
+3. Run the command again.
+
+`mtpm` never changes these directories or their `mods.txt` lines. A disabled
+leftover directory only produces a notice. Run `doctor` after deployments, since
+`mtpm` does not watch the target between commands.
+
 ### Mod data
 
 Each mod that runs on the shared runtime keeps its persistent files in
@@ -112,7 +129,8 @@ discard a removed mod's data, delete `mtmod/data/<mod-id>` yourself.
 - `update --check` and `outdated` report available versions.
 - `update <id> --to <exact>` installs an explicit version. `remove <id>`
   removes a direct dependency and reconciles the remaining graph.
-- `doctor` reports recorded target and metadata drift.
+- `doctor` reports recorded target and metadata drift, and enabled legacy
+  standalone mods.
 - `uninstall` removes eligible package-owned paths and preserves modified
   files and the profile. After uninstall, `prune` clears the generated
   lock and ownership index. Add `--profile` to remove the desired file too.
@@ -133,6 +151,20 @@ requires a signing key (`MTMOD_SIGNING_KEY_FILE`, `--key-file` or
 `MTMOD_SIGNING_KEY_PEM`) unless you pass `--unsigned` or the recipe sets
 `bundle.sign = "off"`. The repository option can be omitted for a
 GitHub `origin` in the checkout.
+
+If the mod was earlier distributed as a standalone UE4SS mod, list its old
+directory names under `ue4ss/Mods`, so that operators cannot run both copies.
+
+```toml
+[mod]
+replaces = ["ProductionExport", "ProductionExportReload"]
+```
+
+The list is part of the signed package manifest. It takes at most 16 names of
+letters, digits, `_`, `-` and inner `.`, and none of the UE4SS built-in mods or
+`MTModHost`. Changing it needs a new `[mod]` version but is not a compatibility
+contract change. An `mtpm` without support for `replaces` rejects the package,
+including when `latest` selects it, so ask operators to upgrade `mtpm` first.
 
 Your existing build produces `dist/`. The recipe declares the package identity,
 base version, installation target and any variant inputs. Bundling writes the
