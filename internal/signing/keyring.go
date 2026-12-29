@@ -22,6 +22,11 @@ const (
 	Revoked KeyStatus = "revoked"
 )
 
+var (
+	ErrRevokedKey = errors.New("release signing key is revoked")
+	ErrExpiredKey = errors.New("release signing key has expired")
+)
+
 type Key struct {
 	ID                 string     `json:"id"`
 	Repository         string     `json:"repository"`
@@ -149,18 +154,23 @@ func (k *Keyring) Verify(repositoryURL, keyID string, revision uint64, payload, 
 		if !strings.EqualFold(key.Repository, repository) || key.ID != keyID {
 			continue
 		}
-		if key.Status == Revoked {
-			return errors.New("release signing key is revoked")
-		}
 		if revision < key.IntroducedRevision {
 			return errors.New("release policy revision predates signing key")
 		}
-		now := time.Now()
-		if (key.NotBefore != nil && now.Before(*key.NotBefore)) ||
-			(key.NotAfter != nil && !now.Before(*key.NotAfter)) {
-			return errors.New("release signing key outside validity window")
+		if err := VerifyCanonical(key.PublicKey, payload, signature); err != nil {
+			return err
 		}
-		return VerifyCanonical(key.PublicKey, payload, signature)
+		if key.Status == Revoked {
+			return ErrRevokedKey
+		}
+		now := time.Now()
+		if key.NotBefore != nil && now.Before(*key.NotBefore) {
+			return errors.New("release signing key is not yet valid")
+		}
+		if key.NotAfter != nil && !now.Before(*key.NotAfter) {
+			return ErrExpiredKey
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown signing key for %s", repository)
 }

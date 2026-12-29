@@ -92,3 +92,10 @@ within its validity window. To revoke a key, increase the policy revision
 and mark its status `revoked`. Revocation applies to all releases signed by
 that key, including locked releases and roots signed before the change.
 Distribution and protection of the keyring are operator responsibilities.
+
+Discovery reports skipped revoked or expired releases when a trusted
+eligible release and package are both newer. A release must have an
+authentic root and a versioned tag to qualify for this skip. A corrupt
+signature, an unversioned tag with a revoked key, or a revoked newer
+release stops discovery. Exact and locked selection reject revoked and
+expired signatures.

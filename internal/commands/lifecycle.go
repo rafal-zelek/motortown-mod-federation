@@ -125,14 +125,51 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if err != nil {
 			return err
 		}
+		packageChanges := tx.HasPackageChanges()
+		restart := restartReasons(p, index, resolved, packageChanges)
 		if err := tx.Commit(append(metadata, ownershipFile)); err != nil {
 			return err
 		}
-		if len(resolved.restart) > 0 && p.project.Install.RestartPolicy != "none" {
-			s.printf("Restart required by enabled features: %s\n", strings.Join(resolved.restart, ", "))
-		}
+		s.reportRestart(p, restart)
 		return nil
 	})
+}
+
+func restartReasons(p *profile, index ownership.Index, resolved resolution, packageChanges bool) []string {
+	var reasons []string
+	if packageChanges {
+		reasons = append(reasons, "package files changed")
+	}
+	// The lock describes the previous installation only when it matches the
+	// target's recorded state. An operator can replace the lock for rollback.
+	var previous map[string]manifest.LockedPackage
+	if p.lockBytes != nil && index.LockSHA256 == hash(p.lockBytes) {
+		previous = make(map[string]manifest.LockedPackage, len(p.lock.Packages))
+		for _, pin := range p.lock.Packages {
+			previous[pin.ID] = pin
+		}
+	}
+	for _, current := range resolved.lock.Packages {
+		old, installed := previous[current.ID]
+		if installed && (old.Version != current.Version || old.PackagePath != current.PackagePath ||
+			old.PackageManifestSHA256 != current.PackageManifestSHA256 || old.SHA256 != current.SHA256) && !packageChanges {
+			reasons = append(reasons, current.ID+" package changed")
+		}
+		for _, name := range resolved.restartFeatures[current.ID] {
+			before := old.FeatureValues[name] || slices.Contains(old.Features, name)
+			after := current.FeatureValues[name] || slices.Contains(current.Features, name)
+			if before != after && (installed || packageChanges) {
+				reasons = append(reasons, current.ID+"."+name)
+			}
+		}
+	}
+	return reasons
+}
+
+func (s Service) reportRestart(p *profile, reasons []string) {
+	if len(reasons) > 0 && p.project.Install.RestartPolicy != "none" {
+		s.printf("Restart required: %s\n", strings.Join(reasons, ", "))
+	}
 }
 
 func loadIndex(p *profile) (ownership.Index, error) {
@@ -176,6 +213,9 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 		}
 		if p.project.Dependencies == nil {
 			p.project.Dependencies = make(map[string]manifest.Dependency)
+		}
+		for _, warning := range release.Warnings {
+			s.printf("WARNING: %s\n", warning)
 		}
 		id := release.Package.ID
 		if previous, exists := p.project.Dependencies[id]; exists {
@@ -237,6 +277,9 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", id, err)
 		}
+		for _, warning := range release.Warnings {
+			s.printf("WARNING: %s\n", warning)
+		}
 		latest := release.Package.Version
 		err = release.Close()
 		if err != nil {
@@ -272,7 +315,14 @@ func (s Service) Uninstall(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
-		return tx.Commit([]install.MetadataFile{file})
+		packageChanges := tx.HasPackageChanges()
+		if err := tx.Commit([]install.MetadataFile{file}); err != nil {
+			return err
+		}
+		if packageChanges {
+			s.reportRestart(p, []string{"package files changed"})
+		}
+		return nil
 	})
 }
 

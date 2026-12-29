@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
@@ -103,6 +104,84 @@ func TestLatestCompatibleAndFederationFailure(t *testing.T) {
 	}
 }
 
+func TestDiscoveryAfterKeyRotation(t *testing.T) {
+	f := newFixture(t)
+	f.sign("1.0.0", "federation-v1.0.0", true, "memory-bridge")
+	retiredPrivate := f.private
+
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.private = private
+	f.keyring.Revision = 2
+	f.keyring.Keys[0].Status = signing.Revoked
+	f.keyring.Keys = append(f.keyring.Keys, signing.Key{
+		ID: signing.KeyID(public), PublicKey: public, Repository: fixtureRepository,
+		Status: signing.Active, IntroducedRevision: 2,
+	})
+	f.sign("2.0.0", "federation-v2.0.0", true, "memory-bridge")
+	client := f.client()
+	source := resolver.SourceSelector{RepositoryURL: fixtureRepository, PackagePath: "memory-bridge"}
+	target := manifest.Target{Game: "motortown", GameBuild: "0.7.12-B100"}
+	for _, selector := range []string{resolver.Latest, resolver.LatestCompatible} {
+		source.Selector = selector
+		resolved, err := client.Resolve(t.Context(), source, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.Package.Version != "2.0.0" || len(resolved.Warnings) != 1 ||
+			!strings.Contains(resolved.Warnings[0], "federation-v1.0.0") {
+			t.Fatalf("unexpected resolution after rotation: %+v", resolved)
+		}
+		resolved.Close()
+	}
+
+	source.Selector = "1.0.0"
+	if _, err := client.Resolve(t.Context(), source, target); !errors.Is(err, signing.ErrRevokedKey) {
+		t.Fatalf("exact selector must still reject revoked releases: %v", err)
+	}
+	if _, err := client.ResolveTag(t.Context(), source, "federation-v1.0.0"); !errors.Is(err, signing.ErrRevokedKey) {
+		t.Fatalf("pinned tag must still reject revoked releases: %v", err)
+	}
+
+	expiration := time.Now().Add(-time.Hour)
+	f.keyring.Keys[0].Status, f.keyring.Keys[0].NotAfter = signing.Active, &expiration
+	source.Selector = resolver.Latest
+	resolved, err := client.Resolve(t.Context(), source, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resolved.Warnings) != 1 || !strings.Contains(resolved.Warnings[0], "expired") {
+		t.Fatalf("expected a skipped-expired-release warning, got %v", resolved.Warnings)
+	}
+	resolved.Close()
+	f.keyring.Keys[0].Status, f.keyring.Keys[0].NotAfter = signing.Revoked, nil
+
+	const newest = "federation-v3.0.0"
+	f.sign("3.0.0", newest, true, "memory-bridge")
+	sig, err := f.releases[newest].asset(signatureAsset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.files[sig.ID][0] ^= 0xff
+	for _, selector := range []string{resolver.Latest, resolver.LatestCompatible} {
+		source.Selector = selector
+		if _, err := client.Resolve(t.Context(), source, target); err == nil ||
+			!strings.Contains(err.Error(), "signature verification failed") {
+			t.Fatalf("discovery silently downgraded past corrupt newer release: %v", err)
+		}
+	}
+	f.private = retiredPrivate
+	f.sign("3.0.0", newest, true, "memory-bridge")
+	for _, selector := range []string{resolver.Latest, resolver.LatestCompatible} {
+		source.Selector = selector
+		if _, err := client.Resolve(t.Context(), source, target); !errors.Is(err, signing.ErrRevokedKey) {
+			t.Fatalf("discovery silently downgraded past revoked newer release: %v", err)
+		}
+	}
+}
+
 func TestAssetRedirectStripsPrivateCredential(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("MOTORTOWN_GITHUB_TOKEN", "test-token")
@@ -155,8 +234,9 @@ func (f *fixture) sign(version, tag string, tested bool, packages ...string) {
 		f.files[id] = data
 		r.Assets = append(r.Assets, asset{ID: id, Name: name})
 	}
+	public := f.private.Public().(ed25519.PublicKey)
 	root := manifest.ReleaseRoot{Schema: 1, Release: version, Repository: fixtureRepository, Tag: tag,
-		Commit: strings.Repeat("a", 40), Signature: &manifest.ReleaseSignature{Algorithm: "ed25519", KeyID: f.keyring.Keys[0].ID, PolicyRevision: 1}}
+		Commit: strings.Repeat("a", 40), Signature: &manifest.ReleaseSignature{Algorithm: "ed25519", KeyID: signing.KeyID(public), PolicyRevision: f.keyring.Revision}}
 	for _, name := range packages {
 		pkg := manifest.PackageManifest{Schema: "motortown/package/v1", ID: name, Version: version, Engine: manifest.Engine{Game: "motortown"},
 			ManagedPaths: []manifest.ManagedPath{{Source: "contents", Target: name, Strategy: "directory"}}}

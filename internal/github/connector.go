@@ -39,6 +39,7 @@ type Resolved struct {
 	ArchivePath  string
 	ArchiveURL   string
 	ConfigSchema []byte
+	Warnings     []string
 }
 
 func (r *Resolved) Close() error {
@@ -92,6 +93,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		}
 	}
 	var candidates []candidate
+	var retired []*retiredRelease
 	const pageSize = 100
 	for page := 1; ; page++ {
 		var releases []release
@@ -105,6 +107,11 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 			}
 			item, err := c.readCandidates(ctx, session, source, release)
 			if errors.Is(err, resolver.ErrPackageNotFound) {
+				continue
+			}
+			var historical *retiredRelease
+			if !exact && errors.As(err, &historical) {
+				retired = append(retired, historical)
 				continue
 			}
 			if err != nil {
@@ -132,15 +139,32 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return candidates[i].root.Tag < candidates[j].root.Tag
 	})
 	if len(candidates) == 0 {
+		if len(retired) != 0 {
+			return nil, retired[0]
+		}
 		return nil, fmt.Errorf("no signed release matches %q: %w", source.Selector, resolver.ErrPackageNotFound)
 	}
 	if len(candidates) > 1 && exact {
 		return nil, fmt.Errorf("exact package version %q occurs in multiple releases", source.Selector)
 	}
+	var result *Resolved
 	if source.Selector == resolver.LatestCompatible {
-		return fetchCompatible(ctx, session, candidates, target)
+		result, err = fetchCompatible(ctx, session, candidates, target)
+	} else {
+		result, err = candidates[0].fetch(ctx, session)
 	}
-	return candidates[0].fetch(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	for _, historical := range retired {
+		if !historical.olderThan(source, result) {
+			result.Close()
+			return nil, historical
+		}
+		result.Warnings = append(result.Warnings, "Skipped older GitHub "+historical.Error())
+	}
+	sort.Strings(result.Warnings)
+	return result, nil
 }
 
 // ResolveTag fetches the literal pinned release and exact package version.
@@ -234,9 +258,6 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 	if !strings.EqualFold(root.Repository, source.RepositoryURL) || root.Tag != release.Tag {
 		return nil, errors.New("release root repository or tag does not match GitHub source")
 	}
-	if err := c.Keyring.Verify(source.RepositoryURL, root.Signature.KeyID, root.Signature.PolicyRevision, rootBytes, signature); err != nil {
-		return nil, err
-	}
 	canonical, err := manifest.CanonicalRelease(root)
 	if err != nil {
 		return nil, err
@@ -244,8 +265,14 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 	if !bytes.Equal(canonical, rootBytes) {
 		return nil, errors.New("signed release root is not canonical")
 	}
-	if tagVersion := strings.TrimPrefix(strings.TrimPrefix(root.Tag, federationPrefix), "v"); resolver.IsExactVersion(tagVersion) && tagVersion != root.Release {
+	if tagVersion := versionFromTag(root.Tag); tagVersion != nil && tagVersion.Original() != root.Release {
 		return nil, errors.New("signed release version does not match release tag")
+	}
+	if err := c.Keyring.Verify(source.RepositoryURL, root.Signature.KeyID, root.Signature.PolicyRevision, rootBytes, signature); err != nil {
+		if errors.Is(err, signing.ErrRevokedKey) || errors.Is(err, signing.ErrExpiredKey) {
+			return nil, &retiredRelease{root: root, reason: err}
+		}
+		return nil, err
 	}
 	artifacts, err := resolver.SelectSourceArtifacts(root, source)
 	rootHash := manifest.SHA256(rootBytes)
@@ -263,6 +290,47 @@ func (c *Client) readCandidates(ctx context.Context, session session, source res
 		results = append(results, candidate{release: release, root: root, rootHash: rootHash, artifact: artifact})
 	}
 	return results, nil
+}
+
+// A retired release is authentic under its historical key, but outside the
+// current trust policy. Retain its identity so discovery can rule out rollback.
+type retiredRelease struct {
+	root   manifest.ReleaseRoot
+	reason error
+}
+
+func (r *retiredRelease) Error() string {
+	return fmt.Sprintf("release %q: %v", r.root.Tag, r.reason)
+}
+
+func (r *retiredRelease) Unwrap() error { return r.reason }
+
+func versionFromTag(tag string) *semver.Version {
+	version, _ := semver.StrictNewVersion(strings.TrimPrefix(strings.TrimPrefix(tag, federationPrefix), "v"))
+	return version
+}
+
+func (r *retiredRelease) olderThan(source resolver.SourceSelector, selected *Resolved) bool {
+	releaseVersion := versionFromTag(r.root.Tag)
+	selectedRelease, _ := semver.StrictNewVersion(selected.Root.Release)
+	if releaseVersion == nil || !releaseVersion.LessThan(selectedRelease) {
+		return false
+	}
+	selectedVersion, _ := semver.StrictNewVersion(selected.Artifact.Version)
+	artifacts, err := resolver.SelectSourceArtifacts(r.root, source)
+	if errors.Is(err, resolver.ErrPackageNotFound) {
+		return true
+	}
+	if errors.Is(err, resolver.ErrAmbiguousPackage) {
+		artifacts = r.root.Artifacts
+	}
+	for _, artifact := range artifacts {
+		version, _ := semver.StrictNewVersion(artifact.Version)
+		if !version.LessThan(selectedVersion) {
+			return false
+		}
+	}
+	return true
 }
 
 func fetchCompatible(ctx context.Context, session session, candidates []candidate, target manifest.Target) (*Resolved, error) {
