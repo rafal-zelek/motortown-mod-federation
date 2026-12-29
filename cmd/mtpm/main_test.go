@@ -39,3 +39,16 @@ func TestInitAndReadOnlyPlan(t *testing.T) {
 		t.Fatalf("read-only commands created files: %v", entries)
 	}
 }
+
+func TestAllowNeedsCommandThatRecordsIt(t *testing.T) {
+	for _, args := range [][]string{
+		{"install", "--locked", "--allow", "no-scan"},
+		{"install", "--locked", "--accept-finding", "abc"}, // the older name
+		{"update", "--check", "--allow", "no-scan"},
+	} {
+		var out bytes.Buffer
+		if err := run(context.Background(), args, os.Stdin, &out, &out); err == nil || !strings.Contains(err.Error(), "--allow records a decision") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}

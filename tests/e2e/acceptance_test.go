@@ -222,7 +222,7 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	defer server.Close()
 	source := &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: k1, Credentials: noCredentials{}}
 	var output bytes.Buffer
-	svc := commands.Service{Source: source, TrustRevision: 1, Output: &output}
+	svc := commands.Service{Source: source, TrustRevision: 1, Output: &output, Allow: []string{commands.NoScan}}
 	ctx := context.Background()
 	profile := func(independent bool) string {
 		d, e := filepath.EvalSymlinks(t.TempDir())
@@ -289,16 +289,17 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 	root2 := reg.publish(t, second)
 	before := read(t, project)
 	oldLock := read(t, lockPath)
-	if e := svc.UpdateTo(ctx, project, "example.inert", "1.1.0"); e == nil {
-		t.Fatal("publisher finding bypassed operator consent")
+	refused := svc.UpdateTo(ctx, project, "example.inert", "1.1.0")
+	if refused == nil || !strings.Contains(refused.Error(), "FixtureEngine: Fixture.Detection (suspicious)") {
+		t.Fatalf("publisher finding bypassed operator consent: %v", refused)
 	}
 	if !bytes.Equal(before, read(t, project)) || !bytes.Equal(oldLock, read(t, lockPath)) {
 		t.Fatal("failed consent changed metadata")
 	}
-	prompts := 0
-	svc.Consent = func(string) (bool, error) { prompts++; return true, nil }
+	_, fingerprint, _ := strings.Cut(refused.Error(), "--allow ")
+	svc.Allow = []string{fingerprint}
 	must(t, svc.UpdateTo(ctx, project, "example.inert", "1.1.0"))
-	if prompts != 1 || string(read(t, target)) != "1.1.0" || !strings.Contains(output.String(), "publisher finding") {
+	if string(read(t, target)) != "1.1.0" || !strings.Contains(output.String(), "VirusTotal: 1 engine flags this package (scanned 1970-01-01) https://") {
 		t.Fatal("update did not display and consent to exact finding")
 	}
 	lock, e = lockfile.Decode(read(t, lockPath))
@@ -331,7 +332,7 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 		direct.VT = &vt.Client{BaseURL: vtServer.URL, HTTPClient: vtServer.Client()}
 		direct.VTKey = credentials.Secret("fixture-key")
 		must(t, direct.Add(ctx, p, selector, commands.Overrides{}))
-		if !strings.Contains(output.String(), "direct VirusTotal clean") {
+		if !strings.Contains(output.String(), "VirusTotal: 1 of 1 engines flags this package (scanned 1970-01-01)") {
 			t.Fatal("missing direct comparison")
 		}
 	})

@@ -312,6 +312,8 @@ repository's contents. The commit must be on GitHub.
   already exist, with its tag on the same commit.
 - If it fails halfway, run `publish` again with the same `dist`.
 - `publish` uploads one file, `mtmod-federation.zip`.
+- It adds a line to the release notes: the [VirusTotal](#virustotal) result with its
+  link, or `Not scanned by VirusTotal`. The rest of the notes stays.
 
 ## VirusTotal
 
@@ -325,12 +327,18 @@ mtmod bundle ./mod --vt off --output dist
 
 | Option | Effect |
 | --- | --- |
-| none | scan if there is a key, otherwise skip |
+| none | scan if there is a key and wait up to 10 minutes for the result, otherwise skip |
 | `--vt lookup-only` | ask by hash, never upload |
 | `--vt required` | scan, and fail if there is no key or the scan request fails |
 | `--vt off` | do nothing |
 
-The release workflow uses `off`, or `lookup-only` if you ask for it.
+The result is stored in the bundle, in `virustotal.attestation.json`, and signed with
+it: the date, the number of engines and what they found. `mtpm` shows it and stops
+if an engine flagged the mod or if there is no result. If the scan did not finish in
+time, `vt_status` is `pending_analysis` and the bundle counts as not scanned: delete
+the output and run `bundle` again later.
+
+The release workflow [scans when you give it a key](github-actions.md#virustotal).
 
 ## Work offline or in a container
 

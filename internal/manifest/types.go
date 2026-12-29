@@ -38,6 +38,8 @@ type InstallPolicy struct {
 type SecurityPolicy struct {
 	RequireIndependent  bool     `toml:"require_independent,omitempty"`
 	AcknowledgeFindings []string `toml:"acknowledge_findings,omitempty"`
+	// AllowUnscanned lists the SHA-256 of packages accepted without a scan.
+	AllowUnscanned []string `toml:"allow_unscanned,omitempty"`
 }
 type Dependency struct {
 	Commit      string          `toml:"commit,omitempty"`
@@ -92,6 +94,9 @@ type LockedPackage struct {
 	CompatibilityReason         string          `toml:"compatibility_reason"`
 	CompatibilityContractSHA256 string          `toml:"compatibility_contract_sha256"`
 	AcknowledgedFindings        []string        `toml:"acknowledged_findings,omitempty"`
+	// Scan is the result the package was locked with: clean, flagged or none.
+	// A lock from an mtpm that did not require a scan leaves it out.
+	Scan string `toml:"scan,omitempty"`
 	// FilesSHA256 is the digest of what the package owns in the target, and
 	// Replaces the standalone mods refused next to it. A locked install checks
 	// the target against them without the release.

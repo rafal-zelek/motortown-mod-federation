@@ -108,7 +108,15 @@ func newPublishHistory(t *testing.T) (*publishHistory, *Client) {
 		case strings.HasPrefix(route, "/releases/"):
 			index, _ := strconv.Atoi(strings.TrimPrefix(route, "/releases/"))
 			if r.Method == http.MethodPatch {
-				h.drafts[h.tags[index-1]]["draft"] = false
+				var params map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&params)
+				tag := h.tags[index-1]
+				if h.drafts[tag] == nil {
+					h.drafts[tag] = map[string]any{}
+				}
+				for name, value := range params {
+					h.drafts[tag][name] = value
+				}
 			}
 			_ = json.NewEncoder(w).Encode(describe(index - 1))
 		case strings.HasPrefix(route, "/commits/"):
@@ -248,7 +256,7 @@ func TestPublishEnforcesContractVersioning(t *testing.T) {
 	// The draft-creating path must reject before creating anything.
 	narrow := h.bundle(t, "1.12.0", "mods-v1.12.0", historyNarrow, "two")
 	h.tags = h.tags[:len(h.tags)-1]
-	if _, err := c.PublishCreatingRelease(t.Context(), narrow); err == nil || !strings.Contains(err.Error(), "requires version 2.0.0") || len(h.writes) != 1 {
+	if _, err := c.PublishCreatingRelease(t.Context(), narrow); err == nil || !strings.Contains(err.Error(), "requires version 2.0.0") || len(h.writes) != 2 {
 		t.Fatalf("create release: %v, writes %v", err, h.writes)
 	}
 	// The rejected tags above still exist as empty GitHub Releases.

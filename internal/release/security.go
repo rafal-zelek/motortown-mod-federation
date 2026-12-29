@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -106,6 +108,7 @@ func collectVT(ctx context.Context, root *manifest.ReleaseRoot, directory, mode 
 		}
 	}
 	output := snapshot{Provider: "virustotal"}
+	var waiting context.Context
 	var covers []string
 	status := "completed"
 	for _, artifact := range root.Artifacts {
@@ -135,6 +138,17 @@ func collectVT(ctx context.Context, root *manifest.ReleaseRoot, directory, mode 
 					return "failed", fmt.Errorf("VirusTotal upload digest differs from release asset %s", artifact.Asset)
 				}
 				record.Upload = &result.Upload
+				// Without a finished analysis the release says "not scanned".
+				// All packages share one time limit.
+				if waiting == nil {
+					var cancel context.CancelFunc
+					waiting, cancel = context.WithTimeout(ctx, maxScanWait)
+					defer cancel()
+				}
+				_ = client.WaitAnalysis(waiting, result.Upload.AnalysisID, key)
+				if ctx.Err() != nil {
+					return "failed", ctx.Err()
+				}
 				fresh, err := client.GetFile(ctx, artifact.ArchiveSHA256, key)
 				if err == nil {
 					record.Report = fresh
@@ -201,6 +215,76 @@ func addScan(root *manifest.ReleaseRoot, directory string, scan manifest.ScanAtt
 	return nil
 }
 
+const (
+	maxScanReport = 8 << 20
+	maxScanWait   = 10 * time.Minute
+)
+
+// SignedScan returns the newest conclusive VirusTotal report that a signed
+// release carries for one of its packages, or nil. The caller has verified the
+// signature of root; read returns a release file, or fs.ErrNotExist.
+func SignedScan(root manifest.ReleaseRoot, artifact manifest.ReleaseArtifact, read func(name string, limit int64) ([]byte, error)) (*vt.VTReport, error) {
+	if root.Security == nil {
+		return nil, nil
+	}
+	var newest *vt.VTReport
+	var newestTime time.Time
+	for _, scan := range root.Security.ScanAttestations {
+		if scan.Provider != "virustotal" || !slices.Contains(scan.CoversArtifacts, artifact.Asset) || scan.ReportSize > maxScanReport {
+			continue
+		}
+		data, err := read(scan.ReportAsset, scan.ReportSize)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) != scan.ReportSize || digest(data) != scan.ReportSHA256 {
+			return nil, fmt.Errorf("scan report %q does not match signed size or SHA-256", scan.ReportAsset)
+		}
+		reports, err := scanReports(data)
+		if err != nil {
+			continue
+		}
+		for _, report := range reports {
+			// An attestation dates its findings only.
+			if report.ReportTimestamp == "" && len(report.Findings) > 0 {
+				report.ReportTimestamp = report.Findings[0].ReportTimestamp
+			}
+			when, _ := time.Parse(time.RFC3339, report.ReportTimestamp)
+			if report.ArtifactSHA256 == artifact.ArchiveSHA256 && report.Conclusive() && (newest == nil || when.After(newestTime)) {
+				newest, newestTime = &report, when
+			}
+		}
+	}
+	return newest, nil
+}
+
+// scanReports decodes the three accepted forms of a VirusTotal scan report.
+func scanReports(data []byte) ([]vt.VTReport, error) {
+	var normalized snapshot
+	if err := json.Unmarshal(data, &normalized); err == nil && normalized.Provider == "virustotal" && len(normalized.Records) > 0 {
+		var reports []vt.VTReport
+		for _, record := range normalized.Records {
+			if record.Upload != nil && (record.Upload.ArtifactSHA256 != record.Report.ArtifactSHA256 || record.Upload.AnalysisID == "") {
+				return nil, fmt.Errorf("invalid VirusTotal submission metadata")
+			}
+			reports = append(reports, record.Report)
+		}
+		return reports, nil
+	}
+	if attestation, err := security.ParseAttestation(data); err == nil && attestation.Provider == "virustotal" {
+		report := vt.VTReport{State: vt.Clean, ArtifactSHA256: attestation.ArtifactSHA256, Findings: attestation.Findings}
+		if len(attestation.Findings) > 0 {
+			report.State = vt.Findings
+		}
+		return []vt.VTReport{report}, nil
+	}
+	report, err := vt.ParseReport(bytes.NewReader(data), "")
+	return []vt.VTReport{report}, err
+}
+
 func readScan(root manifest.ReleaseRoot, directory string, scan manifest.ScanAttestation) ([]manifest.ReleaseFinding, []string, error) {
 	if scan.Provider != "virustotal" {
 		covers := scan.CoversArtifacts
@@ -211,34 +295,16 @@ func readScan(root manifest.ReleaseRoot, directory string, scan manifest.ScanAtt
 		}
 		return nil, covers, nil
 	}
-	if scan.ReportSize > 8<<20 {
+	if scan.ReportSize > maxScanReport {
 		return nil, nil, fmt.Errorf("VirusTotal snapshot exceeds size limit")
 	}
 	data, err := os.ReadFile(filepath.Join(directory, scan.ReportAsset))
 	if err != nil {
 		return nil, nil, err
 	}
-	var reports []vt.VTReport
-	var normalized snapshot
-	if err := json.Unmarshal(data, &normalized); err == nil && normalized.Provider == "virustotal" && len(normalized.Records) > 0 {
-		for _, record := range normalized.Records {
-			if record.Upload != nil && (record.Upload.ArtifactSHA256 != record.Report.ArtifactSHA256 || record.Upload.AnalysisID == "") {
-				return nil, nil, fmt.Errorf("invalid VirusTotal submission metadata")
-			}
-			reports = append(reports, record.Report)
-		}
-	} else if attestation, err := security.ParseAttestation(data); err == nil && attestation.Provider == "virustotal" {
-		state := vt.Clean
-		if len(attestation.Findings) > 0 {
-			state = vt.Findings
-		}
-		reports = append(reports, vt.VTReport{State: state, ArtifactSHA256: attestation.ArtifactSHA256, Findings: attestation.Findings})
-	} else {
-		report, err := vt.ParseReport(bytes.NewReader(data), "")
-		if err != nil {
-			return nil, nil, fmt.Errorf("parse VirusTotal snapshot %s: %w", scan.ReportAsset, err)
-		}
-		reports = append(reports, report)
+	reports, err := scanReports(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse VirusTotal snapshot %s: %w", scan.ReportAsset, err)
 	}
 	var findings []manifest.ReleaseFinding
 	var covers []string

@@ -52,6 +52,7 @@ func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
 	}
 	var uploaded []byte
 	uploads := 0
+	notes, edits := "Product notes.\r\n", 0
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-token" {
@@ -74,6 +75,18 @@ func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "tag_name": spec.Release.Tag, "draft": false, "upload_url": server.URL + "/repos/acme/game-mod/releases/7/assets{?name,label}", "assets": assets})
 		case "/repos/acme/game-mod/commits/refs/tags/" + spec.Release.Tag:
 			_ = json.NewEncoder(w).Encode(map[string]any{"sha": f.commit})
+		case "/repos/acme/game-mod/releases/7":
+			if r.Method == http.MethodPatch {
+				var params map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&params)
+				if len(params) != 1 {
+					t.Errorf("changed more than the notes: %v", params)
+				}
+				// GitHub may return the notes with other line ends.
+				notes = strings.ReplaceAll(params["body"], "\n", "\r\n")
+				edits++
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "tag_name": spec.Release.Tag, "body": notes})
 		case "/repos/acme/game-mod/releases/7/assets":
 			if r.Method != http.MethodPost || r.URL.Query().Get("name") != EnvelopeName {
 				t.Errorf("bad upload request %s", r.URL)
@@ -122,6 +135,9 @@ func TestPublishSharedReleaseIdempotentAndConflict(t *testing.T) {
 	second, err := client.Publish(t.Context(), directory)
 	if err != nil || second.Status != "already-published" || second.SHA256 != first.SHA256 || uploads != 1 {
 		t.Fatalf("retry: %+v, %v, uploads %d", second, err, uploads)
+	}
+	if notes != "Product notes.\r\n\r\nNot scanned by VirusTotal" || edits != 1 {
+		t.Fatalf("release notes %q after %d edits", notes, edits)
 	}
 	position := int64(-1)
 	for _, member := range z.File {

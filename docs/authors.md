@@ -75,6 +75,20 @@ built-in one cannot make the key.
    gh secret set MTMOD_SIGNING_KEY_PEM < signing-key.pem
    ```
 
+### Optional: a VirusTotal scan
+
+`mtpm` stops when a mod has no scan result, and the server owner has to accept that
+first. To spare them this, let VirusTotal scan your mod. Make a free account on
+[virustotal.com](https://www.virustotal.com), copy the API key from your profile, and
+store it. The command asks for the key.
+
+```sh
+gh secret set VT_API_KEY
+```
+
+Every release is then uploaded to VirusTotal, where others can download it. This
+cannot be undone. The result is signed with the release and shown in its notes.
+
 ## Publish
 
 7. Publish a test release.

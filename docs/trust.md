@@ -113,6 +113,9 @@ SHA-256 hash of every file. That list is signed with Ed25519, byte for byte, int
 only then opens the ZIP. With `--locked` it also compares with the hashes in the
 lock file.
 
+A VirusTotal result that the author publishes is one of the signed files. The
+signature proves that the author published it, not that the mod is safe.
+
 ## How `mtpm` searches releases
 
 You need this only to find out why a version was or was not chosen.

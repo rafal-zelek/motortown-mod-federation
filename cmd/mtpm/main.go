@@ -24,13 +24,14 @@ import (
 const usage = `Usage: mtpm <command> [options]
 
   init
-  add <github-url@selector> [--feature name=bool] [--config key=value] [--accept-finding fingerprint]
+  add <github-url@selector> [--feature name=bool] [--config key=value] [--allow fingerprint|no-scan]
   verify [--locked]
   plan [--locked]
-  install [--locked]     --locked never writes the lock and needs no network
+  install [--locked] [--allow fingerprint|no-scan]
+                         --locked never writes the lock and needs no network
                          while the installation is already current
   update --check
-  update <package-id> --to <exact-version>
+  update <package-id> --to <exact-version> [--allow fingerprint|no-scan]
   outdated
   remove <package-id>
   uninstall
@@ -86,22 +87,30 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 	lock := flags.String("lockfile", "", "lockfile")
 	keyPath := flags.String("keyring", os.Getenv("MOTORTOWN_TRUST_KEYRING"), "trusted keyring")
 	strict := flags.Bool("strict", false, "fail on compatibility warnings")
-	noninteractive := flags.Bool("non-interactive", false, "use declarative finding consent")
+	flags.Bool("non-interactive", false, "accepted for older scripts; mtpm never asks")
 	stdinVT := flags.Bool("vt-key-stdin", false, "use a one-time VirusTotal credential")
 	var locked, check, pruneProfile *bool
 	var to *string
-	var features, config, findings repeated
+	var features, config, allow repeated
+	allowFlag := func() {
+		flags.Var(&allow, "allow", "accept a scan result by its fingerprint, or no-scan")
+		flags.Var(&allow, "accept-finding", "older name of --allow")
+	}
 	switch command {
 	case "init", "outdated", "remove", "uninstall", "doctor":
 	case "add":
 		flags.Var(&features, "feature", "feature override")
 		flags.Var(&config, "config", "config override")
-		flags.Var(&findings, "accept-finding", "exact finding fingerprint")
+		allowFlag()
 	case "verify", "plan", "install", "security":
 		locked = flags.Bool("locked", false, "use exact lock entries")
+		if command == "install" {
+			allowFlag()
+		}
 	case "update":
 		check = flags.Bool("check", false, "report newer releases")
 		to = flags.String("to", "", "exact version to install")
+		allowFlag()
 	case "prune":
 		pruneProfile = flags.Bool("profile", false, "remove the operator project file along with generated metadata")
 	default:
@@ -132,10 +141,13 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 			return fmt.Errorf("%s does not take positional arguments", command)
 		}
 	}
+	if len(allow) > 0 && (locked != nil && *locked || check != nil && *check) {
+		return errors.New("--allow records a decision in the settings file; use it without --locked and --check")
+	}
 	if command == "init" {
 		return commands.Init(*path)
 	}
-	svc := commands.Service{LockPath: *lock, Output: out, Strict: *strict}
+	svc := commands.Service{LockPath: *lock, Output: out, Strict: *strict, Allow: allow}
 	network := command != "uninstall" && command != "prune" && command != "doctor"
 	if network {
 		var keyring *signing.Keyring
@@ -161,16 +173,13 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 		}
 		defer clear(svc.VTKey)
 	}
-	if !*noninteractive && !*stdinVT && term.IsTerminal(int(in.Fd())) {
-		svc.Consent = commands.Prompt(in, out)
-	}
 	switch command {
 	case "add":
 		source, err := resolver.ParseSourceURL(positional[0])
 		if err != nil {
 			return err
 		}
-		override, err := overrides(features, config, findings)
+		override, err := overrides(features, config)
 		if err != nil {
 			return err
 		}
@@ -231,9 +240,9 @@ func parseInterspersed(flags *flag.FlagSet, args []string) ([]string, error) {
 	return positional, flags.Parse(options)
 }
 
-func overrides(features, config, findings []string) (commands.Overrides, error) {
+func overrides(features, config []string) (commands.Overrides, error) {
 	result := commands.Overrides{
-		Features: make(map[string]bool), Config: make(map[string]any), AcceptFindings: findings,
+		Features: make(map[string]bool), Config: make(map[string]any),
 	}
 	for _, argument := range features {
 		name, value, ok := strings.Cut(argument, "=")

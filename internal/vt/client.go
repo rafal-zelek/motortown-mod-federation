@@ -32,15 +32,21 @@ const (
 )
 
 type VTReport struct {
-	State           State              `json:"state"`
-	ArtifactSHA256  string             `json:"artifactSha256"`
-	ReportID        string             `json:"reportId"`
-	ReportTimestamp string             `json:"reportTimestamp"`
-	Findings        []security.Finding `json:"findings"`
+	State           State  `json:"state"`
+	ArtifactSHA256  string `json:"artifactSha256"`
+	ReportID        string `json:"reportId"`
+	ReportTimestamp string `json:"reportTimestamp"`
+	// Engines counts the engines that gave a verdict. Reports recorded by an
+	// older mtmod leave it out.
+	Engines  int                `json:"engines,omitempty"`
+	Findings []security.Finding `json:"findings"`
 }
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// PollInterval is the pause of WaitAnalysis. Zero means 30 seconds, which
+	// stays within the free API quota.
+	PollInterval time.Duration
 }
 
 func (c Client) client() *http.Client {
@@ -168,6 +174,7 @@ func ParseReport(reader io.Reader, sha string) (VTReport, error) {
 	out.ReportID = wire.Data.ID
 	out.ReportTimestamp = time.Unix(wire.Data.Attributes.Date, 0).UTC().Format(time.RFC3339)
 	out.State = Clean
+	out.Engines = substantive
 	for id, r := range wire.Data.Attributes.Results {
 		if r.Category != "malicious" && r.Category != "suspicious" {
 			continue
@@ -259,6 +266,55 @@ func (c Client) Upload(ctx context.Context, path string, key credentials.Secret)
 	}
 	out.AnalysisID = wire.Data.ID
 	return out, nil
+}
+
+// WaitAnalysis waits until VirusTotal has finished the analysis of an upload,
+// or until ctx ends.
+func (c Client) WaitAnalysis(ctx context.Context, id string, key credentials.Secret) error {
+	interval := c.PollInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+		done, e := c.analysisDone(ctx, id, key)
+		if done || e != nil {
+			return e
+		}
+	}
+}
+
+func (c Client) analysisDone(ctx context.Context, id string, key credentials.Secret) (bool, error) {
+	req, e := c.request(ctx, "GET", "/api/v3/analyses/"+url.PathEscape(id), nil, key)
+	if e != nil {
+		return false, fmt.Errorf("VT request construction failed")
+	}
+	resp, e := c.client().Do(req)
+	if e != nil {
+		return false, fmt.Errorf("VT request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("VT HTTP status %d", resp.StatusCode)
+	}
+	var wire struct {
+		Data struct {
+			Attributes struct {
+				Status string `json:"status"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&wire) != nil {
+		return false, fmt.Errorf("invalid VT analysis response")
+	}
+	return wire.Data.Attributes.Status == "completed", nil
 }
 
 // uploadURL accepts only the configured provider origin; production requires HTTPS.

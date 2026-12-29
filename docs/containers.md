@@ -6,6 +6,7 @@ file.
 - [Images](#images)
 - [Kubernetes](#kubernetes)
 - [Things to get right](#things-to-get-right)
+- [Mods that are flagged or not scanned](#mods-that-are-flagged-or-not-scanned)
 - [Network and keys](#network-and-keys)
 - [Upgrading](#upgrading)
 - [Build the image yourself](#build-the-image-yourself)
@@ -81,11 +82,27 @@ and uses no network.
   Deployment, use the `Recreate` strategy.
 - **Fixed paths.** `mtpm` remembers the path of the settings file. A different
   path later gives `target ownership belongs to profile`.
-- **Scan results.** `--non-interactive` cannot ask, so
-  [accept them in the settings file](mtpm.md#virus-scan-results).
+- **Scan results.** See [below](#mods-that-are-flagged-or-not-scanned).
 
 Stopping the container cancels the install. If it was killed halfway, the next run
 restores the previous state first.
+
+## Mods that are flagged or not scanned
+
+CI jobs and init containers need no flag for this and never wait for an answer.
+You decide once, on the copy of the server:
+
+```sh
+mtpm add https://github.com/you/hello-mod@0.1.0 --allow no-scan
+```
+
+`mtpm` writes the decision to the settings file, with the SHA-256 of the package.
+Deploy that file and its lock file together. `install --locked` then accepts exactly
+this package.
+
+A new version is a new package. Until someone runs `mtpm update ... --allow ...` for
+it and deploys both files, the container stops with an error.
+[How to accept a result](mtpm.md#virus-scan-results)
 
 ## Network and keys
 
@@ -104,6 +121,10 @@ and `MOTORTOWN_VT_API_KEY` as environment variables if you need them.
 without a token, GitHub allows 60 API requests per hour for the whole address.
 
 ## Upgrading
+
+A lock file from an `mtpm` that did not ask for scans keeps working. An unscanned
+package in it counts as accepted, and `mtpm` prints a line about it until the lock
+file is refreshed.
 
 After changing the `mtpm` version, run `mtpm install` once with the new version and
 save the new lock file. Until then every start needs the network.

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,8 +21,10 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
 type Client struct {
@@ -40,6 +43,8 @@ type Resolved struct {
 	ArchiveURL   string
 	ConfigSchema []byte
 	Warnings     []string
+	// Scan is the conclusive VirusTotal report in the signed release, or nil.
+	Scan *vt.VTReport
 }
 
 func (r *Resolved) Close() error {
@@ -549,6 +554,16 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 		return nil, closeErr
 	}
 	result.Package, result.ConfigSchema, err = readPackage(result.ArchivePath, c.artifact)
+	if err != nil {
+		return nil, err
+	}
+	result.Scan, err = fedrelease.SignedScan(c.root, c.artifact, func(name string, limit int64) ([]byte, error) {
+		data, err := session.bytes(ctx, c.release, name, limit)
+		if errors.Is(err, errNotFound) {
+			err = fs.ErrNotExist
+		}
+		return data, err
+	})
 	if err != nil {
 		return nil, err
 	}

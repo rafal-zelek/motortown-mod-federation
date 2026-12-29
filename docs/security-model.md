@@ -31,20 +31,30 @@ needs the old release to be online.
 
 ## Virus scan results
 
-- Results that the author publishes are the author's statement. The author can add a
-  comment, but cannot change the scanner's result.
-- If you accept a result, that covers exactly this scanner, file, result and report.
-  Anything new asks again.
-- Your own VirusTotal lookup is optional, unless you set `require_independent`. A
-  newer report replaces the author's VirusTotal results for the same file.
-- "No key", "no report", "file unknown", "clean" and "has findings" are different
-  states. An empty or unclear report never counts as clean.
-- A report describes one moment. `mtpm` does not watch installed mods.
+`mtpm` installs a mod without a question only if there is a scan result and no
+engine flags the mod. You can accept anything else, but you have to say so.
+
+- **The author publishes the result.** `mtmod` fetches it from VirusTotal and signs
+  it with the release. It is still the author's statement: a dishonest author could
+  sign a false one. The link leads to VirusTotal itself, so open it and compare.
+- **With your own VirusTotal key, `mtpm` asks VirusTotal directly.** A newer report
+  replaces the author's. To require this, set `require_independent`.
+- The author can add a comment to a finding, but cannot change the scanner's result.
+- **What you accept is written to `motortown.toml`** and covers only that exact
+  package: its SHA-256 and, for a flagged mod, exactly those findings. A new
+  version, or a new finding, stops again.
+- "No scan" needs your consent too. Nobody has looked, which is worse than a clean
+  result. An empty or unclear report counts as no scan.
+- A lock file from an older `mtpm` counts as your consent to the unscanned packages
+  in it, and to nothing else.
+- A clean result is not proof. Scanners know little about Lua mods, and a report
+  describes one moment. `mtpm` does not watch installed mods.
 - Only whole ZIP files are looked up, not the files inside.
 
 ## Uploads to VirusTotal
 
-`mtmod bundle` can upload a mod. [mtmod](mtmod.md#virustotal) lists when it does and
+`mtmod bundle` can upload a mod, and the release workflow does so for test and final
+releases if the author gives it a VirusTotal key. [mtmod](mtmod.md#virustotal) lists when it does and
 how to turn it off. An accepted upload is not a finished or clean scan. The largest
 upload is 650 MiB.
 
@@ -67,9 +77,9 @@ The middle column names what the tests cover, the last one what stays outside.
 | T1: replaced asset under a tag | E2E mutable ZIP rejection; `internal/github` signed-release tests; `internal/release` verification rejects altered asset | Compromised trusted signing authority can sign different content |
 | T2: ZIP traversal or symlink | `internal/archive` unsafe-path tests; `internal/install` archive-safety and target-symlink tests | No hostile local administrator/filesystem race isolation |
 | T3: ownership collision | `internal/install` conflict, shared-settings and directory/shared-metadata upgrade tests; E2E config ownership | Atomic replacement applies to binary directory roots; shared edits use the transaction journal |
-| T4: fake publisher report | Explicit publisher labeling and optional independent lookup; E2E independent-required policy | Publisher snapshots are not independent scanner verification |
-| T5: stale accepted finding | Full fingerprint tests in `internal/security`; E2E explicit finding consent and pinned acknowledgement | Operator may deliberately accept the exact finding |
-| T6: new detector after installation | `internal/vt` comparison tests distinguish matched/stale/new/missing/unknown; install-time lookup | No background monitoring of an already installed package |
+| T4: fake publisher report | Signed report digest checked before use, link to VirusTotal in every result, optional independent lookup; `internal/commands` scan tests; E2E independent-required policy | Publisher snapshots are not independent scanner verification |
+| T5: stale accepted finding | Full fingerprint tests in `internal/security`; `internal/commands` tests that a decision covers one exact package; E2E explicit consent | Operator may deliberately accept the exact finding or a package without a scan |
+| T6: new detector after installation | `internal/commands` test that an older report cannot hide a newer finding; install-time lookup | No background monitoring of an already installed package |
 | T7: signing-key compromise | `internal/signing` repository binding, policy revision, revocation and signed rotation tests | Trusted policy distribution and administrator protection remain external |
 | T8: project/lock credential leak | `internal/credentials` redaction/stdin tests; `internal/commands` external-secret target-only tests; E2E injected credentials | Environment access and target runtime-secret access depend on host permissions |
 | T9: config schema confusion | E2E signed schema digest and typed rendering; `internal/config` type/migration and external-reference rejection tests | Schema describes data shape, not application correctness |

@@ -99,6 +99,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "allow_unscanned": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
         }
       }
     },
@@ -154,6 +161,13 @@
                 "type": "array",
                 "items": {
                   "type": "string"
+                }
+              },
+              "allow_unscanned": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
                 }
               }
             }

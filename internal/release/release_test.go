@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/canonical"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
@@ -331,6 +332,51 @@ func TestLookupOnlyAttestationRecordsUnknownWithoutUpload(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A new package is unknown to VirusTotal, so bundle has to wait for the scan of
+// its own upload, or the signed release would say "not scanned".
+func TestUploadedPackageIsReleasedWithItsScan(t *testing.T) {
+	uploaded := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sha, lookup := strings.CutPrefix(r.URL.Path, "/api/v3/files/")
+		switch {
+		case r.Method == http.MethodPost:
+			uploaded++
+			fmt.Fprint(w, `{"data":{"id":"analysis"}}`)
+		case r.URL.Path == "/api/v3/analyses/analysis":
+			fmt.Fprint(w, `{"data":{"attributes":{"status":"completed"}}}`)
+		case lookup && uploaded > 0:
+			fmt.Fprintf(w, `{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":1798502400,"last_analysis_stats":{"undetected":2,"malicious":1,"timeout":1},"last_analysis_results":{
+				"A":{"engine_name":"A","category":"undetected"},"B":{"engine_name":"B","category":"undetected"},
+				"C":{"engine_name":"C","category":"malicious","result":"Trojan"},"D":{"engine_name":"D","category":"timeout"}}}}}`, sha, sha)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	spec, _ := releaseFixture(t)
+	spec.Artifacts = spec.Artifacts[:1]
+	result, err := Build(spec, BundleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(result.ReleaseRootPath)
+	root, err := Inspect(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := collectVT(t.Context(), &root, dir, "if-available", credentials.Secret("key"), vt.Client{BaseURL: server.URL, PollInterval: time.Millisecond})
+	if err != nil || status != "completed" || uploaded != 1 {
+		t.Fatalf("status %s, %d uploads, %v", status, uploaded, err)
+	}
+	if _, err := verifyAssets(root, dir); err != nil {
+		t.Fatal(err)
+	}
+	report, err := SignedScan(root, root.Artifacts[0], func(name string, _ int64) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) })
+	if err != nil || report == nil || !strings.HasPrefix(report.Summary(), "VirusTotal: 1 of 3 engines flags this package (scanned 2026-12-29) ") {
+		t.Fatalf("signed scan %+v, %v", report, err)
 	}
 }
 

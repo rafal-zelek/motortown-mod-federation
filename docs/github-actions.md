@@ -7,6 +7,7 @@ needs only a short file that calls it.
 - [A mod that ships with another product](#a-mod-that-ships-with-another-product)
 - [Channels](#channels)
 - [Inputs, secrets and outputs](#inputs-secrets-and-outputs)
+- [VirusTotal](#virustotal)
 - [When a run fails](#when-a-run-fails)
 - [Upgrading the workflow](#upgrading-the-workflow)
 - [Other CI systems](#other-ci-systems)
@@ -87,12 +88,12 @@ GitHub checks them before the run starts.
 | `recipe` | `creator-release.toml` | path of the recipe |
 | `keyring` | `keyring.json` | path of the keyring |
 | `create-release` | `false` | create the GitHub release if there is none |
-| `vt_lookup` | `false` | look the files up on VirusTotal; needs `VT_API_KEY` |
+| `vt_lookup` | `false` | only look the files up on VirusTotal, never upload them; needs `VT_API_KEY` |
 
 | Secret | Meaning |
 | --- | --- |
 | `signing-key` | the private key; required for `rc` and `stable` |
-| `VT_API_KEY` | VirusTotal key, optional |
+| `VT_API_KEY` | VirusTotal key, optional; [scans each release](#virustotal) |
 
 | Output | Meaning |
 | --- | --- |
@@ -102,6 +103,33 @@ GitHub checks them before the run starts.
 
 `promote-from` must be on the default branch and must be a test release of the same
 version: `v1.2.3-rc.1` for `v1.2.3`.
+
+## VirusTotal
+
+Pass the secret `VT_API_KEY`, and the workflow has VirusTotal scan the mod:
+
+```yaml
+    secrets:
+      signing-key: ${{ secrets.MTMOD_SIGNING_KEY_PEM }}
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
+```
+
+- For `rc` and `stable` it **uploads the mod**, unless VirusTotal already has it, and
+  waits up to 10 minutes for the result. Uploads cannot be undone.
+- With `vt_lookup: true` it uploads nothing. A mod that VirusTotal does not know then
+  counts as not scanned.
+- A `snapshot` is never uploaded.
+- The result is signed with the release. `mtpm` shows it to server owners.
+- A failed or slow scan does not stop the release. It is then published as not
+  scanned.
+
+The notes of the GitHub release get one line:
+
+```text
+VirusTotal: 0 of 70 engines flag this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/7c88...
+```
+
+or, without a result, `Not scanned by VirusTotal`. Your own text in the notes stays.
 
 ## When a run fails
 

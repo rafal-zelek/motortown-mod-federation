@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -41,7 +40,9 @@ type Service struct {
 	LockPath string
 	Strict   bool
 	Output   io.Writer
-	Consent  func(string) (bool, error)
+	// Allow accepts scan results: finding fingerprints, or NoScan. What it
+	// accepts is recorded in the profile for the exact package.
+	Allow []string
 }
 
 type profile struct {
@@ -166,17 +167,4 @@ func Init(path string) error {
 		return errors.Join(err, os.Remove(path))
 	}
 	return nil
-}
-
-func Prompt(in io.Reader, out io.Writer) func(string) (bool, error) {
-	reader := bufio.NewReader(in)
-	return func(fingerprint string) (bool, error) {
-		fmt.Fprintf(out, "Allow exact finding %s? [y/N] ", fingerprint)
-		reply, err := reader.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return false, err
-		}
-		answer := strings.ToLower(strings.TrimSpace(reply))
-		return answer == "y" || answer == "yes", nil
-	}
 }

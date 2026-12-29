@@ -25,9 +25,11 @@ type resolution struct {
 	packages        []install.Package
 	restartFeatures map[string][]string
 	runtimeArchive  string
+	// decisions describes the scan results this command records as accepted.
+	decisions []string
 }
 
-func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselected *github.Resolved, findingsOnly bool, accept bool) (resolution, func(), error) {
+func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselected *github.Resolved, findingsOnly, writes bool) (resolution, func(), error) {
 	cache := make(map[string]*github.Resolved)
 	if preselected != nil {
 		cache[preselected.Package.ID] = preselected
@@ -161,6 +163,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		if locked {
 			result.lock = p.lock
 		}
+		var undecided blocked
 		for _, request := range order {
 			release := cache[request.ID]
 			pkg := release.Package
@@ -243,17 +246,26 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if locked && (pin.ConfigSHA256 != digest || !slices.Equal(pin.Features, enabled)) {
 				return fmt.Errorf("%s: resolved configuration differs from lock", pkg.ID)
 			}
-			acknowledged, newConsent, err := s.review(ctx, p.project.Security, dependency.Security, release, findingsOnly, accept)
+			var same *manifest.LockedPackage
+			if pinned && strings.EqualFold(pin.SHA256, release.Artifact.ArchiveSHA256) {
+				same = &pin
+			}
+			scan, err := s.review(ctx, p.project.Security, dependency.Security, release, same, findingsOnly)
 			if err != nil {
 				return fmt.Errorf("%s: %w", pkg.ID, err)
 			}
+			undecided.add(scan)
 			if !locked {
-				for _, fingerprint := range newConsent {
-					if direct {
-						dependency.Security.AcknowledgeFindings = append(dependency.Security.AcknowledgeFindings, fingerprint)
-					} else {
-						p.project.Security.AcknowledgeFindings = append(p.project.Security.AcknowledgeFindings, fingerprint)
-					}
+				policy := &p.project.Security
+				if direct {
+					policy = &dependency.Security
+				}
+				if len(scan.newFindings) > 0 || scan.newUnscanned {
+					result.decisions = append(result.decisions, fmt.Sprintf("%s@%s, sha256 %s", pkg.ID, pkg.Version, release.Artifact.ArchiveSHA256))
+				}
+				policy.AcknowledgeFindings = append(policy.AcknowledgeFindings, scan.newFindings...)
+				if scan.newUnscanned {
+					policy.AllowUnscanned = append(policy.AllowUnscanned, release.Artifact.ArchiveSHA256)
 				}
 				if direct {
 					p.project.Dependencies[pkg.ID] = dependency
@@ -265,12 +277,15 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 					SHA256: release.Artifact.ArchiveSHA256, Size: release.Artifact.ArchiveSize, SignatureKey: release.Root.Signature.KeyID,
 					Features: enabled, FeatureValues: effective.Features, Config: dependency.Config, ConfigSHA256: digest,
 					DependsOn: dependencies, CompatibilityStatus: string(rating.Status), CompatibilityReason: rating.Reason,
-					CompatibilityContractSHA256: contract, AcknowledgedFindings: acknowledged,
+					CompatibilityContractSHA256: contract, AcknowledgedFindings: scan.acknowledged, Scan: scan.scan,
 					Replaces: replaces, KeepReplaced: dependency.KeepReplaced,
 				})
 			}
 			archive.Manifest.Replaces = replaces
 			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
+		}
+		if err := undecided.err(writes && !locked); err != nil {
+			return err
 		}
 		if !findingsOnly {
 			if err := s.rejectLegacyMods(p.target.Root, replacedMods(result.packages)); err != nil {

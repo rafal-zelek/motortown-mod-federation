@@ -36,7 +36,6 @@ func checkData(t *testing.T, project, file string, before os.FileInfo) {
 
 func TestRuntimeDataDirectoryBelongsToOperator(t *testing.T) {
 	svc, project := runtimeFixture(t, false)
-	svc.Consent = func(string) (bool, error) { return true, nil }
 	data := filepath.Join(filepath.Dir(project), filepath.FromSlash(ownership.DataRoot), fixtureID)
 	if err := addRuntimeFixture(t, svc, project); err != nil {
 		t.Fatal(err)

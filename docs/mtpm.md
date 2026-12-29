@@ -48,8 +48,7 @@ notes about each mod first. These are normal:
 
 ```text
 you.hello-mod@0.1.0 compatibility unknown: target game build is unavailable
-dedicated.zip Check on VirusTotal: https://www.virustotal.com/gui/file/7c88.../detection
-direct VirusTotal no_credential
+VirusTotal: 0 of 70 engines flag this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/7c88...
 Hot reload is off (runtime.hot_reload = false): official UE4SS 4.0.0 with its reload triggers ...
 ```
 
@@ -85,7 +84,7 @@ mtpm add https://github.com/you/hello-mod@0.1.0 --config interval_seconds=30 --f
 | --- | --- |
 | `--config KEY=VALUE` | a setting; `a.b=1` for a nested one |
 | `--feature NAME=true` | a switch, `true` or `false` |
-| `--accept-finding FINGERPRINT` | accept a [virus scan result](#virus-scan-results) |
+| `--allow FINGERPRINT`, `--allow no-scan` | accept a [virus scan result](#virus-scan-results), or that there is none |
 
 You can repeat all three.
 
@@ -101,7 +100,7 @@ mtpm install
 Restart required: package files changed
 ```
 
-If nothing changed, that line is missing. With `--locked`, it installs exactly what
+If nothing changed, that line is missing. It takes `--allow`, like [`add`](#add). With `--locked`, it installs exactly what
 the [lock file](#lock-file-and---locked) says:
 
 ```sh
@@ -157,6 +156,8 @@ mtpm update you.hello-mod --to 0.2.0
 Restart required: package files changed
 ```
 
+It takes `--allow`, like [`add`](#add).
+
 ### `remove`
 
 Removes a mod, and what only that mod needed. Its saved data stays.
@@ -206,18 +207,17 @@ mtpm prune --profile
 
 ### `security findings`
 
-Shows [virus scan results](#virus-scan-results). Also takes `--locked`.
+Shows [virus scan results](#virus-scan-results) with every finding. Also takes `--locked`.
 
 ```sh
 mtpm security findings
 ```
 
 ```text
-dedicated.zip Check on VirusTotal: https://www.virustotal.com/gui/file/7c88.../detection
-direct VirusTotal no_credential
+VirusTotal: 1 of 70 engines flags this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/7c88...
+  ExampleAV: Trojan.Generic (malicious); the author says: false-positive (packed Lua file)
+  fingerprint: 5f0c...
 ```
-
-`no_credential` means that you have not set a VirusTotal key.
 
 ### `auth`
 
@@ -260,7 +260,7 @@ Options for all commands except `auth` and `trust`:
 | `--lockfile PATH` | settings file name with `.lock` | lock file |
 | `--keyring PATH` | `MOTORTOWN_TRUST_KEYRING` | file with the authors' public keys |
 | `--strict` | off | refuse mods not tested on your game build |
-| `--non-interactive` | off | never ask, fail instead |
+| `--non-interactive` | off | no effect: `mtpm` never asks. Kept for older scripts |
 | `--vt-key-stdin` | off | read a VirusTotal key from standard input |
 
 ## Settings file
@@ -308,7 +308,7 @@ After editing it, run `mtpm install` without `--locked`.
 | `install.strict_compatibility` | `false` | same as always passing `--strict` |
 | `install.restart_policy` | `"report"` from `init` | `"none"` hides the `Restart required` line |
 | `security.require_independent` | `false` | refuse a mod without a VirusTotal report |
-| `security.acknowledge_findings` | none | accepted scan results, for all mods |
+| `security.acknowledge_findings`, `security.allow_unscanned` | none | [accepted scan results](#virus-scan-results), for all mods |
 | `source.type`, `source.repository` | none | `"github-release"` and the repository for mods without their own `source` |
 | `secrets` | none | see [Passwords and API keys](#passwords-and-api-keys) |
 
@@ -321,7 +321,7 @@ For each mod, in `[dependencies."<id>"]`:
 | `package_path` | which package in the release; `add` fills it in |
 | `features`, `config` | your choices; everything else keeps the mod's default |
 | `keep_replaced` | see [Old copies of a mod](#old-copies-of-a-mod) |
-| `security` | the two `security` fields above, for this mod only |
+| `security` | the `security` fields above, for this mod only |
 | `commit`, `asset` | pin a build from a commit, or a file name |
 
 ## Choosing a version
@@ -461,16 +461,44 @@ a mod owns cannot be used.
 
 ## Virus scan results
 
-`mtpm` prints a VirusTotal link for every mod. If you give it a VirusTotal key, it
-also fetches the report: run `mtpm auth vt`, or set `MOTORTOWN_VT_API_KEY`.
+For every mod, `mtpm` prints one line with the VirusTotal result and its link. The
+result comes with the release, signed by the author. You need no VirusTotal key.
 
-If a scanner reported something, `mtpm` asks you before installing. Without a
-terminal it stops, and you accept a result by its fingerprint:
+| Result | What `mtpm` does |
+| --- | --- |
+| no engine flags the mod | installs it |
+| engines flag the mod | installs nothing, lists what they found |
+| no scan result | installs nothing |
+
+To install the mod anyway, open the link, then run the same command again with the
+`--allow` from the message:
+
+```sh
+mtpm add https://github.com/you/hello-mod@0.1.0 --allow 5f0c...   # flagged
+mtpm add https://github.com/you/hello-mod@0.1.0 --allow no-scan   # not scanned
+```
+
+`--allow` also works with `install` and `update ID --to`. `no-scan` covers all mods
+that this one command installs. `--accept-finding` is the older name of `--allow`.
+
+`mtpm` writes your decision to `motortown.toml`, for exactly this package:
 
 ```toml
 [dependencies."you.hello-mod".security]
+allow_unscanned = ["<SHA-256 of the package>"]
 acknowledge_findings = ["<fingerprint>"]
 ```
+
+After that, `install` and `install --locked` need no flag, also in
+[containers and CI](containers.md#mods-that-are-flagged-or-not-scanned). A new
+version is a new package and needs a new decision.
+
+**From an older `mtpm`.** An unscanned mod in an existing lock file counts as
+accepted, for exactly the package in the lock file. `mtpm` prints a line about it.
+The next command without `--locked` writes the decision to `motortown.toml`.
+
+**Your own lookup.** With a VirusTotal key, `mtpm` also asks VirusTotal itself and
+uses the newer result: run `mtpm auth vt`, or set `MOTORTOWN_VT_API_KEY`.
 
 ## UE4SS
 

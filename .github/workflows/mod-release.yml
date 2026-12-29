@@ -37,7 +37,7 @@ on:
         type: boolean
         default: false
       vt_lookup:
-        description: Record advisory VirusTotal hash lookups
+        description: Only look files up on VirusTotal by hash, never upload them
         type: boolean
         default: false
       # Interface of earlier revisions, used only when channel is empty.
@@ -61,6 +61,7 @@ on:
         description: Legacy name of signing-key
         required: false
       VT_API_KEY:
+        description: VirusTotal key. rc and stable releases are then uploaded and scanned
         required: false
     outputs:
       tag:
@@ -243,8 +244,8 @@ jobs:
         env:
           MTMOD_SIGNING_KEY_PEM: ${{ secrets.signing-key || secrets.MTMOD_SIGNING_KEY_PEM }}
           MOTORTOWN_GITHUB_TOKEN: ${{ github.token }}
-          MOTORTOWN_VT_API_KEY: ${{ inputs.vt_lookup && secrets.VT_API_KEY || '' }}
-          VT_POLICY: ${{ inputs.vt_lookup && 'lookup-only' || 'off' }}
+          MOTORTOWN_VT_API_KEY: ${{ (inputs.vt_lookup || inputs.channel == 'rc' || inputs.channel == 'stable') && secrets.VT_API_KEY || '' }}
+          VT_LOOKUP: ${{ inputs.vt_lookup }}
           CHANNEL: ${{ inputs.channel }}
           TAG: ${{ inputs.tag }}
           VERSION: ${{ inputs.version }}
@@ -292,12 +293,21 @@ jobs:
           esac
           [[ "$signed" == true ]] || args+=(--unsigned)
 
+          # An upload is public and cannot be undone, so only a release that will be
+          # published is uploaded, and only with the author's key.
+          vt_policy=off
+          if [[ "$VT_LOOKUP" == true ]]; then
+            vt_policy=lookup-only
+          elif [[ -n "$MOTORTOWN_VT_API_KEY" ]]; then
+            vt_policy=if-available
+          fi
+
           SOURCE_DATE_EPOCH=$(git -C source show -s --format=%ct "$COMMIT")
           export SOURCE_DATE_EPOCH
           release="$RUNNER_TEMP/federation-output/release"
           mkdir -p "${release%/*}"
           "$RUNNER_TEMP/mtmod" bundle "${args[@]}" --file "source/$RECIPE" --commit "$COMMIT" \
-            --keyring "$RUNNER_TEMP/keyring.json" --output "$release" --vt "$VT_POLICY"
+            --keyring "$RUNNER_TEMP/keyring.json" --output "$release" --vt "$vt_policy"
           unset MTMOD_SIGNING_KEY_PEM MOTORTOWN_GITHUB_TOKEN MOTORTOWN_VT_API_KEY
           if [[ "$signed" == true ]]; then
             "$RUNNER_TEMP/mtmod" release verify --directory "$release" --keyring "$RUNNER_TEMP/keyring.json"

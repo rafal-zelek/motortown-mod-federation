@@ -91,7 +91,15 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 	if err != nil {
 		return PublishResult{}, err
 	}
+	notes, err := scanNotes(directory, root)
+	if err != nil {
+		return PublishResult{}, err
+	}
 	if exists && !release.Draft {
+		// A run that failed after the upload may have left the notes out.
+		if err := api.addNotes(ctx, release, notes); err != nil {
+			return PublishResult{}, err
+		}
 		return PublishResult{Status: "already-published", Tag: root.Tag, SHA256: sum}, nil
 	}
 	if err := history(); err != nil {
@@ -112,9 +120,11 @@ func (c *Client) publish(ctx context.Context, directory string, create bool) (Pu
 		}
 	}
 	if release.Draft {
-		if err := api.finalizeDraft(ctx, release, root, sum); err != nil {
+		if err := api.finalizeDraft(ctx, release, root, sum, notes); err != nil {
 			return PublishResult{}, err
 		}
+	} else if err := api.addNotes(ctx, release, notes); err != nil {
+		return PublishResult{}, err
 	}
 	return PublishResult{Status: "published", Tag: root.Tag, SHA256: sum}, nil
 }

@@ -73,7 +73,7 @@ func TestHelloModExample(t *testing.T) {
 	var log bytes.Buffer
 	service := commands.Service{
 		Source:        &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: keyring, Credentials: noCredentials{}},
-		TrustRevision: 1, Output: &log,
+		TrustRevision: 1, Output: &log, Allow: []string{commands.NoScan},
 		RuntimeFiles: func(context.Context, string, string) (map[string][]byte, error) { return map[string][]byte{}, nil },
 	}
 	source, err := resolver.ParseSourceURL(repo + "@latest")

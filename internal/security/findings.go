@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -43,6 +44,17 @@ func ValidSHA256(s string) bool {
 func Fingerprint(f Finding) string {
 	fields := []string{f.Provider, f.ArtifactSHA256, f.DetectorID, f.Category, f.Engine, f.EngineVersion, f.Result, f.ReportID, f.ReportTimestamp}
 	b, _ := json.Marshal(fields)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// Combined is one fingerprint for a set of findings: that of the only one, or
+// the digest of all of them.
+func Combined(fingerprints []string) string {
+	if len(fingerprints) == 1 {
+		return fingerprints[0]
+	}
+	b, _ := json.Marshal(slices.Sorted(slices.Values(fingerprints)))
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
