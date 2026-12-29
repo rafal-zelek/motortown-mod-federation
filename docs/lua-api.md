@@ -252,7 +252,9 @@ A table that is ready before your first line runs.
 | [`features`](#features) | on/off switches |
 | [`data_root`](#data_root) | folder for files your mod saves |
 | [`mod_root`](#mod_root) | folder with your installed files |
-| [`game_root`](#game_root) | the server folder |
+| [`game_root`](#game_root) | the server folder, or the game folder on a client |
+| [`target`](#target) | `"dedicated"` or `"client"` |
+| [`native_path`](#native_path) | your DLL, if you declared one |
 | [`runtime_version`](#runtime_version) | version of the host |
 | [`protocol`](#protocol) | version of the reload protocol |
 
@@ -334,6 +336,33 @@ end
 [hello-mod] found the server config
 ```
 
+### `target`
+
+Where the mod runs: `"dedicated"` on a server, `"client"` in a player's game. Useful
+for a mod with [both targets](recipe.md#target). Needs host 1.1.0: set
+`mod_loader = ">=1.1.0 <2.0.0"`.
+
+```lua
+print("[hello-mod] running on: " .. mtmod_context.target .. "\n")
+```
+
+```text
+[hello-mod] running on: dedicated
+```
+
+### `native_path`
+
+Full path of the DLL from `[entrypoints] native`, or `nil` without one. Needs host
+1.1.0, like `target`. See [Native libraries](#native-libraries).
+
+```lua
+print("[hello-mod] my DLL: " .. tostring(mtmod_context.native_path) .. "\n")
+```
+
+```text
+[hello-mod] my DLL: /server/mtmod/mods/you.hello-mod/native/sample.dll
+```
+
 ### `runtime_version`
 
 The version of the host, not of your mod. Useful in bug reports.
@@ -343,7 +372,7 @@ print("[hello-mod] host " .. mtmod_context.runtime_version .. "\n")
 ```
 
 ```text
-[hello-mod] host 1.0.0
+[hello-mod] host 1.1.0
 ```
 
 ### `protocol`
@@ -608,7 +637,7 @@ The host cannot undo these, so they raise `unsupported unowned API`.
 | `NotifyOnNewObject` | a timer that [looks for the object](#find-a-game-object) |
 | `RegisterLoadMapPostHook` | a timer that [looks for the object](#find-a-game-object) |
 | `RegisterBeginPlayPostHook` | a timer that [looks for the object](#find-a-game-object) |
-| `RegisterKeyBind` | nothing: a server has no keyboard |
+| `RegisterKeyBind` | nothing: a server has no keyboard, and the client is not supported either |
 | `RegisterConsoleCommandHandler` | nothing: the consoles are off |
 | `RestartMod` | [`mtmod reload`](#reload-while-you-develop) |
 | `RestartCurrentMod` | [`mtmod reload`](#reload-while-you-develop) |
@@ -622,8 +651,7 @@ A mod can ship one DLL. Name it in `[entrypoints] native` in the
 writes one line each time it is called.
 
 ```lua
-local path = mtmod_context.mod_root .. "/native/sample.dll"
-local sample = assert(package.loadlib(path, "exported_function"))
+local sample = assert(package.loadlib(mtmod_context.native_path, "exported_function"))
 LoopInGameThreadWithDelay(1000, sample)
 ```
 
@@ -634,5 +662,6 @@ LoopInGameThreadWithDelay(1000, sample)
 ```
 
 - Call the function only from timers and hooks, not while the main file loads.
+- No other file can be loaded as a DLL.
 - A changed DLL needs a server restart, except with
   [`[native_reload]`](recipe.md#native_reload).

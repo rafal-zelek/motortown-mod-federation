@@ -21,7 +21,7 @@ You can copy this whole block. Lines marked "optional" can be left out.
 id = "you.hello-mod"             # unique name, never change it
 name = "Hello Mod"               # name for people
 version = "0.1.0"                # raise it for every release
-target = "dedicated"             # always this
+target = "dedicated"             # or "client", or both: see below
 repository = "you/hello-mod"     # your GitHub owner/repository
 license = "MIT"                  # optional
 replaces = ["HelloMod"]          # optional: old UE4SS mod folder of this mod
@@ -29,6 +29,7 @@ replaces = ["HelloMod"]          # optional: old UE4SS mod folder of this mod
 [compatibility]
 mod_loader = "1.x"               # always set this, or the mod never starts
 game_builds = ["0.7.21-B1194"]   # optional: builds you tested
+# client_exes = ["<SHA-256>"]    # optional, client mods only: game EXEs you tested
 
 [entrypoints]
 lua = "Scripts/main.lua"         # the file that starts first, inside mod/
@@ -61,10 +62,33 @@ repository = "you/hello-mod"
 | `id` | string | required | Unique name. Lowercase letters, digits, `.`, `_`, `-`; starts with a letter or digit. Do not change it later. |
 | `name` | string | required | Name for people. |
 | `version` | string | required | `X.Y.Z`. No `-rc.1` here: test releases get that from the [tag](mtmod.md#versions-and-tags). |
-| `target` | string | required | Always `"dedicated"`. |
+| `target` | string or list | `"dedicated"` | Where the mod runs. See [`target`](#target). |
 | `repository` | string | Git remote `origin` | GitHub `owner/repository` or its `https://` address. |
 | `license` | string | none | Such as `"MIT"`. |
 | `replaces` | list of strings | none | Old UE4SS mod folders this mod takes over from. |
+
+### `target`
+
+`"dedicated"` is the dedicated server. `"client"` is the game on a player's PC.
+**Nobody has run the client path in the real game yet.**
+
+```toml
+[mod]
+target = "client"
+```
+
+For a mod that runs in both:
+
+```toml
+[mod]
+target = ["dedicated", "client"]
+```
+
+`mtpm` refuses a mod that is not for the target in the settings file. The first
+name in the list also names the package: `dedicated.zip` here. Keep it first in
+later versions. In Lua, [`mtmod_context.target`](lua-api.md#target) says where the
+mod runs. Adding a target needs a bigger version step, like
+[`game_builds`](#compatibility).
 
 ### `replaces`
 
@@ -94,6 +118,7 @@ game_builds = ["0.7.21-B1194"]
 | --- | --- | --- | --- |
 | `mod_loader` | string | none | Version range of the Lua host. Use `"1.x"`. |
 | `game_builds` | list of strings | none | Game builds you tested, such as `["0.7.21-B1194"]`. |
+| `client_exes` | list of strings | none | SHA-256 of each `MotorTown-Win64-Shipping.exe` you tested. Only for a mod with target `"client"`. |
 
 **Always set `mod_loader`.** Without it the mod is installed but never started,
 and nothing warns you.
@@ -101,7 +126,21 @@ and nothing warns you.
 `game_builds` is information for the server owner. Other builds give a note, not
 an error, unless the owner turned on strict checks.
 
-Any change to `game_builds`, also adding a build, needs a bigger version step:
+`client_exes` does the same for the game client. `mtpm` measures the player's EXE,
+so the player sets nothing. If it is not in the list, `mtpm` prints its SHA-256 in a
+note. Get the value in PowerShell, in the game folder:
+
+```powershell
+(Get-FileHash MotorTown\Binaries\Win64\MotorTown-Win64-Shipping.exe).Hash
+```
+
+```toml
+[compatibility]
+mod_loader = "1.x"
+client_exes = ["3F0A...the 64 characters from above..."]
+```
+
+Any change to `game_builds` or `client_exes`, also adding a build, needs a bigger version step:
 `0.1.0` to `0.2.0`, or `1.0.0` to `2.0.0`. The same goes for `mod_loader`, except
 that a wider range needs only `1.0.0` to `1.1.0`. The release fails otherwise and
 tells you which version it needs.
@@ -128,7 +167,8 @@ native = "native/sample.dll"
 | `lua` | string | required | The Lua file that starts first. Path inside the mod folder, same upper and lower case. |
 | `native` | string | none | A DLL that your Lua code loads. See [native libraries](lua-api.md#native-libraries). |
 
-No part of either path may start with a dot.
+No part of either path may start with a dot. A mod can have one DLL. `mtmod bundle`
+refuses any other `.dll` in the folder.
 
 ## `[features]`
 

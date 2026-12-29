@@ -54,6 +54,14 @@ func (s Service) mutate(ctx context.Context, path string, readLock bool, fn func
 }
 
 func (s Service) apply(ctx context.Context, path string, locked bool, edit editProfile) error {
+	// Before the transaction, which already writes to the game folder.
+	initial, err := s.readProfile(path, false)
+	if err != nil {
+		return err
+	}
+	if err := initial.checkRoot(); err != nil {
+		return err
+	}
 	return s.mutate(ctx, path, true, func(p *profile, tx *install.Transaction, index ownership.Index) error {
 		state, err := loadState(p)
 		if err != nil {
@@ -264,7 +272,11 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 		return errNoSource
 	}
 	return s.apply(ctx, path, false, func(p *profile) (*github.Resolved, error) {
-		release, err := s.Source.Resolve(ctx, source, proposedRuntimeTarget(p.project.Target))
+		target, err := p.gameTarget()
+		if err != nil {
+			return nil, err
+		}
+		release, err := s.Source.Resolve(ctx, source, proposedRuntimeTarget(target))
 		if err != nil {
 			return nil, err
 		}
@@ -427,6 +439,11 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 	p, err := s.readProfile(path, true)
 	if err != nil {
 		return err
+	}
+	if !findingsOnly {
+		if err := p.checkRoot(); err != nil {
+			return err
+		}
 	}
 	if locked && p.oldLock != nil {
 		return p.oldLock

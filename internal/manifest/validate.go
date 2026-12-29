@@ -12,6 +12,9 @@ func validatePackage(pkg PackageManifest) error {
 	if err := ValidateExactVersion(pkg.Version); err != nil {
 		return fmt.Errorf("version: %w", err)
 	}
+	if err := validateTargets(pkg); err != nil {
+		return err
+	}
 	if err := ValidateReplaces(pkg.Replaces); err != nil {
 		return fmt.Errorf("replaces%w", err)
 	}

@@ -46,3 +46,19 @@ func TestCreatorInitAndBundleCompactRecipe(t *testing.T) {
 		t.Fatalf("unexpected compact bundle: %+v", root)
 	}
 }
+
+func TestReleaseInitTargets(t *testing.T) {
+	for target, want := range map[string]string{
+		"client":           `target = 'client'`,
+		"dedicated,client": `target = ['dedicated', 'client']`,
+	} {
+		recipe := filepath.Join(t.TempDir(), "creator-release.toml")
+		args := []string{"release", "init", "--file", recipe, "--package-id", "demo.mod", "--lua", "Scripts/main.lua", "--target", target}
+		if err := run(context.Background(), args, io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(recipe); err != nil || !strings.Contains(string(data), want+"\n") {
+			t.Fatalf("%s: %v\n%s", target, err, data)
+		}
+	}
+}

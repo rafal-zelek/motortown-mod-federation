@@ -1,7 +1,9 @@
 # MotorTown Mod Federation
 
 Install and publish mods for Motor Town dedicated servers. Mods are written in
-Lua and run on the server only. Players install nothing.
+Lua and run on the server only. Players install nothing. A mod can also be made
+[for the game client](docs/recipe.md#target), but nobody has run one in the real
+game yet.
 
 There are two command-line tools: `mtpm` installs mods on a server, and `mtmod`
 packs mods for release.

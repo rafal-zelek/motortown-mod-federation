@@ -58,13 +58,15 @@ func TestHelloModExample(t *testing.T) {
 	game, err := filepath.EvalSymlinks(t.TempDir())
 	must(t, err)
 	profile := filepath.Join(game, "motortown.toml")
-	must(t, commands.Init(profile))
+	must(t, commands.Init(profile, "dedicated"))
 	var log bytes.Buffer
 	trust := attest.NewVerifier(attest.Roots{Override: sigstore.Root()})
 	service := commands.Service{
 		Source: &github.Client{APIBaseURL: server.URL, HTTPClient: server.Client(), Trust: trust, Credentials: noCredentials{}},
 		Trust:  trust, Output: &log, Allow: []string{commands.NoScan},
-		RuntimeFiles: func(context.Context, string, string) (map[string][]byte, error) { return map[string][]byte{}, nil },
+		RuntimeFiles: func(context.Context, string, string, string) (map[string][]byte, error) {
+			return map[string][]byte{}, nil
+		},
 	}
 	source, err := resolver.ParseSourceURL(repo + "@latest")
 	must(t, err)

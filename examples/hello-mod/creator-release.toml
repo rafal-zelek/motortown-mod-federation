@@ -5,7 +5,7 @@
 id = "you.hello-mod"               # unique, lowercase; also the install directory name
 name = "Hello Mod"
 version = "0.1.0"
-target = "dedicated"               # the only supported target
+target = "dedicated"               # where it runs: "dedicated" or "client"
 repository = "you/hello-mod"       # your GitHub owner/repository
 license = "MIT"
 

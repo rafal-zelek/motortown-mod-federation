@@ -9,19 +9,69 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
 )
 
-// Server is the dedicated server's program, relative to the game root.
-const Server = "MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe"
+// The game's programs, relative to the game root.
+const (
+	Server = "MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe"
+	Client = "MotorTown/Binaries/Win64/MotorTown-Win64-Shipping.exe"
+)
 
-// HasServer reports whether root is the folder of a dedicated server.
-func HasServer(root string) (bool, error) {
-	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(Server)))
+// Program is what a target starts, and the DLL beside it that starts UE4SS.
+type Program struct {
+	Target, Path, Loader string
+}
+
+// programs is the only place that decides the loader of a target.
+var programs = []Program{
+	// Federation's own proxy: the server never loads dwmapi.dll.
+	{manifest.Dedicated, Server, "version.dll"},
+	// UE4SS's official proxy.
+	{manifest.Client, Client, "dwmapi.dll"},
+}
+
+// For returns the program of a target.
+func For(target string) (Program, error) {
+	for _, program := range programs {
+		if program.Target == target {
+			return program, nil
+		}
+	}
+	return Program{}, fmt.Errorf("unknown target %q: expected %q or %q", target, manifest.Client, manifest.Dedicated)
+}
+
+// Detect returns the target whose program root holds.
+func Detect(root string) (string, error) {
+	var found []string
+	for _, program := range programs {
+		if present, err := program.Present(root); err != nil {
+			return "", err
+		} else if present {
+			found = append(found, program.Target)
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return "", fmt.Errorf("found neither the game client (%s) nor the dedicated server (%s) in %s; run this in the game's folder, or pass --target client or --target dedicated", Client, Server, root)
+	default:
+		return "", fmt.Errorf("found both the game client and the dedicated server in %s; pass --target client or --target dedicated", root)
+	}
+}
+
+// Present reports whether root holds the program.
+func (p Program) Present(root string) (bool, error) {
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(p.Path)))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -29,22 +79,51 @@ func HasServer(root string) (bool, error) {
 		return false, err
 	}
 	if !info.Mode().IsRegular() {
-		return false, fmt.Errorf("%s is not a regular file", Server)
+		return false, fmt.Errorf("%s is not a regular file", p.Path)
 	}
 	return true, nil
 }
 
-// CheckServer refuses a server that does not load dll at startup, or in which
+// CheckRoot refuses a folder that belongs to the other target. A folder without
+// any program is refused for the client. For the server it may be a volume that
+// is filled later, as before there were targets.
+func (p Program) CheckRoot(root string) error {
+	if present, err := p.Present(root); err != nil || present {
+		return err
+	}
+	for _, other := range programs {
+		if present, err := other.Present(root); err != nil {
+			return err
+		} else if present {
+			return fmt.Errorf("the profile's [target] type is %q, but %s holds the program of %q (%s) and not %s; nothing was installed", p.Target, root, other.Target, path.Base(other.Path), path.Base(p.Path))
+		}
+	}
+	if p.Target == manifest.Client {
+		return fmt.Errorf("the profile's [target] type is %q, but %s has no %s; set target.root to the game's folder; nothing was installed", p.Target, root, p.Path)
+	}
+	return nil
+}
+
+// SHA256 identifies the build of the program, or is empty without the program.
+func (p Program) SHA256(root string) (string, error) {
+	digest, err := ownership.HashFile(filepath.Join(root, filepath.FromSlash(p.Path)))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return digest, err
+}
+
+// Check refuses a program that does not load its loader at startup, or in which
 // one of the UE4SS signature scripts does not match exactly once. It writes
 // nothing.
-func CheckServer(root, dll string, signatures map[string][]byte) error {
-	file, err := os.Open(filepath.Join(root, filepath.FromSlash(Server)))
+func (p Program) Check(root string, signatures map[string][]byte) error {
+	file, err := os.Open(filepath.Join(root, filepath.FromSlash(p.Path)))
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if err := check(file, dll, signatures); err != nil {
-		return fmt.Errorf("%s: %w; nothing was installed", Server, err)
+	if err := check(file, p.Loader, signatures); err != nil {
+		return fmt.Errorf("%s: %w; nothing was installed", p.Path, err)
 	}
 	return nil
 }
@@ -64,7 +143,7 @@ func check(file io.ReaderAt, dll string, signatures map[string][]byte) error {
 		_, library, _ := strings.Cut(symbol, ":")
 		return strings.EqualFold(library, dll)
 	}) {
-		return fmt.Errorf("expected it to import %s, which starts UE4SS, but it does not, so no mod would run", dll)
+		return fmt.Errorf("the game EXE does not import %s, so UE4SS would never load", dll)
 	}
 	for _, name := range slices.Sorted(maps.Keys(signatures)) {
 		pattern, err := parseSignature(signatures[name])

@@ -58,6 +58,9 @@ func Evaluate(pkg manifest.PackageManifest, target manifest.Target) Compatibilit
 	if !strings.EqualFold(pkg.Engine.Game, target.Game) {
 		return result(Incompatible, fmt.Sprintf("requires game %s, target is %s", pkg.Engine.Game, target.Game), "")
 	}
+	if err := pkg.CheckTarget(target); err != nil {
+		return result(Incompatible, err.Error(), "")
+	}
 	missing := ""
 	if pkg.Engine.Loader != "" {
 		switch {
@@ -102,6 +105,23 @@ func Evaluate(pkg manifest.PackageManifest, target manifest.Target) Compatibilit
 			return result(Incompatible, fmt.Sprintf("platform %s is outside declared platforms %s", target.Platform, strings.Join(pkg.Engine.Platforms, ", ")), "")
 		}
 	}
+	match := func(status, reason string, evidence ...string) CompatibilityResult {
+		if missing != "" {
+			return result(Unknown, missing, "", evidence...)
+		}
+		return result(status, reason, target.GameBuild, evidence...)
+	}
+	// A client's build is its EXE, which mtpm measures itself. Players get game
+	// updates at once, so an unlisted EXE does not rule out every release.
+	rateEXE := func() CompatibilityResult {
+		if slices.Contains(pkg.TestedClientEXEs, target.ClientEXESHA256) {
+			return match(Tested, "exact tested client EXE, sha256 "+target.ClientEXESHA256, target.ClientEXESHA256)
+		}
+		return result(Unknown, "the mod was not tested with this client EXE, sha256 "+target.ClientEXESHA256, "")
+	}
+	if target.GameBuild == "" && target.ClientEXESHA256 != "" {
+		return rateEXE()
+	}
 	if target.GameBuild == "" {
 		return result(Unknown, "target game build is unavailable", "")
 	}
@@ -118,13 +138,9 @@ func Evaluate(pkg manifest.PackageManifest, target manifest.Target) Compatibilit
 			return result(Incompatible, reason, target.GameBuild)
 		}
 	}
-	match := func(status, reason string, evidence ...string) CompatibilityResult {
-		if missing != "" {
-			return result(Unknown, missing, "", evidence...)
-		}
-		return result(status, reason, target.GameBuild, evidence...)
+	if target.ClientEXESHA256 != "" && len(pkg.TestedClientEXEs) > 0 {
+		return rateEXE()
 	}
-
 	for _, raw := range pkg.TestedBuilds {
 		tested, err := ParseBuild(raw)
 		if err == nil && Compare(tested, build) == 0 {
@@ -219,6 +235,10 @@ type contract struct {
 	LoaderVersion string       `json:"loaderVersion"`
 	ModLoader     string       `json:"modLoader,omitempty"`
 	Platforms     []string     `json:"platforms"`
+	// Left out for a package for the dedicated server only, so that contracts
+	// from before there were targets keep their hash.
+	Targets    []string `json:"targets,omitempty"`
+	ClientEXEs []string `json:"clientExes,omitempty"`
 }
 
 func normalize(pkg manifest.PackageManifest) (contract, error) {
@@ -232,6 +252,10 @@ func normalize(pkg manifest.PackageManifest) (contract, error) {
 	}
 	slices.Sort(c.Platforms)
 	c.Platforms = slices.Compact(c.Platforms)
+	if kinds := pkg.TargetKinds(); len(kinds) > 1 || kinds[0] != manifest.Dedicated {
+		c.Targets = slices.Sorted(slices.Values(kinds))
+	}
+	c.ClientEXEs = slices.Compact(slices.Sorted(slices.Values(pkg.TestedClientEXEs)))
 	for _, r := range pkg.Compatibility {
 		switch r.Status {
 		case Tested, Supported:
@@ -343,6 +367,12 @@ func CompareContract(previous, candidate manifest.PackageManifest) (Compatibilit
 	}
 	if !slices.Equal(a.Platforms, b.Platforms) {
 		change.ChangedFields = append(change.ChangedFields, "platforms")
+	}
+	if !slices.Equal(a.Targets, b.Targets) {
+		change.ChangedFields = append(change.ChangedFields, "targets")
+	}
+	if !slices.Equal(a.ClientEXEs, b.ClientEXEs) {
+		change.ChangedFields = append(change.ChangedFields, "clientExes")
 	}
 	if len(change.ChangedFields) == 0 {
 		return change, nil

@@ -246,7 +246,7 @@ func TestActualPublisherOutputsThroughOperatorLifecycle(t *testing.T) {
 		d, e := filepath.EvalSymlinks(t.TempDir())
 		must(t, e)
 		p := filepath.Join(d, "motortown.toml")
-		must(t, commands.Init(p))
+		must(t, commands.Init(p, "dedicated"))
 		if independent {
 			v, e := manifest.ParseProject(read(t, p))
 			must(t, e)

@@ -82,6 +82,9 @@ mtmod release init --package-id you.hello-mod --repository you/hello-mod --lua S
 Created creator-release.toml. Put finished files in dist/ and run mtmod bundle ./dist ...
 ```
 
+For a mod that runs in the game itself, add `--target client`. For both, use
+`--target dedicated,client`.
+
 Then add this to the file, or the mod never starts:
 
 ```toml

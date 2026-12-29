@@ -321,13 +321,40 @@ mkdir -p ue4ss-old
 mv MotorTown/Binaries/Win64/version.dll ue4ss-old/
 ```
 
-### `expected it to import version.dll, which starts UE4SS, but it does not`
+### `the game EXE does not import version.dll, so UE4SS would never load`
 
 This server program cannot load UE4SS. Check that the game files are complete. If
 they are, a game update changed the program: wait for a new `mtpm`.
 
-If the message names `dwmapi.dll`, the mods were installed before the game was
-there. Run `mtpm install` once without `--locked`.
+With `dwmapi.dll` in the message, the same is true of the game client. Please report
+it: nobody has confirmed yet that the client can be started this way.
+
+### `this mod is for target "client", but the profile's [target] type is "dedicated"`
+
+The mod does not run in this program. A mod for players cannot go on a server, and
+the other way round. Only the mod's author can add a target.
+
+### `the profile's [target] type is "client", but ... holds the program of "dedicated"`
+
+The folder and the settings file do not fit together. For a server folder, set this
+in `motortown.toml`; for the game folder, `"client"`:
+
+```toml
+[target]
+type = "dedicated"
+```
+
+If the message says that the folder `has no` client program, `target.root` points to
+the wrong folder.
+
+### `found neither the game client ... nor the dedicated server`
+
+You ran `mtpm init` in the wrong folder. Go to the one that contains `MotorTown/`, or
+say what the folder is for:
+
+```sh
+mtpm init --target dedicated
+```
 
 ### `expected the UE4SS signature ... to match once`
 
@@ -335,9 +362,8 @@ UE4SS would stop on this game version. Wait for a new `mtpm`.
 
 ### `bundled runtime files or pinned UE4SS archive differ from lock`
 
-The lock file is from another `mtpm` version, or was made in a folder without
-`MotorTownServer-Win64-Shipping.exe`. Run this once in the server folder, and keep
-the new lock file:
+The lock file is from another `mtpm` version. Run this once in the server folder, and
+keep the new lock file:
 
 ```sh
 mtpm install

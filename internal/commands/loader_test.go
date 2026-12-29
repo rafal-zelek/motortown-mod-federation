@@ -22,7 +22,7 @@ const (
 
 // provide makes the service install these runtime files.
 func provide(svc *Service, files map[string]string) {
-	svc.RuntimeFiles = func(context.Context, string, string) (map[string][]byte, error) {
+	svc.RuntimeFiles = func(context.Context, string, string, string) (map[string][]byte, error) {
 		result := map[string][]byte{runtimePrefix + "UE4SS.dll": []byte("runtime")}
 		for name, data := range files {
 			result[name] = []byte(data)
@@ -56,7 +56,7 @@ func TestServerThatCannotLoadUE4SSChangesNothing(t *testing.T) {
 	signature := `function Register() return "AA BB ?? DD" end`
 	match := "\xaa\xbb\x00\xdd"
 	for name, test := range map[string]struct{ code, library, want string }{
-		"proxy not imported": {match, "dwmapi.dll", "import version.dll"},
+		"proxy not imported": {match, "dwmapi.dll", "not import version.dll"},
 		"signature missing":  {"other", "VERSION.dll", "matches 0 times"},
 		"signature twice":    {match + match, "VERSION.dll", "matches 2 times"},
 	} {
@@ -88,8 +88,8 @@ func TestLockedInstallChecksServerWhenNothingChanged(t *testing.T) {
 	}
 	// A game update replaces only the server program.
 	for want, program := range map[string][2]string{
-		"import version.dll": {"\xaa\xbb", "KERNEL32.dll"},
-		"matches 0 times":    {"\xaa", "VERSION.dll"},
+		"not import version.dll": {"\xaa\xbb", "KERNEL32.dll"},
+		"matches 0 times":        {"\xaa", "VERSION.dll"},
 	} {
 		exetest.WriteServer(t, root, []byte(program[0]), program[1])
 		net.offline = true
@@ -98,13 +98,13 @@ func TestLockedInstallChecksServerWhenNothingChanged(t *testing.T) {
 	}
 }
 
-func TestServerProgramAddedAfterInstall(t *testing.T) {
+func TestUnusableServerProgramAddedAfterInstall(t *testing.T) {
 	svc, project := runtimeFixture(t, false)
 	if err := addRuntimeFixture(t, svc, project); err != nil {
 		t.Fatal(err)
 	}
-	exetest.WriteServer(t, filepath.Dir(project), nil, "VERSION.dll")
-	wantError(t, svc.Install(t.Context(), project, true), "import dwmapi.dll", "without --locked")
+	exetest.WriteServer(t, filepath.Dir(project), nil, "KERNEL32.dll")
+	wantError(t, svc.Install(t.Context(), project, true), "not import version.dll", "nothing was installed")
 }
 
 func TestUpgradeReplacesOwnedProxy(t *testing.T) {

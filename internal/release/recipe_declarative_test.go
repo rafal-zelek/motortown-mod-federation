@@ -163,6 +163,11 @@ func TestDeclarativeRecipeRejectsInvalidInputs(t *testing.T) {
 		{"default = 0.1", "default = 1.1", "validate config"},
 		{"min = 0", "min = false", "compile schema"},
 		{"target = \"dedicated\"", "target = \"Mods/Custom\"", "mod.target"},
+		{"target = \"dedicated\"", "target = [\"client\", \"client\"]", "mod.target"},
+		{"target = \"dedicated\"", "target = []", "mod.target"},
+		{"target = \"dedicated\"", "target = 1", "mod.target"},
+		{"mod_loader =", "client_exes = [\"" + strings.Repeat("a", 64) + "\"]\nmod_loader =", "only for a mod with target \"client\""},
+		{"native = \"native/production.dll\"\n", "", "undeclared DLL \"native/production.dll\""},
 		{"license = \"MIT\"", "replaces = [\"../Old\"]", "mod.replaces[0]"},
 		{"license = \"MIT\"", "replaces = [\"Old\", \"OLD\"]", "mod.replaces[1]: duplicate"},
 		{"license = \"MIT\"", "replaces = [\"Keybinds\"]", "mod.replaces[0]"},
@@ -185,6 +190,59 @@ func TestDeclarativeRecipeRejectsInvalidInputs(t *testing.T) {
 	mustWrite(t, filepath.Join(input, "MTMOD-RUNTIME.JSON"), nil)
 	if _, _, err := LoadCreatorRecipe(filename, input, opts); err == nil || !strings.Contains(err.Error(), "collides with reserved runtime descriptor") {
 		t.Fatalf("accepted reserved file collision: %v", err)
+	}
+}
+
+func TestDeclarativeTargets(t *testing.T) {
+	digest := strings.Repeat("AB", 32)
+	for _, tc := range []struct {
+		target, path, descriptor string
+		manifest                 []string
+	}{
+		{"", "dedicated", `"dedicated"`, nil},
+		{`target = "dedicated"`, "dedicated", `"dedicated"`, nil},
+		{`target = ["dedicated"]`, "dedicated", `"dedicated"`, nil},
+		{`target = "client"`, "client", `"client"`, []string{"client"}},
+		{`target = ["dedicated", "client"]`, "dedicated", `["dedicated","client"]`, []string{"dedicated", "client"}},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			filename, input, opts := compactRecipeFixture(t)
+			recipe := strings.Replace(compactRecipe, `target = "dedicated"`, tc.target, 1)
+			if tc.manifest != nil {
+				recipe = strings.Replace(recipe, "mod_loader =", "client_exes = [\""+digest+"\"]\nmod_loader =", 1)
+			}
+			mustWrite(t, filename, []byte(recipe))
+			spec, cleanup, err := LoadCreatorRecipe(filename, input, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			data, err := os.ReadFile(spec.Artifacts[0].PackageManifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pkg, err := manifest.ParsePackage(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spec.Artifacts[0].PackagePath != tc.path || !slices.Equal(pkg.Targets, tc.manifest) {
+				t.Fatalf("path %q, targets %q", spec.Artifacts[0].PackagePath, pkg.Targets)
+			}
+			if tc.manifest != nil && !slices.Equal(pkg.TestedClientEXEs, []string{strings.ToLower(digest)}) {
+				t.Fatalf("tested client EXEs %q", pkg.TestedClientEXEs)
+			}
+			raw, err := os.ReadFile(filepath.Join(spec.Artifacts[0].SourceRoot, "payload", runtimeDescriptor))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var descriptor struct{ Target any }
+			if err := json.Unmarshal(raw, &descriptor); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := json.Marshal(descriptor.Target); string(got) != tc.descriptor {
+				t.Fatalf("descriptor target %s", got)
+			}
+		})
 	}
 }
 

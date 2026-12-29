@@ -130,7 +130,7 @@ func (s Service) keepCurrent(p *profile, tx *install.Transaction, index ownershi
 		return true, err
 	}
 	if p.lock.Runtime != nil {
-		if err := checkInstalledServer(p.target.Root, index); err != nil {
+		if err := p.checkInstalledProgram(index); err != nil {
 			return true, err
 		}
 		if err := rejectHostConflict(p.target.Root); err != nil {
@@ -215,6 +215,9 @@ func lockDisagreement(project manifest.Project, lock manifest.Lock) error {
 		pins[pin.ID] = pin
 	}
 	var found []string
+	if want, locked := project.Target.Kind(), lock.Target.Kind(); want != locked {
+		found = append(found, fmt.Sprintf("target.type (%s, locked %s) differs", want, locked))
+	}
 	needed := make(map[string]bool)
 	var need func(string)
 	need = func(id string) {

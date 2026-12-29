@@ -177,7 +177,7 @@ func TestLegacyModRefusesRuntimePackage(t *testing.T) {
 	rewritePackages(t, registry, func(pkg *manifest.PackageManifest) {
 		pkg.Engine.ModLoader, pkg.Replaces = ">=1.0.0 <2.0.0", []string{"OldMod"}
 	})
-	svc.RuntimeFiles = func(context.Context, string, string) (map[string][]byte, error) {
+	svc.RuntimeFiles = func(context.Context, string, string, string) (map[string][]byte, error) {
 		t.Fatal("UE4SS requested before the legacy mod check")
 		return nil, nil
 	}

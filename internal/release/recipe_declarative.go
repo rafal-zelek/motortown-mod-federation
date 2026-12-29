@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -33,7 +35,7 @@ type declarativeRecipe struct {
 	Mod    struct {
 		ID         string `toml:"id"`
 		Name       string `toml:"name"`
-		Target     string `toml:"target"`
+		Target     any    `toml:"target"` // one target or a list
 		Version    string `toml:"version"`
 		Repository string `toml:"repository"`
 		License    string `toml:"license"`
@@ -42,6 +44,7 @@ type declarativeRecipe struct {
 	} `toml:"mod"`
 	Compatibility struct {
 		GameBuilds []string `toml:"game_builds"`
+		ClientEXEs []string `toml:"client_exes"`
 		ModLoader  string   `toml:"mod_loader"`
 	} `toml:"compatibility"`
 	Entrypoints struct {
@@ -53,6 +56,7 @@ type declarativeRecipe struct {
 	Config       map[string]any                `toml:"config"`
 
 	schema, defaults []byte
+	targets          []string
 }
 
 type nativeReload struct {
@@ -78,13 +82,16 @@ func readDeclarativeRecipe(filename string, data []byte) (creatorRecipe, error) 
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&r); err != nil {
 		return recipe, fmt.Errorf("creator recipe: %w", err)
 	}
+	targets, err := recipeTargets(r.Mod.Target)
+	if err != nil {
+		return recipe, fmt.Errorf("mod.target: %w", err)
+	}
+	r.targets = targets
 	switch {
 	case r.Schema != "" && r.Schema != creatorRecipeSchema:
 		return recipe, fmt.Errorf("expected creator recipe schema %q", creatorRecipeSchema)
 	case r.Mod.Name == "" || strings.TrimSpace(r.Mod.Name) != r.Mod.Name || strings.ContainsFunc(r.Mod.Name, unicode.IsControl):
 		return recipe, fmt.Errorf("mod.name: expected a non-empty name")
-	case r.Mod.Target != "dedicated":
-		return recipe, fmt.Errorf("mod.target: expected dedicated")
 	case r.Entrypoints.Lua == nil:
 		// The runtime host always starts from Lua, which also loads any native library.
 		return recipe, fmt.Errorf("entrypoints.lua: required; add [entrypoints] with lua = \"Scripts/main.lua\" (a Lua file in the build)")
@@ -124,10 +131,28 @@ func readDeclarativeRecipe(filename string, data []byte) (creatorRecipe, error) 
 	}
 	recipe.declarative = &r
 	recipe.Packages = []recipePackage{{
-		Path: r.Mod.Target, Manifest: pkg,
+		// The first target names the package, so adding one later does not move it.
+		Path: r.targets[0], Manifest: pkg,
 		Files: []recipeFile{{Input: ".", Source: ".", Target: declarativePayload, preserveDirectories: true}},
 	}}
 	return recipe, nil
+}
+
+// recipeTargets reads mod.target: a name, a list of names, or nothing, which
+// means the dedicated server.
+func recipeTargets(value any) ([]string, error) {
+	var targets []string
+	switch value := value.(type) {
+	case nil:
+		targets = []string{manifest.Dedicated}
+	case string:
+		targets = []string{value}
+	case []any:
+		for _, item := range value {
+			targets = append(targets, fmt.Sprint(item))
+		}
+	}
+	return manifest.ParseTargets(targets)
 }
 
 func inferRecipeRepository(dir string) (string, error) {
@@ -219,6 +244,15 @@ func (r *declarativeRecipe) packageManifest() (manifest.PackageManifest, error) 
 			{Source: settingsTemplate, Target: targetConfig, Strategy: ownership.JSONKeys, Keys: []string{"/config", "/features"}},
 		},
 	}
+	// A mod for the dedicated server only keeps the bytes it had before there
+	// were targets, and every mtpm can read it.
+	if slices.Contains(r.targets, manifest.Client) {
+		pkg.Targets = r.targets
+	}
+	// Get-FileHash in PowerShell prints upper case.
+	for _, digest := range r.Compatibility.ClientEXEs {
+		pkg.TestedClientEXEs = append(pkg.TestedClientEXEs, strings.ToLower(digest))
+	}
 	for name, feature := range r.Features {
 		if feature.Type != "boolean" || feature.Default == nil {
 			return pkg, fmt.Errorf("features.%s: expected type = \"boolean\" and a boolean default", name)
@@ -265,14 +299,23 @@ func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) err
 			return fmt.Errorf("entrypoints.%s: %q must match a regular build input exactly", entry.field, *entry.file)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(inputs.usedInput)) {
+		if strings.EqualFold(path.Ext(name), ".dll") && (entrypoints.Native == nil || *entrypoints.Native != name) {
+			return fmt.Errorf("undeclared DLL %q: name it in [entrypoints] native, or keep it out of the build; a mod can have one DLL", name)
+		}
+	}
+	var target any = r.targets[0]
+	if len(r.targets) > 1 {
+		target = r.targets
+	}
 	descriptor, err := json.MarshalIndent(struct {
 		ID           string             `json:"id"`
 		Name         string             `json:"name"`
-		Target       string             `json:"target"`
+		Target       any                `json:"target"`
 		Version      string             `json:"version"`
 		Entrypoints  runtimeEntrypoints `json:"entrypoints"`
 		NativeReload *nativeReload      `json:"native_reload,omitempty"`
-	}{r.Mod.ID, r.Mod.Name, r.Mod.Target, version, entrypoints, r.NativeReload}, "", "  ")
+	}{r.Mod.ID, r.Mod.Name, target, version, entrypoints, r.NativeReload}, "", "  ")
 	if err != nil {
 		return err
 	}

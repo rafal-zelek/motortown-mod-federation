@@ -79,7 +79,7 @@ func TestUnattestedReleaseInstallsNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			empty := filepath.Join(root, "server.toml")
-			if err := Init(empty); err != nil {
+			if err := Init(empty, manifest.Dedicated); err != nil {
 				t.Fatal(err)
 			}
 			change(registry, test.edit)

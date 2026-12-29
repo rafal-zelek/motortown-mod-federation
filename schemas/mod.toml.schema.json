@@ -57,6 +57,25 @@
         "game"
       ]
     },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "client",
+          "dedicated"
+        ]
+      }
+    },
+    "tested_client_exes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
+      }
+    },
     "tested_builds": {
       "type": "array",
       "items": {

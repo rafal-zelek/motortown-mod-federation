@@ -6,13 +6,13 @@ see the [Lua API reference](../docs/lua-api.md).
 `Files(hotReload)` embeds the host files relative to the UE4SS directory.
 The installer merges the `MTModHost : 1` registration and its owned settings,
 installs the pinned official UE4SS release, and creates game-root
-`mtmod/control` before first boot. Runtime version is 1.0.0,
+`mtmod/control` before first boot. Runtime version is 1.1.0,
 management protocol major is 1; `lua/host.lua` declares both and the Go side
 reads them from it. A missing or invalid index stops the host instead of
 silently running no mods.
 
-The index is `mtmod/runtime-index.json`, `{ "version": 1, "mods": ["id"] }`,
-in dependency order, with an optional `"dependencies": { "id": ["id"] }` naming
+The index is `mtmod/runtime-index.json`,
+`{ "version": 1, "target": "dedicated", "mods": ["id"] }`, in dependency order, with an optional `"dependencies": { "id": ["id"] }` naming
 the runtime mods each one needs. Each mod has `mtmod/mods/id/mtmod-runtime.json` and one
 `mtmod/config/id.json`. The host supplies an isolated `_G`, module cache and
 `require`. Isolation separates cooperative mods' globals/module caches; it is
@@ -25,7 +25,9 @@ not a security sandbox for malicious trusted code.
 | `features`, `config` | the mod's effective settings from `mtmod/config/id.json` |
 | `mod_root` | `GAME_ROOT/mtmod/mods/id`, the installed package; replaced on update |
 | `data_root` | `GAME_ROOT/mtmod/data/id`, the mod's own persistent files |
-| `game_root` | the game server root |
+| `game_root` | the game root |
+| `target` | `client` or `dedicated`, from the index; an index without it means `dedicated` |
+| `native_path` | the DLL declared as `entrypoints.native`, or nil |
 | `runtime_version` | version of this runtime contract, not of the mod package |
 | `protocol` | management protocol major |
 
@@ -38,6 +40,8 @@ directories, so only files directly inside it can be assumed to be writable.
 The directory can be missing (an operator deleted it) or not writable by the
 server account. The mod still starts and should treat every IO error there as
 non-fatal.
+
+A mod whose descriptor does not name the target of the installation stays inactive.
 
 ### Failure isolation
 

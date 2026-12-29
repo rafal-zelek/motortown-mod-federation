@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/gameexe/exetest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 )
 
 func TestFilesRejectsUnverifiedRuntimes(t *testing.T) {
@@ -19,7 +20,7 @@ func TestFilesRejectsUnverifiedRuntimes(t *testing.T) {
 	if err := os.WriteFile(stock, []byte("unknown archive"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := Files(t.Context(), root, stock); result != nil || err == nil || !strings.Contains(err.Error(), "does not match pinned UE4SS 4.0.0") {
+	if result, err := Files(t.Context(), manifest.Client, root, stock); result != nil || err == nil || !strings.Contains(err.Error(), "does not match pinned UE4SS 4.0.0") {
 		t.Fatalf("unknown archive returned %d files, error %v", len(result), err)
 	}
 	fake := filepath.Join(root, "same-size-archive.zip")
@@ -34,7 +35,7 @@ func TestFilesRejectsUnverifiedRuntimes(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Files(t.Context(), root, fake); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+	if _, err := Files(t.Context(), manifest.Client, root, fake); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
 		t.Fatalf("accepted archive with invalid digest: %v", err)
 	}
 
@@ -46,7 +47,7 @@ func TestFilesRejectsUnverifiedRuntimes(t *testing.T) {
 	if err := os.WriteFile(proxy, older, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Files(t.Context(), root, ""); err == nil || !strings.Contains(err.Error(), "existing MotorTown/Binaries/Win64/dwmapi.dll") {
+	if _, err := Files(t.Context(), manifest.Client, root, ""); err == nil || !strings.Contains(err.Error(), "existing MotorTown/Binaries/Win64/dwmapi.dll") {
 		t.Fatalf("accepted incompatible existing loader: %v", err)
 	}
 	if data, err := os.ReadFile(proxy); err != nil || !bytes.Equal(data, older) {
@@ -59,21 +60,22 @@ func TestFilesOfficialInstallation(t *testing.T) {
 	if localZIP == "" {
 		t.Skip("set MTMOD_UE4SS_TEST_ARCHIVE to the pinned official UE4SS archive for offline integration testing")
 	}
-	for proxy, server := range map[string]bool{ServerProxy: true, clientProxy: false} {
-		t.Run(proxy, func(t *testing.T) { testOfficialInstallation(t, localZIP, proxy, server) })
+	for proxy, target := range map[string]string{"version.dll": manifest.Dedicated, officialProxy: manifest.Client} {
+		t.Run(proxy, func(t *testing.T) { testOfficialInstallation(t, localZIP, proxy, target) })
 	}
 }
 
-func testOfficialInstallation(t *testing.T, localZIP, proxy string, server bool) {
+func testOfficialInstallation(t *testing.T, localZIP, proxy, target string) {
 	root := t.TempDir()
-	if server {
+	// The folder says nothing: only the target decides the loader.
+	if target == manifest.Dedicated {
 		exetest.WriteServer(t, root, nil, "VERSION.dll")
 		// The server never loads this file, so its content does not matter.
-		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(Win64Path), clientProxy), []byte("old"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(Win64Path), officialProxy), []byte("old"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	files, err := Files(t.Context(), root, localZIP)
+	files, err := Files(t.Context(), target, root, localZIP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,7 @@ func testOfficialInstallation(t *testing.T, localZIP, proxy string, server bool)
 		t.Fatalf("unexpected vendor payload: %v", slices.Collect(maps.Keys(files)))
 	}
 	if os.Getenv("MTMOD_UE4SS_TEST_DOWNLOAD") == "1" {
-		downloaded, err := Files(t.Context(), root, "")
+		downloaded, err := Files(t.Context(), target, root, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +105,7 @@ func testOfficialInstallation(t *testing.T, localZIP, proxy string, server bool)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cached, err := Files(ctx, root, "")
+	cached, err := Files(ctx, target, root, "")
 	if err != nil {
 		t.Fatalf("verified pre-install should not require download: %v", err)
 	}
