@@ -94,7 +94,8 @@ func TestPublishStandaloneResumesDraft(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]string{"sha": commit})
 				case "GET " + path + "/commits/refs/tags/" + tag:
 					if tagCommit == "" {
-						http.NotFound(w, r)
+						// What GitHub really returns for a missing ref.
+						http.Error(w, `{"message":"No commit found for SHA: refs/tags/`+tag+`"}`, http.StatusUnprocessableEntity)
 						return
 					}
 					_ = json.NewEncoder(w).Encode(map[string]string{"sha": tagCommit})
