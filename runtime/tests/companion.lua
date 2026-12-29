@@ -38,6 +38,7 @@ assert(json.decode('{"s":"\\ud83d\\ude80","b":false}').s == "🚀")
 assert(not pcall(json.decode, '{"x":1,"x":2}'))
 local Host = assert(loadfile(scripts .. "/host.lua"))()
 local host = Host.new(root, json)
+assert(not pcall(host.start, host), "missing authoritative runtime index was accepted")
 local id = "rafal.production-export"
 local old = host:prepare(id)
 assert(next(timers) == nil and next(hooks) == nil, "staged callbacks escaped")

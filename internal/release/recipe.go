@@ -22,6 +22,9 @@ type RecipeOptions struct {
 	Version, Tag, Commit, Keyring, PreviousRelease, VT, KeyFile, OutputDir string
 	ProductVersion                                                         string
 	Snapshot                                                               bool
+	// InputExecutables, when non-nil, replaces the filesystem exec bits of the
+	// build inputs. Keys are slash-separated paths relative to the input directory.
+	InputExecutables map[string]bool
 }
 
 type creatorRecipe struct {
@@ -104,7 +107,7 @@ func LoadCreatorRecipe(filename, inputDir string, opts RecipeOptions) (CreatorRe
 	cleanup := func() { os.RemoveAll(workspace) }
 	spec.base = workspace
 	spec.recipeMaterials = make(map[string]string)
-	err = recipe.stage(&spec, recipeDir, inputDir, opts.KeyFile, previous)
+	err = recipe.stage(&spec, recipeDir, inputDir, opts.KeyFile, opts.InputExecutables, previous)
 	if err == nil {
 		err = spec.validate(spec.Output.Directory)
 	}
@@ -313,7 +316,7 @@ func previousPackages(directory, repo, version string, ring *signing.Keyring, sp
 	return byPath, nil
 }
 
-func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir, keyFile string, previous map[string]manifest.PackageManifest) error {
+func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir, keyFile string, executableInputs map[string]bool, previous map[string]manifest.PackageManifest) error {
 	ids := make(map[string]string)
 	seenIDs := make(map[string]bool)
 	for _, pkg := range r.Packages {
@@ -330,6 +333,7 @@ func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir, keyFile 
 		return err
 	}
 	defer inputs.close()
+	inputs.executables = executableInputs
 	for i, pkg := range r.Packages {
 		root := filepath.Join(spec.RecipeInputDir(), fmt.Sprint(i))
 		if err := os.MkdirAll(root, 0700); err != nil {

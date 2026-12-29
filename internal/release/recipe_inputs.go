@@ -31,6 +31,7 @@ type recipeInputs struct {
 	key            fs.FileInfo
 	archives       map[string]*recipeZIP
 	usedInput      map[string]bool
+	executables    map[string]bool
 	materials      map[string]string
 	stagedBytes    int64
 }
@@ -246,7 +247,11 @@ func (src *recipeInputs) selectFiles(input, source string, preserveDirectories b
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("non-regular source %q", name)
 			}
-			selected = append(selected, selectedFile{name: name, executable: info.Mode().Perm()&0111 != 0, size: info.Size(), open: func() (io.ReadCloser, error) {
+			executable := info.Mode().Perm()&0111 != 0
+			if root == src.input && src.executables != nil {
+				executable = src.executables[name]
+			}
+			selected = append(selected, selectedFile{name: name, executable: executable, size: info.Size(), open: func() (io.ReadCloser, error) {
 				f, _, err := src.regular(root, name)
 				return f, err
 			}})
