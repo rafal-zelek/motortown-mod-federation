@@ -104,6 +104,9 @@ func newModRepository(t *testing.T) *modRepository {
 			data, _ := io.ReadAll(r.Body)
 			m.files[strings.TrimSuffix(strings.TrimPrefix(route, "/releases/"), "/assets")] = data
 			w.WriteHeader(http.StatusCreated)
+		case strings.HasPrefix(route, "/releases/"): // the VirusTotal line in the notes
+			id, _ := strconv.Atoi(strings.TrimPrefix(route, "/releases/"))
+			_ = json.NewEncoder(w).Encode(describe(id - 1))
 		case strings.HasPrefix(route, "/commits/refs/tags/"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": m.commits[strings.TrimPrefix(route, "/commits/refs/tags/")]})
 		default:
@@ -274,7 +277,7 @@ func TestBundleAndPublishAcrossKeyRotation(t *testing.T) {
 	m := newModRepository(t)
 	first := m.release("v1.0.0", "key", "1.0.0")
 	service := func() commands.Service {
-		return commands.Service{Source: m.client, TrustRevision: m.keyring.Revision, RuntimeFiles: func(context.Context, string, string) (map[string][]byte, error) {
+		return commands.Service{Allow: []string{commands.NoScan}, Source: m.client, TrustRevision: m.keyring.Revision, RuntimeFiles: func(context.Context, string, string) (map[string][]byte, error) {
 			return map[string][]byte{"MotorTown/Binaries/Win64/ue4ss/UE4SS.dll": []byte("runtime fixture")}, nil
 		}}
 	}

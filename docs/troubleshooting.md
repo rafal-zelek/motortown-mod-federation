@@ -126,14 +126,35 @@ game_build = "0.7.21-B1194"
 
 If the mod does not list your build, leave out `--strict`.
 
-### `finding ... requires an acknowledge_findings declaration`
+### `... is flagged on VirusTotal`
 
-A virus scanner reported something. Look at the VirusTotal link. If you accept the
-result, copy the fingerprint into `motortown.toml`:
+Virus scanners reported something. Open the link in the message and ask the author
+about it. If you accept the result, run the same command again with the `--allow`
+from the message.
 
-```toml
-[dependencies."you.hello-mod".security]
-acknowledge_findings = ["<fingerprint>"]
+```sh
+mtpm add https://github.com/you/hello-mod@0.1.0 --allow <fingerprint>
+```
+
+### `... has no VirusTotal scan result`
+
+The author did not have the mod scanned. Look it up with the link in the message, or
+download the mod and upload it to VirusTotal yourself. If you want it without a scan:
+
+```sh
+mtpm add https://github.com/you/hello-mod@0.1.0 --allow no-scan
+```
+
+If `install --locked` shows this or the message above, `motortown.toml` does not hold
+your decision for this version. Run `mtpm install --allow ...` as the message says,
+and deploy the new `motortown.toml` and `motortown.lock` together.
+
+### `--allow records a decision in the settings file`
+
+Leave out `--locked` or `--check`.
+
+```sh
+mtpm install --allow no-scan
 ```
 
 ### `independent VirusTotal report required`
@@ -545,6 +566,15 @@ with:
 ```
 
 Or publish that release first.
+
+### `the VirusTotal line is missing from the notes`
+
+The mod is published, only its release notes are not complete. Run `publish` again, or
+re-run the failed job.
+
+```sh
+mtmod publish dist --to github --create-release
+```
 
 ## Reloading
 

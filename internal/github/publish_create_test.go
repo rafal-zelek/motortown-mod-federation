@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
 )
 
@@ -134,10 +135,11 @@ func TestPublishStandaloneResumesDraft(t *testing.T) {
 				case "PATCH " + path + "/releases/7":
 					var params map[string]any
 					_ = json.NewDecoder(r.Body).Decode(&params)
-					if params["draft"] != false || params["make_latest"] != channel.latest || tagCommit != commit {
+					if params["draft"] != false || params["make_latest"] != channel.latest || tagCommit != commit ||
+						!strings.HasSuffix(params["body"].(string), "\n\nNot scanned by VirusTotal") {
 						t.Errorf("unexpected finalize options: %v", params)
 					}
-					release["draft"] = false
+					release["draft"], release["body"] = false, params["body"]
 					_ = json.NewEncoder(w).Encode(release)
 				default:
 					t.Errorf("unexpected API call %s %s", r.Method, r.URL)
@@ -198,5 +200,27 @@ func TestPublishRejectsCISnapshot(t *testing.T) {
 	client.APIBaseURL = server.URL
 	if _, err := client.PublishCreatingRelease(t.Context(), directory); err == nil || !strings.Contains(err.Error(), "CI snapshots") {
 		t.Fatalf("accepted snapshot publication: %v", err)
+	}
+}
+
+func TestScanNotes(t *testing.T) {
+	directory, sha := t.TempDir(), strings.Repeat("a", 64)
+	data := []byte(`{"provider":"virustotal","records":[{"report":{"state":"clean","artifactSha256":"` + sha + `","reportTimestamp":"2026-12-29T10:00:00Z","engines":70}}]}`)
+	if err := os.WriteFile(filepath.Join(directory, "scan.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := manifest.ReleaseRoot{
+		Artifacts: []manifest.ReleaseArtifact{{PackageID: "test.one", Version: "1.0.0", Asset: "one.zip", ArchiveSHA256: sha}},
+		Security: &manifest.ReleaseSecurity{ScanAttestations: []manifest.ScanAttestation{{Provider: "virustotal", ReportAsset: "scan.json",
+			ReportSHA256: manifest.SHA256(data), ReportSize: int64(len(data)), CoversArtifacts: []string{"one.zip"}}}},
+	}
+	const line = "VirusTotal: 0 of 70 engines flag this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/"
+	if notes, err := scanNotes(directory, root); err != nil || notes != line+sha {
+		t.Fatalf("one package: %q, %v", notes, err)
+	}
+	root.Artifacts = append(root.Artifacts, manifest.ReleaseArtifact{PackageID: "test.two", Version: "2.0.0", Asset: "two.zip"})
+	want := "- test.one 1.0.0: " + line + sha + "\n- test.two 2.0.0: Not scanned by VirusTotal"
+	if notes, err := scanNotes(directory, root); err != nil || notes != want {
+		t.Fatalf("two packages: %q, %v", notes, err)
 	}
 }

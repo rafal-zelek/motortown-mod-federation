@@ -132,6 +132,8 @@ lua = "Scripts/main.lua"
 			}
 			envelope, _ = io.ReadAll(r.Body)
 			w.WriteHeader(http.StatusCreated)
+		case "/releases/7": // the VirusTotal line in the notes
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "tag_name": "v2.0.0-rc.1"})
 		case "/releases/assets/11":
 			_, _ = w.Write(envelope)
 		default:

@@ -41,3 +41,5 @@ jobs:
       create-release: true
     secrets:
       signing-key: ${{ secrets.MTMOD_SIGNING_KEY_PEM }}
+      # Optional. With this secret, VirusTotal scans the mod before each release.
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}

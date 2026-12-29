@@ -12,6 +12,7 @@ import (
 func TestReviewEscapesPublisherText(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	release := &github.Resolved{
+		Package:  manifest.PackageManifest{ID: "demo", Version: "1.0.0"},
 		Artifact: manifest.ReleaseArtifact{Asset: "demo.zip", ArchiveSHA256: sha},
 		Root: manifest.ReleaseRoot{Security: &manifest.ReleaseSecurity{Findings: []manifest.ReleaseFinding{{
 			Provider: "virustotal", Artifact: "demo.zip", ArtifactSHA256: sha, Category: "malicious",
@@ -22,10 +23,14 @@ func TestReviewEscapesPublisherText(t *testing.T) {
 		}}}},
 	}
 	var out bytes.Buffer
-	if _, _, err := (Service{Output: &out}).review(t.Context(), manifest.SecurityPolicy{}, manifest.SecurityPolicy{}, release, true, false); err != nil {
+	result, err := (Service{Output: &out}).review(t.Context(), manifest.SecurityPolicy{}, manifest.SecurityPolicy{}, release, nil, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	got := out.String()
+	if _, err := (Service{Output: &out}).review(t.Context(), manifest.SecurityPolicy{}, manifest.SecurityPolicy{}, release, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String() + result.refusal
 	if strings.ContainsAny(got, "\x1b\r\u009b") || strings.Contains(got, "\nWARNING: line") {
 		t.Fatalf("control characters reached the output: %q", got)
 	}

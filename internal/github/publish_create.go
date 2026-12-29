@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	fedrelease "github.com/rafal-zelek/motortown-mod-federation/internal/release"
 )
 
 type publishRelease struct {
@@ -151,7 +154,7 @@ func (a *publishAPI) checkTag(ctx context.Context, root manifest.ReleaseRoot, al
 	return true, nil
 }
 
-func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, root manifest.ReleaseRoot, sum string) error {
+func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, root manifest.ReleaseRoot, sum, notes string) error {
 	endpoint := fmt.Sprintf("/releases/%d", release.ID)
 	var current publishRelease
 	if err := a.getJSON(ctx, endpoint, &current); err != nil {
@@ -187,12 +190,61 @@ func (a *publishAPI) finalizeDraft(ctx context.Context, release publishRelease, 
 	if current.Prerelease {
 		latest = "false"
 	}
-	params := map[string]any{"draft": false, "make_latest": latest}
+	params := map[string]any{"draft": false, "make_latest": latest, "body": current.Body + "\n\n" + notes}
 	if err := a.writeJSON(ctx, http.MethodPatch, endpoint, params, &current, http.StatusOK); err != nil {
 		return fmt.Errorf("publish draft %s; retry with the same signed bundle: %w", root.Tag, err)
 	}
 	if current.ID != release.ID || current.Tag != root.Tag || current.Draft {
 		return fmt.Errorf("GitHub did not confirm publication of draft %s", root.Tag)
+	}
+	return nil
+}
+
+// scanNotes states the signed VirusTotal result of every package.
+func scanNotes(directory string, root manifest.ReleaseRoot) (string, error) {
+	var lines []string
+	for _, artifact := range root.Artifacts {
+		report, err := fedrelease.SignedScan(root, artifact, func(name string, _ int64) ([]byte, error) {
+			return os.ReadFile(filepath.Join(directory, name))
+		})
+		if err != nil {
+			return "", err
+		}
+		line := "Not scanned by VirusTotal"
+		if report != nil {
+			line = report.Summary()
+		}
+		if len(root.Artifacts) > 1 {
+			line = fmt.Sprintf("- %s %s: %s", artifact.PackageID, artifact.Version, line)
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// addNotes appends the scan result to the notes of a published release, which
+// belong to the author, unless it is already there.
+func (a *publishAPI) addNotes(ctx context.Context, release publishRelease, notes string) error {
+	endpoint := fmt.Sprintf("/releases/%d", release.ID)
+	var current publishRelease
+	err := a.getJSON(ctx, endpoint, &current)
+	if err == nil && (current.ID != release.ID || current.Tag != release.Tag) {
+		err = errors.New("GitHub returned an unexpected release")
+	}
+	if err == nil {
+		// GitHub may store the notes with CRLF line ends.
+		body := strings.ReplaceAll(current.Body, "\r\n", "\n")
+		if strings.Contains("\n"+body+"\n", "\n"+notes+"\n") {
+			return nil
+		}
+		if body = strings.TrimRight(body, "\n "); body != "" {
+			body += "\n\n"
+		}
+		body += notes
+		err = a.writeJSON(ctx, http.MethodPatch, endpoint, map[string]any{"body": body}, &current, http.StatusOK)
+	}
+	if err != nil {
+		return fmt.Errorf("the package is published, but the VirusTotal line is missing from the notes of release %s; run publish again: %w", release.Tag, err)
 	}
 	return nil
 }

@@ -25,6 +25,9 @@ Stop the server first. The commands are for Linux; see [Windows](#on-windows).
    ```sh
    ./mtpm add https://github.com/you/hello-mod@latest --keyring keyring.json
    ```
+   `mtpm` shows what VirusTotal says about the mod, with a link. If a scanner flags
+   it, or nobody scanned it, `mtpm` stops and prints what to add to the command if
+   you want the mod anyway. [More](mtpm.md#virus-scan-results)
 6. Start the server. Under Wine or Proton, set this for it, or no mod starts:
    ```sh
    export WINEDLLOVERRIDES="version=n,b"

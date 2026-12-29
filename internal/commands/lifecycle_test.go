@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,7 +146,7 @@ func newFixture(t *testing.T) (Service, *fixtureRegistry, string) {
 	keyring := &signing.Keyring{Revision: 1, Keys: []signing.Key{{
 		ID: id, Repository: fixtureRepo, PublicKey: publicKey, Status: signing.Active, IntroducedRevision: 1,
 	}}}
-	svc := Service{TrustRevision: 1, Keyring: keyring, Source: &github.Client{
+	svc := Service{Allow: []string{NoScan}, TrustRevision: 1, Keyring: keyring, Source: &github.Client{
 		APIBaseURL: server.URL, HTTPClient: server.Client(), Keyring: keyring,
 	}}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -179,19 +180,15 @@ func TestLifecycleRollbackConsentAndCleanup(t *testing.T) {
 		t.Fatalf("notices=%v error=%v", notices, err)
 	}
 	before := mustRead(t, project)
-	if err := svc.UpdateTo(ctx, project, fixtureID, "1.1.0"); err == nil || !strings.Contains(err.Error(), "acknowledge_findings") {
+	if err := svc.UpdateTo(ctx, project, fixtureID, "1.1.0"); err == nil || !strings.Contains(err.Error(), "--allow ") {
 		t.Fatalf("update without consent: %v", err)
 	}
 	if !bytes.Equal(before, mustRead(t, project)) || !bytes.Equal(oldLock, mustRead(t, lock)) {
 		t.Fatal("failed update edited metadata")
 	}
-	prompts := 0
-	svc.Consent = func(string) (bool, error) { prompts++; return true, nil }
+	svc.Allow = allowValues(svc.UpdateTo(ctx, project, fixtureID, "1.1.0"))
 	if err := svc.UpdateTo(ctx, project, fixtureID, "1.1.0"); err != nil {
 		t.Fatal(err)
-	}
-	if prompts != 1 {
-		t.Fatalf("consent prompts=%d", prompts)
 	}
 	updated := mustRead(t, project)
 	newLock, err := lockfile.Decode(mustRead(t, lock))
@@ -296,6 +293,17 @@ func TestAddFailuresKeepProfile(t *testing.T) {
 	}
 }
 
+// allowValues returns what a refusal asks the operator to pass to --allow.
+func allowValues(err error) []string {
+	var values []string
+	if err != nil {
+		for _, match := range regexp.MustCompile(`--allow (\S+)`).FindAllStringSubmatch(err.Error(), -1) {
+			values = append(values, match[1])
+		}
+	}
+	return values
+}
+
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -316,20 +324,16 @@ func TestNewerSignedFindingRequiresConsentWithOlderDirectCleanReport(t *testing.
 	svc.VT = &vt.Client{BaseURL: server.URL}
 	svc.VTKey = []byte("fixture-key")
 	source := resolver.SourceSelector{RepositoryURL: fixtureRepo, PackagePath: "runtime", Selector: "1.1.0"}
-	if err := svc.Add(context.Background(), project, source, Overrides{}); err == nil || !strings.Contains(err.Error(), "acknowledge_findings") {
+	if err := svc.Add(context.Background(), project, source, Overrides{}); err == nil || !strings.Contains(err.Error(), "--allow ") {
 		t.Fatalf("older direct clean report displaced signed finding: %v", err)
 	}
-	prompts := 0
-	svc.Consent = func(string) (bool, error) {
-		prompts++
-		return true, nil
-	}
+	svc.Allow = allowValues(svc.Add(context.Background(), project, source, Overrides{}))
 	if err := svc.Add(context.Background(), project, source, Overrides{}); err != nil {
 		t.Fatal(err)
 	}
 	pin, err := lockfile.Decode(mustRead(t, filepath.Join(filepath.Dir(project), "server.lock")))
-	if err != nil || len(pin.Packages) != 1 || len(pin.Packages[0].AcknowledgedFindings) != 1 || prompts != 1 {
-		t.Fatalf("consent prompts=%d, lock=%+v, error=%v", prompts, pin, err)
+	if err != nil || len(pin.Packages) != 1 || len(pin.Packages[0].AcknowledgedFindings) != 1 {
+		t.Fatalf("lock=%+v, error=%v", pin, err)
 	}
 }
 
@@ -337,7 +341,6 @@ func TestRestartReportsRealPackageAndFeatureTransitions(t *testing.T) {
 	svc, _, project := newFixture(t)
 	var output bytes.Buffer
 	svc.Output = &output
-	svc.Consent = func(string) (bool, error) { return true, nil }
 	ctx := context.Background()
 	check := func(action string, err error, want string) {
 		t.Helper()
@@ -370,6 +373,8 @@ func TestRestartReportsRealPackageAndFeatureTransitions(t *testing.T) {
 	}
 	check("disabled last startup feature", svc.Install(ctx, project, false), fixtureID+".startup")
 	check("replay with disabled startup feature", svc.Install(ctx, project, true), "")
+	svc.Allow = allowValues(svc.UpdateTo(ctx, project, fixtureID, "1.1.0"))
+	output.Reset()
 	check("updated package files", svc.UpdateTo(ctx, project, fixtureID, "1.1.0"), "package files changed")
 	check("removed package files", svc.Remove(ctx, project, fixtureID), "package files changed")
 }

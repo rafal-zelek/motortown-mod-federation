@@ -9,6 +9,7 @@ import (
 	"maps"
 
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -23,9 +24,8 @@ import (
 )
 
 type Overrides struct {
-	Features       map[string]bool
-	Config         map[string]any
-	AcceptFindings []string
+	Features map[string]bool
+	Config   map[string]any
 }
 
 type editProfile func(*profile) (*github.Resolved, error)
@@ -179,6 +179,9 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if err := saveState(p, state); err != nil {
 			return err
 		}
+		for _, decision := range resolved.decisions {
+			s.printf("Accepted in %s: %s\n", filepath.Base(p.projectPath), decision)
+		}
 		if refresh {
 			s.printf("Offline starts are off for this lock: %s\n", refreshLock)
 		}
@@ -294,7 +297,6 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 		p.project.Dependencies[id] = manifest.Dependency{
 			Commit: commit, Version: release.Package.Version, Source: "github:" + resolver.RepositoryName(source.RepositoryURL),
 			PackagePath: release.Artifact.PackagePath, Features: over.Features, Config: over.Config,
-			Security: manifest.SecurityPolicy{AcknowledgeFindings: over.AcceptFindings},
 		}
 		return release, nil
 	})

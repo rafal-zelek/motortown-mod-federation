@@ -152,6 +152,14 @@
               "type": "string"
             }
           },
+          "scan": {
+            "type": "string",
+            "enum": [
+              "clean",
+              "flagged",
+              "none"
+            ]
+          },
           "files_sha256": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
