@@ -232,6 +232,22 @@ func normalize(pkg manifest.PackageManifest) (contract, error) {
 			return c, err
 		}
 	}
+	// Exact test evidence changes the contract if it extends the supported set.
+	for _, raw := range pkg.TestedBuilds {
+		tested, err := ParseBuild(raw)
+		if err != nil {
+			return c, err
+		}
+		if slices.ContainsFunc(pkg.KnownIncompatible, func(r manifest.BuildRange) bool {
+			return contains(r, tested)
+		}) || slices.ContainsFunc(pkg.Compatibility, func(r manifest.BuildRange) bool {
+			return (r.Status == Supported || r.Status == Tested) && contains(r, tested)
+		}) {
+			continue
+		}
+		build := tested.String()
+		c.Supported = append(c.Supported, buildRange{Min: build, Max: build})
+	}
 	for _, ranges := range []*[]buildRange{&c.Supported, &c.Untested, &c.Incompatible} {
 		slices.SortFunc(*ranges, func(a, b buildRange) int {
 			if result := strings.Compare(a.Min, b.Min); result != 0 {

@@ -123,3 +123,16 @@ func TestCompareContract(t *testing.T) {
 		t.Fatalf("pre-1.0 bump: %+v %v", change, err)
 	}
 }
+
+func TestExactEvidenceOutsideSupportedRangeChangesContract(t *testing.T) {
+	previous := policyFixture()
+	for _, build := range []string{"0.7.21-B1200", "0.7.22-B1"} {
+		candidate := policyFixture()
+		candidate.Version = "1.3.3"
+		candidate.TestedBuilds = append(candidate.TestedBuilds, build)
+		change, err := CompareContract(previous, candidate)
+		if err == nil || change.RequiredVersion != "2.0.0" {
+			t.Fatalf("new support for %s did not require a compatibility bump: %+v %v", build, change, err)
+		}
+	}
+}
