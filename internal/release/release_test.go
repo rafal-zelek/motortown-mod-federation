@@ -3,17 +3,23 @@ package release
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/canonical"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/credentials"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
 func releaseFixture(t *testing.T) (CreatorRelease, string) {
@@ -243,5 +249,86 @@ func TestReleaseAllowsAlternativePackageTargets(t *testing.T) {
 	}
 	if _, _, err := install.Preview(context.Background(), target, packages, nil, ownership.Index{}); err == nil || !strings.Contains(err.Error(), "ownership conflict") {
 		t.Fatalf("co-installing competing alternatives: %v", err)
+	}
+}
+
+func TestLookupOnlyAttestationRecordsUnknownWithoutUpload(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		key        credentials.Secret
+		httpStatus int
+		wantState  vt.State
+		wantStatus string
+	}{
+		{"missing key", nil, 0, vt.NoCredential, "skipped_no_credentials"},
+		{"missing report", credentials.Secret("test-key"), http.StatusNotFound, vt.Absent, "report_absent"},
+		{"provider rate limit", credentials.Secret("test-key"), http.StatusTooManyRequests, vt.Unavailable, "report_unavailable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/api/v3/files/") {
+					t.Errorf("lookup-only sent %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected method", http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(test.httpStatus)
+			}))
+			defer server.Close()
+			spec, _ := releaseFixture(t)
+			spec.Bundle.VT = "lookup-only"
+			result, err := Build(spec, BundleOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(result.ReleaseRootPath)
+			root, err := Inspect(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := collectVT(context.Background(), &root, dir, spec.Bundle.VT, test.key, vt.Client{BaseURL: server.URL})
+			if err != nil || status != test.wantStatus {
+				t.Fatalf("status %s, error %v", status, err)
+			}
+			expectedCalls := int32(len(root.Artifacts))
+			if len(test.key) == 0 {
+				expectedCalls = 0
+			}
+			if calls.Load() != expectedCalls {
+				t.Fatalf("sent %d requests, wanted %d", calls.Load(), expectedCalls)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, VTName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var records snapshot
+			if err := json.Unmarshal(data, &records); err != nil {
+				t.Fatal(err)
+			}
+			if len(records.Records) != len(root.Artifacts) {
+				t.Fatalf("snapshot lacks per-artifact records: %+v", records)
+			}
+			for _, record := range records.Records {
+				if record.Upload != nil || record.Report.State != test.wantState || len(record.Report.Findings) != 0 {
+					t.Fatalf("unexpected report %+v", record)
+				}
+			}
+			filename, trust := testKey(t)
+			key, err := os.ReadFile(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signature, err := sign(&root, spec, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeRelease(dir, root, signature); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(result.ReleaseRootPath, trust); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

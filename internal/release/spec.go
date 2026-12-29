@@ -167,7 +167,7 @@ func (spec *CreatorRelease) validate(output string) error {
 	if spec.Bundle.Sign == "" {
 		spec.Bundle.Sign = "if-key"
 	}
-	if !slices.Contains([]string{"off", "if-available", "required"}, spec.Bundle.VT) {
+	if !slices.Contains([]string{"off", "lookup-only", "if-available", "required"}, spec.Bundle.VT) {
 		return fmt.Errorf("invalid bundle.vt policy %q", spec.Bundle.VT)
 	}
 	if !slices.Contains([]string{"off", "if-key", "required"}, spec.Bundle.Sign) {

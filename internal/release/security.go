@@ -89,7 +89,7 @@ func scanBundle(ctx context.Context, root *manifest.ReleaseRoot, directory, mode
 	if err != nil && mode == "required" {
 		return "failed", err
 	}
-	if len(key) == 0 {
+	if len(key) == 0 && mode != "lookup-only" {
 		if mode == "required" {
 			return "failed", fmt.Errorf("VirusTotal policy requires credentials")
 		}
@@ -112,7 +112,18 @@ func collectVT(ctx context.Context, root *manifest.ReleaseRoot, directory, mode 
 		covers = append(covers, artifact.Asset)
 		report, lookupErr := client.GetFile(ctx, artifact.ArchiveSHA256, key)
 		record := scanRecord{Report: report}
-		if lookupErr == nil && report.State == vt.Absent {
+		if mode == "lookup-only" {
+			switch report.State {
+			case vt.NoCredential:
+				status = "skipped_no_credentials"
+			case vt.Unavailable:
+				status = "report_unavailable"
+			case vt.Absent:
+				if status == "completed" {
+					status = "report_absent"
+				}
+			}
+		} else if lookupErr == nil && report.State == vt.Absent {
 			result, err := client.ExecutePolicy(ctx, mode, filepath.Join(directory, artifact.Asset), key)
 			if err != nil {
 				if mode == "required" {
@@ -247,7 +258,7 @@ func readScan(root manifest.ReleaseRoot, directory string, scan manifest.ScanAtt
 		}
 		covers = append(covers, asset)
 		switch report.State {
-		case vt.Clean, vt.Findings, vt.Absent, vt.Unavailable:
+		case vt.Clean, vt.Findings, vt.Absent, vt.Unavailable, vt.NoCredential:
 		default:
 			return nil, nil, fmt.Errorf("invalid VirusTotal publisher report state %q", report.State)
 		}
