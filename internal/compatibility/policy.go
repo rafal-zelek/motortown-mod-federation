@@ -1,0 +1,340 @@
+package compatibility
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/Masterminds/semver/v3"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+)
+
+const (
+	Tested       = "tested"
+	Supported    = "supported"
+	Untested     = "untested"
+	Incompatible = "incompatible"
+	Unknown      = "unknown"
+)
+
+type CompatibilityResult struct {
+	Status         string
+	Reason         string
+	MatchedBuild   string
+	Evidence       []string
+	ContractSHA256 string
+	Warn           bool
+}
+
+func (r CompatibilityResult) Check(strict bool) error {
+	if strict && r.Warn {
+		return fmt.Errorf("compatibility %s: %s", r.Status, r.Reason)
+	}
+	return nil
+}
+
+// EligibleForLatestCompatible lets selection fall back when target information
+// is missing. A known target outside every declared range is ineligible.
+func (r CompatibilityResult) EligibleForLatestCompatible() bool {
+	return r.Status == Tested || r.Status == Supported || r.Status == Untested ||
+		r.Status == Unknown && r.MatchedBuild == ""
+}
+
+func Evaluate(pkg manifest.PackageManifest, target manifest.Target) CompatibilityResult {
+	hash, hashErr := ContractSHA256(pkg)
+	result := func(status, reason, build string, evidence ...string) CompatibilityResult {
+		return CompatibilityResult{Status: status, Reason: reason, MatchedBuild: build, Evidence: evidence, ContractSHA256: hash, Warn: status != Tested && status != Supported}
+	}
+	if hashErr != nil {
+		return result(Unknown, hashErr.Error(), "")
+	}
+	if target.Game == "" || pkg.Engine.Game == "" {
+		return result(Unknown, "game identity is unavailable", "")
+	}
+	if !strings.EqualFold(pkg.Engine.Game, target.Game) {
+		return result(Incompatible, fmt.Sprintf("requires game %s, target is %s", pkg.Engine.Game, target.Game), "")
+	}
+	missing := ""
+	if pkg.Engine.Loader != "" {
+		switch {
+		case target.Loader == "":
+			missing = fmt.Sprintf("target loader is unavailable, package requires %s", pkg.Engine.Loader)
+		case !strings.EqualFold(pkg.Engine.Loader, target.Loader):
+			return result(Incompatible, fmt.Sprintf("requires loader %s, target is %s", pkg.Engine.Loader, target.Loader), "")
+		}
+	}
+	if pkg.Engine.LoaderVersion != "" {
+		switch {
+		case target.LoaderVersion == "":
+			if missing == "" {
+				missing = fmt.Sprintf("target loader version is unavailable, package requires %s", pkg.Engine.LoaderVersion)
+			}
+		case pkg.Engine.LoaderVersion != target.LoaderVersion:
+			return result(Incompatible, fmt.Sprintf("requires loader version %s, target is %s", pkg.Engine.LoaderVersion, target.LoaderVersion), "")
+		}
+	}
+	if len(pkg.Engine.Platforms) > 0 {
+		switch {
+		case target.Platform == "":
+			if missing == "" {
+				missing = "target platform is unavailable"
+			}
+		case !slices.ContainsFunc(pkg.Engine.Platforms, func(platform string) bool { return strings.EqualFold(platform, target.Platform) }):
+			return result(Incompatible, fmt.Sprintf("platform %s is outside declared platforms %s", target.Platform, strings.Join(pkg.Engine.Platforms, ", ")), "")
+		}
+	}
+	if target.GameBuild == "" {
+		return result(Unknown, "target game build is unavailable", "")
+	}
+	build, err := ParseBuild(target.GameBuild)
+	if err != nil {
+		return result(Unknown, err.Error(), "")
+	}
+	for _, r := range pkg.KnownIncompatible {
+		if contains(r, build) {
+			reason := r.Reason
+			if reason == "" {
+				reason = "within a known-incompatible build range"
+			}
+			return result(Incompatible, reason, target.GameBuild)
+		}
+	}
+	match := func(status, reason string, evidence ...string) CompatibilityResult {
+		if missing != "" {
+			return result(Unknown, missing, "", evidence...)
+		}
+		return result(status, reason, target.GameBuild, evidence...)
+	}
+
+	for _, raw := range pkg.TestedBuilds {
+		tested, err := ParseBuild(raw)
+		if err == nil && Compare(tested, build) == 0 {
+			return match(Tested, "exact tested build", raw)
+		}
+	}
+	var untested *manifest.BuildRange
+	for _, r := range pkg.Compatibility {
+		if !contains(r, build) {
+			continue
+		}
+		switch r.Status {
+		case Tested, Supported:
+			return match(Supported, "within a supported build range", r.MinBuild+".."+r.MaxBuild)
+		case Untested:
+			untested = &r
+		}
+	}
+	if untested != nil {
+		reason := untested.Warning
+		if reason == "" {
+			reason = "within an untested build range"
+		}
+		return match(Untested, reason)
+	}
+	return result(Unknown, "outside declared build ranges", target.GameBuild)
+}
+
+func contains(r manifest.BuildRange, build Build) bool {
+	min, minErr := ParseBuild(r.MinBuild)
+	max, maxErr := ParseBuild(r.MaxBuild)
+	return minErr == nil && maxErr == nil && Compare(min, build) <= 0 && Compare(build, max) <= 0
+}
+
+type PackageVersion struct {
+	Version  string
+	Manifest manifest.PackageManifest
+}
+
+func SelectLatestCompatible(releases []PackageVersion, target manifest.Target) (PackageVersion, error) {
+	var selected PackageVersion
+	var selectedVersion *semver.Version
+	bestRank := 0
+	ranks := map[string]int{Unknown: 1, Untested: 2, Supported: 3, Tested: 4}
+	for _, candidate := range releases {
+		raw := candidate.Version
+		if raw == "" {
+			raw = candidate.Manifest.Version
+		}
+		version, err := semver.StrictNewVersion(raw)
+		if err != nil {
+			return PackageVersion{}, fmt.Errorf("candidate version %q: %w", raw, err)
+		}
+		rating := Evaluate(candidate.Manifest, target)
+		if !rating.EligibleForLatestCompatible() {
+			continue
+		}
+		rank := ranks[rating.Status]
+		if rank > bestRank || rank == bestRank && rank > 0 && (version.GreaterThan(selectedVersion) || version.Equal(selectedVersion) && raw > selected.Version) {
+			selected, selectedVersion, bestRank = candidate, version, rank
+			selected.Version = raw
+		}
+	}
+	if bestRank == 0 {
+		return PackageVersion{}, fmt.Errorf("no release is compatible with the target")
+	}
+	return selected, nil
+}
+
+type CompatibilityChange struct {
+	PreviousSHA256  string
+	CandidateSHA256 string
+	ChangedFields   []string
+	RequiredVersion string
+}
+
+type buildRange struct {
+	Min string `json:"min"`
+	Max string `json:"max"`
+}
+
+type contract struct {
+	Version       int          `json:"version"`
+	Game          string       `json:"game"`
+	Supported     []buildRange `json:"supportedRanges"`
+	Untested      []buildRange `json:"untestedRanges"`
+	Incompatible  []buildRange `json:"knownIncompatible"`
+	Loader        string       `json:"loader"`
+	LoaderVersion string       `json:"loaderVersion"`
+	Platforms     []string     `json:"platforms"`
+}
+
+func normalize(pkg manifest.PackageManifest) (contract, error) {
+	version := pkg.CompatibilityContractVersion
+	if version == 0 {
+		version = 1
+	}
+	c := contract{Version: version, Game: strings.ToLower(pkg.Engine.Game), Loader: strings.ToLower(pkg.Engine.Loader), LoaderVersion: pkg.Engine.LoaderVersion, Supported: []buildRange{}, Untested: []buildRange{}, Incompatible: []buildRange{}, Platforms: []string{}}
+	for _, platform := range pkg.Engine.Platforms {
+		c.Platforms = append(c.Platforms, strings.ToLower(platform))
+	}
+	slices.Sort(c.Platforms)
+	c.Platforms = slices.Compact(c.Platforms)
+	for _, r := range pkg.Compatibility {
+		switch r.Status {
+		case Tested, Supported:
+			if err := appendRange(&c.Supported, r); err != nil {
+				return c, err
+			}
+		case Untested:
+			if err := appendRange(&c.Untested, r); err != nil {
+				return c, err
+			}
+		default:
+			return c, fmt.Errorf("unknown compatibility range status %q", r.Status)
+		}
+	}
+	for _, r := range pkg.KnownIncompatible {
+		if err := appendRange(&c.Incompatible, r); err != nil {
+			return c, err
+		}
+	}
+	for _, ranges := range []*[]buildRange{&c.Supported, &c.Untested, &c.Incompatible} {
+		slices.SortFunc(*ranges, func(a, b buildRange) int {
+			if result := strings.Compare(a.Min, b.Min); result != 0 {
+				return result
+			}
+			return strings.Compare(a.Max, b.Max)
+		})
+		*ranges = slices.Compact(*ranges)
+	}
+	return c, nil
+}
+
+func appendRange(ranges *[]buildRange, r manifest.BuildRange) error {
+	min, err := ParseBuild(r.MinBuild)
+	if err != nil {
+		return err
+	}
+	max, err := ParseBuild(r.MaxBuild)
+	if err != nil {
+		return err
+	}
+	if Compare(min, max) > 0 {
+		return fmt.Errorf("invalid compatibility range %s..%s", r.MinBuild, r.MaxBuild)
+	}
+	*ranges = append(*ranges, buildRange{Min: min.String(), Max: max.String()})
+	return nil
+}
+
+func (c contract) hash() string {
+	data, _ := json.Marshal(c)
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
+func ContractSHA256(pkg manifest.PackageManifest) (string, error) {
+	c, err := normalize(pkg)
+	if err != nil {
+		return "", err
+	}
+	return c.hash(), nil
+}
+
+func CompareContract(previous, candidate manifest.PackageManifest) (CompatibilityChange, error) {
+	var change CompatibilityChange
+	a, err := normalize(previous)
+	if err != nil {
+		return change, fmt.Errorf("previous compatibility: %w", err)
+	}
+	b, err := normalize(candidate)
+	if err != nil {
+		return change, fmt.Errorf("candidate compatibility: %w", err)
+	}
+	change.PreviousSHA256, change.CandidateSHA256 = a.hash(), b.hash()
+	if a.Version != b.Version {
+		change.ChangedFields = append(change.ChangedFields, "version")
+	}
+	if a.Game != b.Game {
+		change.ChangedFields = append(change.ChangedFields, "game")
+	}
+	if !slices.Equal(a.Supported, b.Supported) {
+		change.ChangedFields = append(change.ChangedFields, "supportedRanges")
+	}
+	if !slices.Equal(a.Untested, b.Untested) {
+		change.ChangedFields = append(change.ChangedFields, "untestedRanges")
+	}
+	if !slices.Equal(a.Incompatible, b.Incompatible) {
+		change.ChangedFields = append(change.ChangedFields, "knownIncompatible")
+	}
+	if a.Loader != b.Loader || a.LoaderVersion != b.LoaderVersion {
+		change.ChangedFields = append(change.ChangedFields, "loader")
+	}
+	if !slices.Equal(a.Platforms, b.Platforms) {
+		change.ChangedFields = append(change.ChangedFields, "platforms")
+	}
+	if len(change.ChangedFields) == 0 {
+		return change, nil
+	}
+	old, err := semver.StrictNewVersion(previous.Version)
+	if err != nil {
+		return change, fmt.Errorf("previous version: %w", err)
+	}
+	next, err := semver.StrictNewVersion(candidate.Version)
+	if err != nil {
+		return change, fmt.Errorf("candidate version: %w", err)
+	}
+	if old.Major() == 0 {
+		if old.Minor() == math.MaxUint64 {
+			change.RequiredVersion = "1.0.0"
+		} else {
+			change.RequiredVersion = fmt.Sprintf("0.%d.0", old.Minor()+1)
+		}
+	} else {
+		if old.Major() == math.MaxUint64 {
+			return change, fmt.Errorf("previous major version cannot be incremented")
+		}
+		change.RequiredVersion = fmt.Sprintf("%d.0.0", old.Major()+1)
+	}
+	minimum, err := semver.StrictNewVersion(change.RequiredVersion)
+	if err != nil {
+		return change, err
+	}
+	if next.LessThan(minimum) {
+		return change, fmt.Errorf("compatibility contract changed (%s), requires version %s or higher", strings.Join(change.ChangedFields, ", "), change.RequiredVersion)
+	}
+	return change, nil
+}

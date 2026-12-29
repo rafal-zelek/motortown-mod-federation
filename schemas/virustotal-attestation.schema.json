@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VirusTotal attestation",
+  "type": "object",
+  "required": ["provider", "artifactSha256", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "provider": { "const": "virustotal" },
+    "artifactSha256": { "$ref": "#/$defs/sha256" },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "identity": { "type": "string", "minLength": 1 },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider", "artifactSha256", "detectorId", "category", "engine",
+        "engineVersion", "result", "reportId", "reportTimestamp"
+      ],
+      "properties": {
+        "provider": { "const": "virustotal" },
+        "artifactSha256": { "$ref": "#/$defs/sha256" },
+        "detectorId": { "$ref": "#/$defs/identity" },
+        "category": { "$ref": "#/$defs/identity" },
+        "engine": { "$ref": "#/$defs/identity" },
+        "engineVersion": { "type": "string" },
+        "result": { "type": "string" },
+        "reportId": { "$ref": "#/$defs/identity" },
+        "reportTimestamp": { "type": "string", "format": "date-time" },
+        "authorDisposition": { "$ref": "#/$defs/disposition" }
+      }
+    },
+    "disposition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "claim", "rationale"],
+      "properties": {
+        "findingId": { "$ref": "#/$defs/sha256" },
+        "claim": {
+          "enum": ["likely_false_positive", "false-positive", "accepted-risk", "under-investigation", "confirmed"]
+        },
+        "rationale": { "$ref": "#/$defs/identity" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/identity" }
+        },
+        "reviewedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lock",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "trust_policy_revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "lockfile_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "game": {
+          "type": "string",
+          "minLength": 1
+        },
+        "game_build": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+-B[0-9]+$"
+        },
+        "loader": {
+          "type": "string"
+        },
+        "loader_version": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "game"
+      ]
+    },
+    "package": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]*$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+          },
+          "source": {
+            "type": "string",
+            "pattern": "^(github:|https://github\\.com/)[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$"
+          },
+          "package_path": {
+            "type": "string",
+            "pattern": "^[^/\\\\:]+(/[^/\\\\:]+)*$"
+          },
+          "release": {
+            "type": "string"
+          },
+          "asset": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/releases/download/[^?#]+$"
+          },
+          "release_manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "package_manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "signature_key": {
+            "type": "string"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "feature_values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "config_sha256": {
+            "type": "string",
+            "pattern": "^([a-f0-9]{64})?$"
+          },
+          "config": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "compatibility_status": {
+            "type": "string",
+            "enum": [
+              "tested",
+              "supported",
+              "untested",
+              "incompatible",
+              "unknown"
+            ]
+          },
+          "compatibility_reason": {
+            "type": "string"
+          },
+          "compatibility_contract_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "acknowledged_findings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "source",
+          "release",
+          "asset",
+          "url",
+          "release_manifest_sha256",
+          "package_manifest_sha256",
+          "sha256",
+          "size",
+          "signature_key",
+          "compatibility_status",
+          "compatibility_reason",
+          "compatibility_contract_sha256"
+        ]
+      }
+    }
+  },
+  "required": [
+    "lockfile_version",
+    "project",
+    "target"
+  ]
+}

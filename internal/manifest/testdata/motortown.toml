@@ -1,0 +1,49 @@
+schema = "motortown/v1"
+
+[project]
+name = "jeju-prod"
+
+[source]
+type = "github-release"
+repository = "rafal-zelek/motortown-companion"
+
+[target]
+type = "local-wine"
+game = "MotorTown"
+game_build = "0.7.21-B1194"
+loader = "ue4ss"
+loader_version = "4.0.0"
+root = "/runtime/server"
+
+[install]
+strict_compatibility = false
+restart_policy = "report"
+
+[security]
+require_independent = false
+
+[dependencies."rafal.production-export"]
+version = "1.3.2"
+asset = "dedicated-prod.zip"
+
+[dependencies."rafal.production-export".features]
+resume = true
+auto_repair = true
+
+[dependencies."rafal.production-export".config.auto_repair]
+threshold = 0.10
+price = 100
+
+[dependencies."rafal.production-export".config.telemetry]
+interval_seconds = 3
+
+[dependencies."rafal.production-export".security]
+# Exact finding fingerprints. These are operator consent, not publisher claims.
+acknowledge_findings = []
+
+[dependencies."rafal.memory-bridge"]
+version = "0.4.1"
+asset = "MTMemoryBridge-0.4.1.zip"
+
+[secrets]
+"DedicatedServerConfig.json#/HostWebAPIServerApiKey" = "file:/run/secrets/motortown-api-key"

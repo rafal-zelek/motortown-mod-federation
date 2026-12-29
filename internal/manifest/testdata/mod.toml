@@ -1,0 +1,86 @@
+schema = "motortown/package/v1"
+id = "rafal.production-export"
+version = "1.3.2"
+license = "MIT"
+
+[engine]
+game = "MotorTown"
+loader = "ue4ss"
+loader_version = "4.0.0"
+platforms = ["linux-wine-x86_64", "windows-x86_64"]
+
+[[compatibility]]
+game = "MotorTown"
+min_build = "0.7.21-B1100"
+max_build = "0.7.21-B1199"
+status = "tested"
+
+[[compatibility]]
+game = "MotorTown"
+min_build = "0.7.22-B0000"
+max_build = "0.7.22-B9999"
+status = "untested"
+warning = "Native signatures may require update"
+
+[[known_incompatible]]
+game = "MotorTown"
+min_build = "0.7.20-B0000"
+max_build = "0.7.20-B9999"
+reason = "Production config layout differs"
+
+[dependencies]
+"rafal.memory-bridge" = "0.4.1"
+
+[features.resume]
+type = "boolean"
+default = false
+requires_restart = true
+
+[features.auto_repair]
+type = "boolean"
+default = false
+requires_restart = true
+requires_features = ["resume"]
+
+[config]
+schema = "config/schema.json"
+schema_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+defaults = "config/defaults.toml"
+
+[[managed_paths]]
+source = "Win64"
+target = "MotorTown/Binaries/Win64"
+strategy = "directory"
+exclude = ["Win64/ue4ss/UE4SS-settings.ini", "Win64/ue4ss/Mods/mods.txt"]
+
+[[managed_paths]]
+source = "cargo-api"
+target = "cargo-api"
+strategy = "directory"
+
+[[managed_paths]]
+source = "checkpoint-entrypoint.py"
+target = "checkpoint-entrypoint.py"
+strategy = "file"
+
+[[managed_paths]]
+source = "resume-all.sh"
+target = "resume-all.sh"
+strategy = "file"
+
+[[managed_paths]]
+source = "README.md"
+target = "README.mtpm-production-export.md"
+strategy = "file"
+
+[[managed_paths]]
+source = "Win64/ue4ss/UE4SS-settings.ini"
+target = "MotorTown/Binaries/Win64/ue4ss/UE4SS-settings.ini"
+strategy = "ini-keys"
+keys = ["EnableHotReloadSystem", "EnableAutoReloadingLuaMods", "ConsoleEnabled"]
+
+[[managed_paths]]
+source = "Win64/ue4ss/Mods/mods.txt"
+target = "MotorTown/Binaries/Win64/ue4ss/Mods/mods.txt"
+strategy = "owned-lines"
+lines = ["ProductionExport : 1"]

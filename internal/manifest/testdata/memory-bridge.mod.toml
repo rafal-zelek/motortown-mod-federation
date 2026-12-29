@@ -1,0 +1,31 @@
+schema = "motortown/package/v1"
+id = "rafal.memory-bridge"
+version = "0.4.1"
+license = "MIT"
+
+[engine]
+game = "MotorTown"
+loader = "ue4ss"
+loader_version = "4.0.0"
+platforms = ["linux-wine-x86_64", "windows-x86_64"]
+
+[[compatibility]]
+game = "MotorTown"
+min_build = "0.7.21-B1100"
+max_build = "0.7.22-B9999"
+status = "tested"
+
+[config]
+schema = "config/schema.json"
+schema_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+defaults = "config/defaults.toml"
+
+[[managed_paths]]
+source = "Win64/ue4ss/Mods/MTMemoryBridge"
+target = "MotorTown/Binaries/Win64/ue4ss/Mods/MTMemoryBridge"
+strategy = "directory"
+
+[[managed_paths]]
+source = "Win64/ue4ss/Mods/MTMemoryPayload"
+target = "MotorTown/Binaries/Win64/ue4ss/Mods/MTMemoryPayload"
+strategy = "directory"

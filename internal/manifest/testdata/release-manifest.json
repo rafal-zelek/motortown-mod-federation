@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "release": "1.3.2",
+  "repository": "https://github.com/rafal-zelek/motortown-companion",
+  "tag": "v1.3.2",
+  "commit": "3333333333333333333333333333333333333333",
+  "artifacts": [
+    {
+      "packageId": "rafal.production-export",
+      "version": "1.3.2",
+      "asset": "dedicated-prod.zip",
+      "archiveSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "size": 1024,
+      "packageManifestSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "packageManifestSize": 128,
+      "manifestPath": "mod.toml"
+    },
+    {
+      "packageId": "rafal.memory-bridge",
+      "version": "0.4.1",
+      "asset": "MTMemoryBridge-0.4.1.zip",
+      "archiveSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "size": 1024,
+      "packageManifestSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "packageManifestSize": 128,
+      "manifestPath": "mod.toml"
+    }
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "keyId": "publisher-2026",
+    "policyRevision": 1
+  },
+  "security": {
+    "sbom": {
+      "asset": "sbom.spdx.json",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "size": 1024
+    },
+    "provenance": {
+      "asset": "provenance.json",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "size": 1024
+    },
+    "scanAttestations": [
+      {
+        "provider": "virustotal",
+        "mode": "advisory",
+        "reportAsset": "virustotal.json",
+        "reportSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "reportSize": 1024,
+        "coversArtifacts": [
+          "dedicated-prod.zip",
+          "MTMemoryBridge-0.4.1.zip"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "id": "vt:6301d01d98cd0d63304c6174ef2a046c127cc9436eb17c422712a2823ffb4cb0:Bkav:W32.Malware.B29D261D",
+        "provider": "virustotal",
+        "artifact": "MotorTownCompanion.exe",
+        "artifactSha256": "6301d01d98cd0d63304c6174ef2a046c127cc9436eb17c422712a2823ffb4cb0",
+        "engine": "Bkav",
+        "category": "malicious",
+        "label": "W32.Malware.B29D261D",
+        "observedAt": "2026-12-29T12:00:00Z",
+        "authorDisposition": {
+          "status": "acknowledged",
+          "claim": "likely_false_positive",
+          "rationale": "Fixture claim",
+          "evidence": [],
+          "reviewedAt": "2026-12-29T12:00:00Z"
+        }
+      }
+    ]
+  }
+}
