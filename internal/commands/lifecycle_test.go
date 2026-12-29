@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,12 +17,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/signing"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 )
 
 const fixtureRepo = "https://github.com/publisher/repository"
@@ -77,6 +81,7 @@ func newFixture(t *testing.T) (Service, *fixtureRegistry, string) {
 		pkg := manifest.PackageManifest{
 			Schema: "motortown/package/v1", ID: fixtureID, Version: version,
 			Engine:       manifest.Engine{Game: "MotorTown"},
+			Features:     map[string]manifest.Feature{"startup": {Type: "boolean", RequiresRestart: true}},
 			ManagedPaths: []manifest.ManagedPath{{Source: "payload", Target: "mods/demo", Strategy: "directory"}},
 		}
 		data, err := manifest.CanonicalPackage(pkg)
@@ -278,4 +283,73 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestNewerSignedFindingRequiresConsentWithOlderDirectCleanReport(t *testing.T) {
+	svc, _, project := newFixture(t)
+	var when = time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC).Unix()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sha := strings.TrimPrefix(r.URL.Path, "/api/v3/files/")
+		fmt.Fprintf(w, `{"data":{"id":%q,"attributes":{"sha256":%q,"last_analysis_date":%d,"last_analysis_stats":{"undetected":1},"last_analysis_results":{"detector":{"engine_name":"Engine","category":"undetected"}}}}}`, sha, sha, when)
+	}))
+	defer server.Close()
+	svc.VT = &vt.Client{BaseURL: server.URL}
+	svc.VTKey = []byte("fixture-key")
+	source := resolver.SourceSelector{RepositoryURL: fixtureRepo, PackagePath: "runtime", Selector: "1.1.0"}
+	if err := svc.Add(context.Background(), project, source, Overrides{}); err == nil || !strings.Contains(err.Error(), "acknowledge_findings") {
+		t.Fatalf("older direct clean report displaced signed finding: %v", err)
+	}
+	prompts := 0
+	svc.Consent = func(string) (bool, error) {
+		prompts++
+		return true, nil
+	}
+	if err := svc.Add(context.Background(), project, source, Overrides{}); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := lockfile.Decode(mustRead(t, filepath.Join(filepath.Dir(project), "server.lock")))
+	if err != nil || len(pin.Packages) != 1 || len(pin.Packages[0].AcknowledgedFindings) != 1 || prompts != 1 {
+		t.Fatalf("consent prompts=%d, lock=%+v, error=%v", prompts, pin, err)
+	}
+}
+
+func TestRestartReportsRealPackageAndFeatureTransitions(t *testing.T) {
+	svc, _, project := newFixture(t)
+	var output bytes.Buffer
+	svc.Output = &output
+	svc.Consent = func(string) (bool, error) { return true, nil }
+	ctx := context.Background()
+	check := func(action string, err error, want string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		if want == "" && strings.Contains(output.String(), "Restart required") ||
+			want != "" && (!strings.Contains(output.String(), "Restart required") || !strings.Contains(output.String(), want)) {
+			t.Fatalf("%s output %q, restart reason %q", action, output.String(), want)
+		}
+		output.Reset()
+	}
+
+	source := resolver.SourceSelector{RepositoryURL: fixtureRepo, PackagePath: "runtime", Selector: "1.0.0"}
+	check("enabled startup feature on install", svc.Add(ctx, project, source, Overrides{Features: map[string]bool{"startup": true}}), fixtureID+".startup")
+	check("locked replay with enabled startup feature", svc.Install(ctx, project, true), "")
+	check("unlocked replay with enabled startup feature", svc.Install(ctx, project, false), "")
+
+	desired, err := manifest.ParseProject(mustRead(t, project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired.Dependencies[fixtureID].Features["startup"] = false
+	bytes, err := toml.Marshal(desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, bytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("disabled last startup feature", svc.Install(ctx, project, false), fixtureID+".startup")
+	check("replay with disabled startup feature", svc.Install(ctx, project, true), "")
+	check("updated package files", svc.UpdateTo(ctx, project, fixtureID, "1.1.0"), "package files changed")
+	check("removed package files", svc.Remove(ctx, project, fixtureID), "package files changed")
 }

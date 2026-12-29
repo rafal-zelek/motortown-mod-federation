@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
@@ -60,12 +61,16 @@ func (s Service) review(ctx context.Context, global, local manifest.SecurityPoli
 	if comparison.Unknown && (global.RequireIndependent || local.RequireIndependent) {
 		return nil, nil, fmt.Errorf("independent VirusTotal report required (state %s)", report.State)
 	}
-	// A publisher snapshot remains the evidence when direct verification is
-	// unavailable. A verified current report supersedes stale VT statements.
+	// Supersede publisher evidence only with a strictly newer analysis.
 	active := snapshot
 	if !comparison.Unknown {
+		reportTime, reportTimeErr := time.Parse(time.RFC3339, report.ReportTimestamp)
 		active = slices.DeleteFunc(slices.Clone(snapshot), func(f security.Finding) bool {
-			return f.Provider == "virustotal"
+			if f.Provider != "virustotal" {
+				return false
+			}
+			observed, observedErr := time.Parse(time.RFC3339, f.ReportTimestamp)
+			return reportTimeErr == nil && observedErr == nil && reportTime.After(observed)
 		})
 		active = append(active, report.Findings...)
 	}

@@ -17,9 +17,9 @@ import (
 )
 
 type resolution struct {
-	lock     manifest.Lock
-	packages []install.Package
-	restart  []string
+	lock            manifest.Lock
+	packages        []install.Package
+	restartFeatures map[string][]string
 }
 
 func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselected *github.Resolved, findingsOnly bool, accept bool) (resolution, func(), error) {
@@ -154,9 +154,12 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			for _, name := range slices.Sorted(maps.Keys(effective.Features)) {
 				if effective.Features[name] {
 					enabled = append(enabled, name)
-					if pkg.Features[name].RequiresRestart {
-						result.restart = append(result.restart, pkg.ID+"."+name)
+				}
+				if pkg.Features[name].RequiresRestart {
+					if result.restartFeatures == nil {
+						result.restartFeatures = make(map[string][]string)
 					}
+					result.restartFeatures[pkg.ID] = append(result.restartFeatures[pkg.ID], name)
 				}
 			}
 			if locked && (pin.ConfigSHA256 != digest || !slices.Equal(pin.Features, enabled)) {

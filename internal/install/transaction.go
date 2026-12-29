@@ -193,6 +193,27 @@ func (tx *Transaction) Prepare(packages []Package, remove []string, index owners
 	return updated, warnings, err
 }
 
+// HasPackageChanges reports whether the prepared transaction changes package
+// files, before caller-supplied profile metadata is added at commit.
+func (tx *Transaction) HasPackageChanges() (bool, error) {
+	if tx.plan == nil {
+		return false, fmt.Errorf("missing prepared transaction")
+	}
+	for _, change := range tx.plan.changes {
+		if change.Source == "" || change.ExpectedSnapshot == nil {
+			return true, nil
+		}
+		snapshot, err := snapshotPath(change.Source)
+		if err != nil {
+			return false, err
+		}
+		if snapshot != *change.ExpectedSnapshot {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (tx *Transaction) Commit(metadata []MetadataFile) error {
 	if tx.lock == nil || tx.plan == nil {
 		return fmt.Errorf("missing prepared transaction")

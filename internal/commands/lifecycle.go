@@ -125,7 +125,10 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if err != nil {
 			return err
 		}
-		packageChanges := tx.HasPackageChanges()
+		packageChanges, err := tx.HasPackageChanges()
+		if err != nil {
+			return err
+		}
 		restart := restartReasons(p, index, resolved, packageChanges)
 		if err := tx.Commit(append(metadata, ownershipFile)); err != nil {
 			return err
@@ -151,6 +154,7 @@ func restartReasons(p *profile, index ownership.Index, resolved resolution, pack
 	}
 	for _, current := range resolved.lock.Packages {
 		old, installed := previous[current.ID]
+		delete(previous, current.ID)
 		if installed && (old.Version != current.Version || old.PackagePath != current.PackagePath ||
 			old.PackageManifestSHA256 != current.PackageManifestSHA256 || old.SHA256 != current.SHA256) && !packageChanges {
 			reasons = append(reasons, current.ID+" package changed")
@@ -161,6 +165,11 @@ func restartReasons(p *profile, index ownership.Index, resolved resolution, pack
 			if before != after && (installed || packageChanges) {
 				reasons = append(reasons, current.ID+"."+name)
 			}
+		}
+	}
+	if !packageChanges {
+		for _, id := range slices.Sorted(maps.Keys(previous)) {
+			reasons = append(reasons, id+" package removed")
 		}
 	}
 	return reasons
@@ -315,7 +324,10 @@ func (s Service) Uninstall(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
-		packageChanges := tx.HasPackageChanges()
+		packageChanges, err := tx.HasPackageChanges()
+		if err != nil {
+			return err
+		}
 		if err := tx.Commit([]install.MetadataFile{file}); err != nil {
 			return err
 		}
