@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["message","interval_seconds"],"properties":{"message":{"type":"string","minLength":1},"interval_seconds":{"type":"integer","minimum":1,"maximum":3600}}}

@@ -1,0 +1,26 @@
+# demo.sh sets release.commit to the current checkout HEAD and signing.key_id
+# to its ephemeral public key in a temporary copy before running mtmod.
+schema = "motortown/release/v1"
+
+[release]
+version = "1.0.0"
+tag = "example-v1.0.0"
+repository = "https://github.com/rafal-zelek/motortown-mod-federation"
+
+[signing]
+algorithm = "ed25519"
+policy_revision = 1
+
+[[artifacts]]
+package_manifest = "dist/package/mod.toml"
+source_root = "dist/package"
+package_path = "examples/inert-mod"
+asset = "example-inert-1.0.0.zip"
+
+[bundle]
+vt = "off"
+sign = "required"
+publish = "none"
+
+[output]
+directory = "release"
