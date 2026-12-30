@@ -27,6 +27,8 @@ version = "1.0.0"
 repository = "demo/mod"
 [entrypoints]
 lua = "main.lua"
+[compatibility]
+mod_loader = "1.x"
 `
 
 // modRepository is a mod checkout in the working directory with a fake GitHub
@@ -228,7 +230,7 @@ func TestUnchangedPackageAcrossProductReleases(t *testing.T) {
 		t.Fatalf("changed payload without a bump: %v", err)
 	}
 	m.write("dist/main.lua", "return {}")
-	m.recipe(unchangedRecipe + "[compatibility]\nmod_loader = \">=1.0.0 <2.0.0\"\n")
+	m.recipe(strings.Replace(unchangedRecipe, `"1.x"`, `">=1.0.0 <3.0.0"`, 1))
 	if _, err := m.bundle("v3.0.0-rc.1"); err == nil || !strings.Contains(err.Error(), predates) {
 		t.Fatalf("changed contract without a bump: %v", err)
 	}

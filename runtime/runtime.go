@@ -4,8 +4,10 @@ package runtime
 
 import (
 	"embed"
+	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 //go:embed lua/*.lua entrypoints/*.lua
@@ -21,6 +23,18 @@ var (
 	Version  = hostConstant(`VERSION = "([0-9.]+)"`)
 	Protocol = protocolNumber(hostConstant(`PROTOCOL = ([0-9]+)`))
 )
+
+// Requirement is the mod_loader range of a mod written for this host.
+func Requirement() string {
+	major, _, _ := strings.Cut(Version, ".")
+	return major + ".x"
+}
+
+// MissingRequirement tells an author or operator about a mod without a
+// mod_loader range, which the host never starts.
+func MissingRequirement() string {
+	return fmt.Sprintf("declares no mod_loader, so it would be installed but never started; add mod_loader = %q under [compatibility] in the recipe (engine.mod_loader in a hand-written manifest)", Requirement())
+}
 
 func hostConstant(declaration string) string {
 	source, err := files.ReadFile("lua/host.lua")

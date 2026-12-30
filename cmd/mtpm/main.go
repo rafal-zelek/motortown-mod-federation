@@ -188,7 +188,7 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 			return err
 		}
 		for _, notice := range notices {
-			fmt.Fprintln(out, termtext.Line(fmt.Sprintf("%s %s -> %s", notice.ID, notice.Current, notice.Latest)))
+			fmt.Fprintln(out, termtext.Line(notice.String()))
 		}
 		return nil
 	case "remove":

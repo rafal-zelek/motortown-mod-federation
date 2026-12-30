@@ -68,7 +68,10 @@ type session struct {
 	apiOrigin *url.URL
 	repoPath  string
 	token     string
-	bundle    *zip.Reader
+	// envToken says that token came from MOTORTOWN_GITHUB_TOKEN, not from the
+	// credential store.
+	envToken bool
+	bundle   *zip.Reader
 	// direct sessions read the public release downloads of github.com. They
 	// never carry a credential and do not count against the REST API limit.
 	direct bool
@@ -134,6 +137,9 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 		if err := s.rateLimit(response); err != nil {
 			return nil, err
 		}
+		if response.StatusCode == http.StatusUnauthorized && s.token != "" {
+			return nil, s.badToken()
+		}
 		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 			return nil, fmt.Errorf("GitHub HTTP status %d: access denied; set MOTORTOWN_GITHUB_TOKEN with repository Actions read permission and authorize repository/SSO access", response.StatusCode)
 		}
@@ -146,6 +152,15 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 		return nil, fmt.Errorf("GitHub HTTP status %d", response.StatusCode)
 	}
 	return response.Body, nil
+}
+
+// badToken explains a 401, which GitHub answers to a token it does not accept.
+func (s session) badToken() error {
+	source, remove := "stored by mtpm auth github", "run mtpm auth github logout"
+	if s.envToken {
+		source, remove = "in MOTORTOWN_GITHUB_TOKEN", "unset MOTORTOWN_GITHUB_TOKEN"
+	}
+	return fmt.Errorf("GitHub HTTP status %d: the token %s is invalid or expired. Installing a public release needs no token, so you can also %s", http.StatusUnauthorized, source, remove)
 }
 
 // rateLimit explains a refusal that only waiting or a token can lift. It returns
@@ -260,6 +275,7 @@ func (c *Client) session(repository string) (session, error) {
 		client = &http.Client{Timeout: 5 * time.Minute}
 	}
 	token := os.Getenv("MOTORTOWN_GITHUB_TOKEN")
+	envToken := token != ""
 	if c.Credentials != nil && token == "" {
 		value, err := c.Credentials.Get(credentials.ServiceGitHub, "default")
 		if err != nil && !errors.Is(err, credentials.ErrNotFound) {
@@ -279,7 +295,7 @@ func (c *Client) session(repository string) (session, error) {
 		return session{}, errors.New("invalid GitHub credential")
 	}
 	return session{
-		token:  token,
+		token: token, envToken: envToken,
 		client: client, baseURL: base, apiOrigin: origin,
 		repoPath: "/repos/" + strings.TrimPrefix(repository, "https://github.com/"),
 	}, nil
