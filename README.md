@@ -106,7 +106,8 @@ Copy the [example mod](examples/hello-mod/README.md) and follow
 | [Install by hand](docs/install-by-hand.md) | [mtmod](docs/mtmod.md) |
 | | [Mod catalog](docs/catalog.md) |
 
-For work on Federation itself: [the Lua host](runtime/README.md).
+For work on Federation itself: [the Lua host](runtime/README.md). For launchers: the Go
+[client API](docs/client-api.md).
 
 ## Tools
 

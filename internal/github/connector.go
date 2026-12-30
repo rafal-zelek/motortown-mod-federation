@@ -37,11 +37,14 @@ type Client struct {
 }
 
 type Resolved struct {
-	Root         manifest.ReleaseRoot
-	Artifact     manifest.ReleaseArtifact
-	Package      manifest.PackageManifest
-	RootSHA256   string
-	ArchivePath  string
+	Root        manifest.ReleaseRoot
+	Artifact    manifest.ReleaseArtifact
+	Package     manifest.PackageManifest
+	RootSHA256  string
+	ArchivePath string
+	// Archive holds the package instead of ArchivePath, for a release that was
+	// read from memory.
+	Archive      []byte
 	ArchiveURL   string
 	ConfigSchema []byte
 	// Signer is who attested the release.
@@ -483,34 +486,38 @@ func (c candidate) fetch(ctx context.Context, session session) (_ *Resolved, res
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	result.Package, result.ConfigSchema, err = readPackage(result.ArchivePath, c.artifact)
+	zipped, err := zip.OpenReader(result.ArchivePath)
 	if err != nil {
 		return nil, err
 	}
-	result.Scan, err = fedrelease.PublishedScan(c.root, c.artifact, func(name string, limit int64) ([]byte, error) {
-		data, err := session.bytes(ctx, c.release, name, limit)
-		if errors.Is(err, errNotFound) {
-			err = fs.ErrNotExist
-		}
-		return data, err
-	})
+	defer zipped.Close()
+	result.Package, result.ConfigSchema, err = readPackage(&zipped.Reader, c.artifact)
+	if err != nil {
+		return nil, err
+	}
+	result.Scan, err = c.scan(ctx, session)
 	if err != nil {
 		return nil, err
 	}
 	return result, nil
 }
 
-func readPackage(filename string, artifact manifest.ReleaseArtifact) (manifest.PackageManifest, []byte, error) {
+func (c candidate) scan(ctx context.Context, session session) (*vt.VTReport, error) {
+	return fedrelease.PublishedScan(c.root, c.artifact, func(name string, limit int64) ([]byte, error) {
+		data, err := session.bytes(ctx, c.release, name, limit)
+		if errors.Is(err, errNotFound) {
+			err = fs.ErrNotExist
+		}
+		return data, err
+	})
+}
+
+func readPackage(zipped *zip.Reader, artifact manifest.ReleaseArtifact) (manifest.PackageManifest, []byte, error) {
 	var empty manifest.PackageManifest
-	zipped, err := zip.OpenReader(filename)
-	if err != nil {
+	if err := archive.ValidateEntries(zipped); err != nil {
 		return empty, nil, err
 	}
-	defer zipped.Close()
-	if err := archive.ValidateEntries(&zipped.Reader); err != nil {
-		return empty, nil, err
-	}
-	data, err := readMetadataEntry(&zipped.Reader, artifact.ManifestPath, artifact.PackageManifestSize, artifact.PackageManifestSHA256)
+	data, err := readMetadataEntry(zipped, artifact.ManifestPath, artifact.PackageManifestSize, artifact.PackageManifestSHA256)
 	if err != nil {
 		return empty, nil, fmt.Errorf("embedded package manifest: %w", err)
 	}
@@ -532,7 +539,7 @@ func readPackage(filename string, artifact manifest.ReleaseArtifact) (manifest.P
 	if schema == nil || schema.Asset != pkg.Config.Schema || schema.SHA256 != pkg.Config.SchemaSHA256 {
 		return empty, nil, errors.New("package manifest and release root must bind the same embedded config schema")
 	}
-	schemaBytes, err := readMetadataEntry(&zipped.Reader, schema.Asset, schema.Size, schema.SHA256)
+	schemaBytes, err := readMetadataEntry(zipped, schema.Asset, schema.Size, schema.SHA256)
 	if err != nil {
 		return empty, nil, fmt.Errorf("embedded config schema: %w", err)
 	}
@@ -567,14 +574,14 @@ type attestedRoot struct {
 // readAttestedRoot reads the release manifest from an open envelope and verifies
 // the attestation of the manifest and of every package in it.
 func (c *Client) readAttestedRoot(ctx context.Context, session session, repository string, release release) (attestedRoot, error) {
-	result, err := c.attestedRoot(ctx, session, repository, release)
+	result, err := c.attestedRoot(ctx, session, repository, "", release)
 	if err != nil {
 		return attestedRoot{}, fmt.Errorf("GitHub release %q: %w", release.Tag, err)
 	}
 	return result, nil
 }
 
-func (c *Client) attestedRoot(ctx context.Context, session session, repository string, release release) (attestedRoot, error) {
+func (c *Client) attestedRoot(ctx context.Context, session session, repository, repositoryID string, release release) (attestedRoot, error) {
 	var none attestedRoot
 	if release.Tag == "" || release.Draft {
 		return none, errors.New("missing a published tag")
@@ -585,7 +592,7 @@ func (c *Client) attestedRoot(ctx context.Context, session session, repository s
 	}
 	bundle, err := session.bytes(ctx, release, fedrelease.AttestationName, maxAttestation)
 	if errors.Is(err, fs.ErrNotExist) {
-		return none, errNoAttestation
+		return none, ErrNoAttestation
 	}
 	if err != nil {
 		return none, fmt.Errorf("read %s: %w", fedrelease.AttestationName, err)
@@ -594,12 +601,12 @@ func (c *Client) attestedRoot(ctx context.Context, session session, repository s
 	if err != nil {
 		return none, err
 	}
-	signer, err := c.verifyAttestation(ctx, bundle, repository, root, payload)
+	signer, err := c.verifyAttestation(ctx, bundle, repository, repositoryID, root, payload)
 	if err != nil {
 		return none, err
 	}
 	if root.Tag != release.Tag {
-		return none, fmt.Errorf("its release manifest names the tag %q", root.Tag)
+		return none, fmt.Errorf("%w: its release manifest names the tag %q", ErrOtherRelease, root.Tag)
 	}
 	canonical, err := manifest.CanonicalRelease(root)
 	if err != nil {
@@ -614,16 +621,17 @@ func (c *Client) attestedRoot(ctx context.Context, session session, repository s
 	return attestedRoot{root, payload, signer}, nil
 }
 
-var errNoAttestation = errors.New("no GitHub attestation (" + fedrelease.AttestationName + "), so nothing proves who built it. " +
+// ErrNoAttestation refuses a release that nobody attested.
+var ErrNoAttestation = errors.New("no GitHub attestation (" + fedrelease.AttestationName + "), so nothing proves who built it. " +
 	"Only releases made by the Federation release workflow in a public repository are accepted")
 
 // verifyAttestation checks that the release workflow of Federation attested the
 // manifest and all its packages for the repository.
-func (c *Client) verifyAttestation(ctx context.Context, bundle []byte, repository string, root manifest.ReleaseRoot, payload []byte) (attest.Signer, error) {
+func (c *Client) verifyAttestation(ctx context.Context, bundle []byte, repository, repositoryID string, root manifest.ReleaseRoot, payload []byte) (attest.Signer, error) {
 	if c.Trust == nil {
 		return attest.Signer{}, errors.New("no trusted root to verify attestations with")
 	}
-	subject := attest.Subject{Repository: repository, ManifestRepository: root.Repository, ManifestSHA256: manifest.SHA256(payload)}
+	subject := attest.Subject{Repository: repository, RepositoryID: repositoryID, ManifestRepository: root.Repository, ManifestSHA256: manifest.SHA256(payload)}
 	for _, artifact := range root.Artifacts {
 		subject.PackageSHA256 = append(subject.PackageSHA256, artifact.ArchiveSHA256)
 	}

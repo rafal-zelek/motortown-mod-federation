@@ -39,8 +39,11 @@ type Service struct {
 	VT       *vt.Client
 	VTKey    credentials.Secret
 	LockPath string
-	Strict   bool
-	Output   io.Writer
+	// Root replaces the game folder that the profile names. A folder whose old
+	// profile is gone then passes to this one.
+	Root   string
+	Strict bool
+	Output io.Writer
 	// Allow accepts scan results: finding fingerprints, or NoScan. What it
 	// accepts is recorded in the profile for the exact package.
 	Allow []string
@@ -53,6 +56,8 @@ type profile struct {
 	lock                                 manifest.Lock
 	oldLock                              error
 	target                               install.Target
+	// adopts is explained at Service.Root.
+	adopts bool
 }
 
 func (s Service) paths(path string) (string, string, error) {
@@ -72,7 +77,7 @@ func (s Service) paths(path string) (string, string, error) {
 }
 
 func (s Service) readProfile(path string, readLock bool) (profile, error) {
-	var p profile
+	p := profile{adopts: s.Root != ""}
 	var err error
 	p.projectPath, p.lockPath, err = s.paths(path)
 	if err != nil {
@@ -89,6 +94,9 @@ func (s Service) readProfile(path string, readLock bool) (profile, error) {
 	root := p.project.Target.Root
 	if !filepath.IsAbs(root) {
 		root = filepath.Join(filepath.Dir(p.projectPath), root)
+	}
+	if s.Root != "" {
+		root = s.Root
 	}
 	p.target = p.project.Target
 	p.target.Root = root
