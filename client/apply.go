@@ -61,6 +61,10 @@ type Plan struct {
 	From string `json:"from,omitempty"`
 	// Blockers found so far. Apply finds those of the release itself.
 	Blockers []Blocker `json:"blockers,omitempty"`
+	// Untested means that the catalog does not name Change.GameBuild. It is only a
+	// warning: which file it is about, and whether the release knows this game,
+	// Apply finds out, and asks with KindUnknownBuild.
+	Untested bool `json:"untested,omitempty"`
 	// Packages are what will be installed, dependencies first. Plan knows only the
 	// mod itself. If more comes with it, Apply stops with KindMorePackages, and
 	// Confirm puts the full list here.
@@ -159,7 +163,7 @@ func (c *Client) plan(ctx context.Context, root string, change Change) (*Plan, *
 		plan.Blockers = append(plan.Blockers, Blocker{Kind: KindRepositoryChanged, Mod: change.Mod, Version: change.Version})
 	}
 	if change.GameBuild != "" && len(change.TestedBuilds) > 0 && !slices.Contains(change.TestedBuilds, change.GameBuild) {
-		plan.Blockers = append(plan.Blockers, Blocker{Kind: KindUnknownBuild, Mod: change.Mod, Version: change.Version, GameSHA256: status.GameSHA256, TestedBuilds: change.TestedBuilds})
+		plan.Untested = true
 	}
 	return plan, status, nil
 }
@@ -214,10 +218,7 @@ func (c *Client) Apply(ctx context.Context, plan *Plan, decisions Decisions, pro
 	if err != nil {
 		return nil, at(StepCheck, err)
 	}
-	blockers := slices.DeleteFunc(now.Blockers, func(b Blocker) bool {
-		return b.Kind == KindUnknownBuild && slices.Contains(decisions.UnknownBuild, BuildDecision{b.Mod, b.Version, b.GameSHA256})
-	})
-	if err := blocked(StepCheck, blockers); err != nil {
+	if err := blocked(StepCheck, now.Blockers); err != nil {
 		return nil, err
 	}
 	if now.State != plan.State || now.GameSHA256 != plan.GameSHA256 {
@@ -566,8 +567,8 @@ func (w *installer) verifyAll(ctx context.Context) ([]commands.DirectPackage, er
 		case compatibility.Incompatible:
 			final = append(final, Blocker{Kind: KindIncompatible, Mod: p.id, Version: p.version})
 		default:
-			if !slices.Contains(w.decisions.UnknownBuild, BuildDecision{p.id, p.version, w.plan.GameSHA256}) {
-				open = append(open, Blocker{Kind: KindUnknownBuild, Mod: p.id, Version: p.version, GameSHA256: w.plan.GameSHA256, TestedBuilds: pkg.TestedBuilds})
+			if !slices.Contains(w.decisions.UnknownBuild, BuildDecision{p.id, p.version, sha, w.plan.GameSHA256}) {
+				open = append(open, Blocker{Kind: KindUnknownBuild, Mod: p.id, Version: p.version, SHA256: sha, GameSHA256: w.plan.GameSHA256, TestedBuilds: pkg.TestedBuilds})
 			}
 		}
 		item := commands.DirectPackage{Release: release, Wanted: wanted}

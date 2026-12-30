@@ -306,13 +306,6 @@ export function createMockApi(
               "…\\Motor Town\\MotorTown\\Binaries\\Win64\\ue4ss\\",
             ],
           });
-        if (downloads && s.unknownBuild && !run.buildAccepted)
-          return block(run, {
-            kind: "unknownBuild",
-            build: "0.7.22-B1201",
-            testedBuilds: [build],
-            digest: digest(key),
-          });
       }
       if (step === "download") {
         if (s.offline) {
@@ -353,6 +346,13 @@ export function createMockApi(
                 version: "0.3.0",
               },
             ],
+          });
+        if (downloads && s.unknownBuild && !run.buildAccepted)
+          return block(run, {
+            kind: "unknownBuild",
+            build: "0.7.22-B1201",
+            testedBuilds: [build],
+            digest: digest(key),
           });
         if (!s.accepted[key + m.version]) {
           if (fault === "vt" || fault === "vtMany") {

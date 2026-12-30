@@ -165,8 +165,9 @@ confirmed or the same files are recorded already. A confirmation holds for exact
 blockers of the same call are in the same error, final ones first.
 
 To go on, pass a waivable blocker to `Decisions.Accept` and call `Apply` with the same
-plan. A decision holds for one file, or for one mod version on one build of the
-game. Accepted scan results are saved in `motortown.toml`. The decision about
+plan. A decision holds for one file, and `unknown-build` also for one build of
+the game: other bytes under the same version ask again. `Plan` knows no file yet, so
+with `Change.GameBuild` it only warns, in `Plan.Untested`. Accepted scan results are saved in `motortown.toml`. The decision about
 the game build is not saved: keep it yourself if you do not want to ask again.
 
 `Apply` does not trust the plan. Under the installation lock, right before the

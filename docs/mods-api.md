@@ -157,7 +157,7 @@ cancellable is `409`.
 | --- | --- | --- | --- |
 | `gameRunning` | check, install | `running` (keep it current) | continue, cancel |
 | `foreignLoader` | check | `paths` | continue, cancel |
-| `unknownBuild` | check | `build`, `testedBuilds` (newest first), `digest` | accept, cancel |
+| `unknownBuild` | verify | `build`, `testedBuilds` (newest first), `digest` of the file and the game | accept, cancel |
 | `offline` | download | | continue, cancel |
 | `downloadFailed` | download | `missing` (true when GitHub has no such file: the release is not published or was removed) | continue, cancel |
 | `attestationMissing` | verify | `releaseUrl` | cancel |
@@ -172,5 +172,5 @@ cancellable is `409`.
 There is deliberately no way to waive the attestation, a catalog mismatch or a
 replaced release: `accept` on them is `409`. Acceptance is bound to the echoed
 `digest` (a different digest is `409`) and stored per file; for `unknownBuild`
-store it with the game executable's digest as well. The four hard kinds also
+store the digests of the file and of the game executable. The four hard kinds also
 set `block` on the mod until the author publishes a new version.

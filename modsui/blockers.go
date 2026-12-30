@@ -132,6 +132,13 @@ func listDigest(packages []client.PlannedPackage) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
+// buildDigest identifies a file on one build of the game. It differs from the
+// digest of the file, so that a second click cannot answer the next question,
+// which may be about a scan of the same file.
+func buildDigest(b client.Blocker) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(b.SHA256+":"+b.GameSHA256)))
+}
+
 func (op *operation) fail(reason, message string, files []string) {
 	op.pending, op.files = nil, files
 	op.view.State, op.view.Blocker = opFailed, nil
@@ -165,7 +172,7 @@ func (s *Service) showBlocker(op *operation) bool {
 		view.Kind, view.Paths = "foreignLoader", &paths
 	case client.KindUnknownBuild:
 		build, tested := "", newestFirst(blocker.TestedBuilds)
-		view.Kind, view.Build, view.TestedBuilds, view.Digest = "unknownBuild", &build, &tested, blocker.GameSHA256
+		at, view.Kind, view.Build, view.TestedBuilds, view.Digest = stepVerify, "unknownBuild", &build, &tested, buildDigest(blocker)
 	case client.KindOffline:
 		at, view.Kind = stepDownload, "offline"
 	case client.KindDownloadFailed:

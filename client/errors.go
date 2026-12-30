@@ -159,7 +159,7 @@ type Blocker struct {
 	// Mod and Version are what it is about, maybe a dependency.
 	Mod     string `json:"mod,omitempty"`
 	Version string `json:"version,omitempty"`
-	// SHA256 is the file that a scan decision is about.
+	// SHA256 is the file that a decision is about.
 	SHA256 string `json:"sha256,omitempty"`
 	Scan   *Scan  `json:"scan,omitempty"`
 	// GameSHA256 is the game program that nobody tested the mod with.
@@ -178,8 +178,8 @@ func (b Blocker) Waivable() bool {
 	return b.Kind == KindFlagged || b.Kind == KindUnscanned || b.Kind == KindUnknownBuild
 }
 
-// Decisions are what the player accepted. Each entry holds for one file, or for
-// one mod version on one build of the game. There is deliberately none for a
+// Decisions are what the player accepted. Each entry holds for one file, and
+// UnknownBuild also for one build of the game. There is deliberately none for a
 // missing attestation or a release that is not what the catalog says.
 type Decisions struct {
 	Flagged      []FlaggedDecision `json:"flagged,omitempty"`
@@ -194,9 +194,12 @@ type FlaggedDecision struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// BuildDecision accepts one file of a mod on one build of the game that nobody
+// tested it with.
 type BuildDecision struct {
 	Mod        string `json:"mod"`
 	Version    string `json:"version"`
+	SHA256     string `json:"sha256"`
 	GameSHA256 string `json:"gameSha256"`
 }
 
@@ -208,8 +211,8 @@ func (d *Decisions) Accept(b Blocker) bool {
 		d.Flagged = append(d.Flagged, FlaggedDecision{b.SHA256, b.Scan.Fingerprint})
 	case b.Kind == KindUnscanned && b.SHA256 != "":
 		d.Unscanned = append(d.Unscanned, b.SHA256)
-	case b.Kind == KindUnknownBuild && b.GameSHA256 != "":
-		d.UnknownBuild = append(d.UnknownBuild, BuildDecision{b.Mod, b.Version, b.GameSHA256})
+	case b.Kind == KindUnknownBuild && b.SHA256 != "" && b.GameSHA256 != "":
+		d.UnknownBuild = append(d.UnknownBuild, BuildDecision{b.Mod, b.Version, b.SHA256, b.GameSHA256})
 	default:
 		return false
 	}

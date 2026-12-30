@@ -49,7 +49,7 @@ func (l repositoryList) find(repo string) *repository {
 // decisions is decisions.json. Accepted scan results are in Federation's
 // motortown.toml.
 type decisions struct {
-	// Builds are accepted pairs of a mod version and an untested game program.
+	// Builds are accepted pairs of a mod file and an untested game program.
 	Builds []client.BuildDecision `json:"builds,omitempty"`
 	// Blocks are the releases that can never be installed, by mod ID.
 	Blocks map[string]block `json:"blocks,omitempty"`

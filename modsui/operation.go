@@ -197,7 +197,7 @@ func (s *Service) answerOperation(ctx context.Context, id string, answer operati
 		}
 		blocker := op.pending[0]
 		if blocker.Kind == client.KindUnknownBuild {
-			consent := client.BuildDecision{Mod: blocker.Mod, Version: blocker.Version, GameSHA256: blocker.GameSHA256}
+			consent := client.BuildDecision{Mod: blocker.Mod, Version: blocker.Version, SHA256: blocker.SHA256, GameSHA256: blocker.GameSHA256}
 			if err := s.saveDecisions(func(d *decisions) { d.Builds = append(d.Builds, consent) }); err != nil {
 				return nil, err
 			}

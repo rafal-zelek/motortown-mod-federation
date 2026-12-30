@@ -585,13 +585,19 @@ func TestAcceptableBlockers(t *testing.T) {
 		State: client.ScanFlagged, Engines: 70, Link: report, Fingerprint: "f", Findings: []client.Finding{{Engine: "Eng", Result: "Trojan"}, {Engine: "Two", Category: "suspicious"}},
 	}}
 	unscanned := client.Blocker{Kind: client.KindUnscanned, Mod: lights, Version: "1.2.0", SHA256: fileSum}
-	build := client.Blocker{Kind: client.KindUnknownBuild, Mod: lights, Version: "1.2.0", GameSHA256: gameSum, TestedBuilds: []string{"0.7.9-B1", "0.7.21-B1194"}}
+	build := client.Blocker{Kind: client.KindUnknownBuild, Mod: lights, Version: "1.2.0", SHA256: fileSum, GameSHA256: gameSum, TestedBuilds: []string{"0.7.9-B1", "0.7.21-B1194"}}
+	// Other bytes under the same version are another question.
+	other := build
+	other.SHA256 = strings.Repeat("4", 64)
+	if buildDigest(build) == buildDigest(other) || buildDigest(build) == fileSum {
+		t.Fatal("the digest does not identify the question")
+	}
 
 	for _, tc := range []struct {
 		blocker      client.Blocker
 		kind, digest string
 		step         step
-	}{{flagged, "flagged", fileSum, stepVerify}, {unscanned, "unscanned", fileSum, stepVerify}, {build, "unknownBuild", gameSum, stepCheck}} {
+	}{{flagged, "flagged", fileSum, stepVerify}, {unscanned, "unscanned", fileSum, stepVerify}, {build, "unknownBuild", buildDigest(build), stepVerify}} {
 		t.Run(tc.kind, func(t *testing.T) {
 			e := setup(t)
 			e.add()
@@ -627,7 +633,7 @@ func TestAcceptableBlockers(t *testing.T) {
 		e.add()
 		e.stops = []error{stopAt(build, flagged)}
 		op := e.finish(e.start(actionInstall, lights), opBlocked)
-		op = e.answer(op, "accept", gameSum)
+		op = e.answer(op, "accept", buildDigest(build))
 		if op.State != opBlocked || op.Blocker.Kind != "flagged" || len(e.changes) != 1 {
 			t.Fatalf("%+v", op)
 		}
@@ -636,7 +642,7 @@ func TestAcceptableBlockers(t *testing.T) {
 		// The consent for this version and this game is asked once.
 		e.restart()
 		e.finish(e.start(actionInstall, lights), opDone)
-		if want := (client.BuildDecision{Mod: lights, Version: "1.2.0", GameSHA256: gameSum}); !slices.Contains(e.decisions[2].UnknownBuild, want) || len(e.decisions[2].Flagged) != 0 {
+		if want := (client.BuildDecision{Mod: lights, Version: "1.2.0", SHA256: fileSum, GameSHA256: gameSum}); !slices.Contains(e.decisions[2].UnknownBuild, want) || len(e.decisions[2].Flagged) != 0 {
 			t.Fatalf("%+v", e.decisions[2])
 		}
 	})
