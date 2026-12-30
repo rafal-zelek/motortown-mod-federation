@@ -40,8 +40,7 @@ the mod's `payload/mtmod-runtime.json`.
 | `runtime/entrypoints/static.lua` | source ZIP | `Win64/ue4ss/Mods/MTModHost/Scripts/main.lua` (rename it) |
 | everything inside `payload/` | mod ZIP | `mtmod/mods/<id>/` |
 
-Copy nothing else from the UE4SS ZIP. Its own `Mods` folder and settings turn on consoles
-and hot reload.
+Copy nothing else from the UE4SS ZIP. Its `Mods` folder turns on console and cheat mods.
 
 Create the empty folder `mtmod/data/<id>/`. The mod keeps its files there.
 
