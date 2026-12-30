@@ -89,6 +89,31 @@ Run this in the root of the repository, then commit the file:
   mtmod catalog
 ```
 
+A test release does not change the catalog. The check says so, and the release workflow
+shows it as a notice:
+
+```sh
+mtmod catalog --check --tag v1.1.0-rc.1
+```
+
+```text
+mtmod-catalog.json is valid and matches the recipe
+Note: v1.1.0-rc.1 is a pre-release and the catalog lists only final releases. It points at v1.1.0: until that is published, players cannot install from this catalog.
+```
+
+`--check` uses no network. After publishing, `--online` also asks `github.com` (not its
+API) if each release file in the catalog exists, and fails if one does not:
+
+```sh
+mtmod catalog --check --online
+```
+
+```text
+mtmod-catalog.json names release files that do not exist, so players cannot install:
+  https://github.com/you/dash-dimmer/releases/download/v1.1.0/mtmod-federation.zip
+Publish the release, or name one that exists
+```
+
 Without a catalog it prints `No mtmod-catalog.json, nothing to check`. The
 [release workflow](github-actions.md#the-mod-catalog) runs the check before it
 publishes.

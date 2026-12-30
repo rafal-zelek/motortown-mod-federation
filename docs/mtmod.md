@@ -153,6 +153,7 @@ launcher shows your client mods from. With `--check` it only verifies the file.
 ```sh
 mtmod catalog
 mtmod catalog --check
+mtmod catalog --check --online     # also asks github.com if the release files exist
 ```
 
 ## reload

@@ -71,6 +71,8 @@ publishes checks it first and stops if it is invalid or does not name the releas
 made. Run `mtmod catalog` and commit the file in the same change that raises the version,
 before the test release: the final release made with `promote-from` checks the catalog of
 the test release's commit. With `tag`, the catalog must name that tag without `-rc.N`.
+A test release adds a notice to the run: the final release that the catalog names must be
+published before players can install.
 Without a catalog nothing is checked.
 
 ## Channels
