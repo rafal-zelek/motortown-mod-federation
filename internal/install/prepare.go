@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -49,8 +50,19 @@ type plan struct {
 	binaries map[string]binaryPlan
 	shared   map[string][]sharedPlan
 	warnings []string
-	changes  []change
+	// kept lists the changed files a removal leaves behind.
+	kept    []string
+	changes []change
 }
+
+// ModifiedError refuses to overwrite a file or setting that the packages do not
+// own, or that changed since they were installed.
+type ModifiedError struct {
+	Path string
+	text string
+}
+
+func (e *ModifiedError) Error() string { return e.text }
 
 func Preview(ctx context.Context, target Target, packages []Package, remove []string, index ownership.Index) (ownership.Index, []string, error) {
 	root, err := targetRoot(target)
@@ -85,15 +97,23 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 
 	next := index
 	next.Claims = nil
-	// packages is the whole installation, so the lists are rebuilt from it.
 	next.Replaces = nil
-	for _, pkg := range packages {
-		if names := pkg.Archive.Manifest.Replaces; len(names) > 0 {
-			if next.Replaces == nil {
-				next.Replaces = make(map[string][]string)
-			}
-			next.Replaces[pkg.Archive.artifact.PackageID] = names
+	keepReplaces := func(id string, names []string) {
+		if len(names) == 0 {
+			return
 		}
+		if next.Replaces == nil {
+			next.Replaces = make(map[string][]string)
+		}
+		next.Replaces[id] = names
+	}
+	for id, names := range index.Replaces {
+		if !replacing[id] {
+			keepReplaces(id, names)
+		}
+	}
+	for _, pkg := range packages {
+		keepReplaces(pkg.Archive.artifact.PackageID, pkg.Archive.Manifest.Replaces)
 	}
 	for _, claim := range index.Claims {
 		if !replacing[claim.Package] {
@@ -198,7 +218,7 @@ func unionKeys[A, B any](a map[string]A, b map[string]B) []string {
 
 func (p *plan) collect(pkg Package, number int) error {
 	input := pkg.Archive
-	file, reader, err := openArchive(input.path, input.artifact)
+	file, reader, err := input.open()
 	if err != nil {
 		return err
 	}
@@ -479,7 +499,7 @@ func (p *plan) reconcileBinary(relative string, previous binaryPlan, hadPrevious
 	}
 	if !missing {
 		if !hadPrevious {
-			return fmt.Errorf("refusing to overwrite unowned path %q", relative)
+			return &ModifiedError{relative, fmt.Sprintf("refusing to overwrite unowned path %q", relative)}
 		}
 		if previous.claim.Kind == ownership.File {
 			modified := !info.Mode().IsRegular()
@@ -512,8 +532,9 @@ func (p *plan) reconcileBinary(relative string, previous binaryPlan, hadPrevious
 
 func (p *plan) keep(relative string, replacing bool) error {
 	if replacing {
-		return fmt.Errorf("refusing to overwrite modified or unowned file %q", relative)
+		return &ModifiedError{relative, fmt.Sprintf("refusing to overwrite modified or unowned file %q", relative)}
 	}
+	p.kept = append(p.kept, relative)
 	p.warnings = append(p.warnings, "kept modified or unowned file "+relative)
 	return nil
 }
@@ -677,7 +698,7 @@ func (p *plan) reconcileShared(relative string, old []ownership.Claim, edits []s
 	for _, edit := range edits {
 		claim := edit.claim
 		if modified[claim.Key] {
-			return nil, fmt.Errorf("refusing to overwrite modified setting %q in %q", claim.Key, relative)
+			return nil, &ModifiedError{relative, fmt.Sprintf("refusing to overwrite modified setting %q in %q", claim.Key, relative)}
 		}
 		previous, exists, err := doc.Get(claim.Key)
 		if err != nil {
@@ -710,7 +731,12 @@ func (p *plan) reconcileShared(relative string, old []ownership.Claim, edits []s
 			if info != nil {
 				expected = ownership.Hash(original)
 			}
-			p.changes = append(p.changes, change{Path: target, Data: data, Mode: mode, ExpectedSHA256: &expected})
+			// A shared file that only ever held the removed settings goes too.
+			remove := len(edits) == 0 && len(modified) == 0 && !slices.ContainsFunc(old, func(claim ownership.Claim) bool { return !claim.Inserted }) && doc.Empty()
+			if remove {
+				data = nil
+			}
+			p.changes = append(p.changes, change{Path: target, Data: data, Delete: remove, Mode: mode, ExpectedSHA256: &expected})
 		}
 	}
 	return result, nil

@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,11 +33,18 @@ type Transaction struct {
 	lock      *os.File
 	work      string
 	plan      *plan
+	kept      []string
+	// Label is stored in the journal: what this transaction changes.
+	Label string
 }
+
+// ErrBusy means that another process changes the same target.
+var ErrBusy = errors.New("another installer is changing this folder")
 
 const journalName = "journal.json"
 
 type journal struct {
+	Label   string `json:",omitempty"`
 	Count   int
 	ID      string
 	Phase   string
@@ -150,7 +158,7 @@ func Begin(ctx context.Context, target Target, metadataPaths ...string) (*Transa
 	}
 	if err := lockFile(lock); err != nil {
 		lock.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrBusy, err)
 	}
 	tx := &Transaction{ctx: ctx, root: root, control: control, lock: lock, permitted: permitted}
 	if err := tx.recover(); err != nil {
@@ -188,9 +196,79 @@ func (tx *Transaction) Prepare(packages []Package, remove []string, index owners
 	p := newPlan(tx.ctx, tx.root, tx.work)
 	updated, warnings, err := p.prepare(packages, remove, index)
 	if err == nil {
-		tx.plan = p
+		tx.plan, tx.kept = p, p.kept
 	}
 	return updated, warnings, err
+}
+
+// Kept lists the changed or unowned files that the prepared removal leaves in
+// the target.
+func (tx *Transaction) Kept() []string { return tx.kept }
+
+// Interruption is a transaction that did not finish.
+type Interruption struct {
+	Label string
+	// Committed means that all changes were made and only cleaning up is left.
+	// Otherwise a recovery restores what was there before.
+	Committed bool
+}
+
+// Interrupted reports an unfinished transaction without changing anything, or
+// nil. Begin recovers it. ErrBusy means that its process still runs.
+func Interrupted(target Target) (*Interruption, error) {
+	root, err := targetRoot(target)
+	if err != nil {
+		return nil, err
+	}
+	control := filepath.Join(root, ".mtpm")
+	name := filepath.Join(control, journalName)
+	if err := checkPath(name); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(name)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(filepath.Join(control, "lock"), os.O_RDWR, 0600)
+	if err == nil {
+		defer lock.Close()
+		if err := lockFile(lock); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrBusy, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	// It may have finished before the lock was taken.
+	if data, err = os.ReadFile(name); os.IsNotExist(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var j journal
+	// Begin reports an unreadable journal; here it is just not finished.
+	_ = json.Unmarshal(data, &j)
+	return &Interruption{Label: j.Label, Committed: j.Phase == "committed"}, nil
+}
+
+// RemoveEmptyParents removes the directories that the removal of paths left
+// empty. It never removes anything else.
+func (tx *Transaction) RemoveEmptyParents(paths []string) {
+	for _, name := range paths {
+		for parent := path.Dir(name); parent != "." && parent != "/"; parent = path.Dir(parent) {
+			directory, err := ownership.SafePath(tx.root, parent)
+			if err != nil || parent == ownership.DataRoot {
+				break
+			}
+			if info, err := os.Lstat(directory); err == nil && !info.IsDir() {
+				break
+			} else if err == nil && os.Remove(directory) != nil {
+				break
+			}
+		}
+	}
 }
 
 // EnsureDataDirs creates the missing data directory of each mod. The content
@@ -327,7 +405,7 @@ func verifyExpected(change change) error {
 }
 
 func (tx *Transaction) makeJournal(changes []change) (journal, error) {
-	j := journal{Phase: "staging"}
+	j := journal{Phase: "staging", Label: tx.Label}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return j, err
