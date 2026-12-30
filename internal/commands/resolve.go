@@ -44,6 +44,17 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		}
 	}
 	run := func() error {
+		// Empty for --locked, which refuses working copies.
+		devs, err := p.devPackages(ctx)
+		if err != nil {
+			return err
+		}
+		manifestOf := func(id string) manifest.PackageManifest {
+			if dev, ok := devs[id]; ok {
+				return dev.Manifest
+			}
+			return cache[id].Package
+		}
 		pins := make(map[string]manifest.LockedPackage)
 		for _, pin := range p.lock.Packages {
 			pins[pin.ID] = pin
@@ -71,6 +82,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			}
 		} else {
 			for id, dependency := range p.project.Dependencies {
+				if dev, ok := devs[id]; ok {
+					requests = append(requests, resolver.DependencyRequest{ID: id, Version: dev.Manifest.Version})
+					continue
+				}
 				source := resolver.RepositoryName(dependency.Source)
 				if source == "" {
 					source = resolver.RepositoryName(p.project.Source.Repository)
@@ -79,6 +94,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			}
 		}
 		order, err := resolver.ResolveGraph(requests, func(request resolver.DependencyRequest) (manifest.PackageManifest, string, error) {
+			if dev, ok := devs[request.ID]; ok {
+				return dev.Manifest, dev.Artifact.PackagePath, nil
+			}
 			pin, pinned := pins[request.ID]
 			pinned = pinned && request.Version == pin.Version && request.Source == resolver.RepositoryName(pin.Source)
 			if locked && !pinned {
@@ -138,7 +156,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		}
 		needsRuntime := false
 		for _, request := range order {
-			if cache[request.ID].Package.Engine.ModLoader != "" {
+			if manifestOf(request.ID).Engine.ModLoader != "" {
 				needsRuntime = true
 			}
 		}
@@ -160,6 +178,19 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		}
 		var undecided blocked
 		for _, request := range order {
+			if dev, ok := devs[request.ID]; ok {
+				if findingsOnly {
+					s.printf("%s %s\n", request.ID, devMark(dev.path))
+					continue
+				}
+				pkg, err := s.installDev(p, effectiveTarget, dev)
+				if err != nil {
+					return fmt.Errorf("%s: %w; nothing was installed", request.ID, err)
+				}
+				result.packages = append(result.packages, pkg)
+				result.lock.Dev = append(result.lock.Dev, request.ID)
+				continue
+			}
 			release := cache[request.ID]
 			pkg := release.Package
 			pin, pinned := pins[request.ID]

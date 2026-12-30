@@ -12,6 +12,13 @@
       "type": "string",
       "minLength": 1
     },
+    "dev": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]*$"
+      }
+    },
     "target": {
       "type": "object",
       "additionalProperties": false,

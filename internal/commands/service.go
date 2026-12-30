@@ -18,6 +18,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
@@ -58,6 +59,9 @@ type profile struct {
 	target                               install.Target
 	// adopts is explained at Service.Root.
 	adopts bool
+	// dev keeps the packed working copies, so that one command packs each once
+	// and uses the same files throughout.
+	dev map[string][]release.DevPackage
 }
 
 func (s Service) paths(path string) (string, string, error) {
@@ -106,6 +110,10 @@ func (s Service) readProfile(path string, readLock bool) (profile, error) {
 	}
 	if readLock {
 		err = s.readLock(&p)
+	}
+	// A launcher installs only attested releases, whatever its files say.
+	if err == nil && p.adopts {
+		err = p.refuseDev("this installation takes only attested releases")
 	}
 	return p, err
 }

@@ -115,12 +115,24 @@ func ParseProject(data []byte) (Project, error) {
 	}
 	if len(project.Dependencies) > 0 && project.Source.Repository == "" {
 		for id, dep := range project.Dependencies {
-			if dep.Source == "" {
+			if dep.Source == "" && dep.Dev == "" {
 				return project, fmt.Errorf("dependencies.%s.source: source is required without default repository", id)
 			}
 		}
 	}
 	for id, dep := range project.Dependencies {
+		if dep.Dev != "" {
+			if dep.Version != "" || dep.Source != "" || dep.PackagePath != "" || dep.Asset != "" || dep.Commit != "" {
+				return project, fmt.Errorf("dependencies.%s: dev names a working copy, so version, source, package_path, asset and commit do not belong next to it", id)
+			}
+			if err := ValidateReplaces(dep.KeepReplaced); err != nil {
+				return project, fmt.Errorf("dependencies.%s.keep_replaced%w", id, err)
+			}
+			continue
+		}
+		if dep.Build != "" {
+			return project, fmt.Errorf("dependencies.%s.build: only next to dev", id)
+		}
 		if dep.Commit != "" && !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(dep.Commit) {
 			return project, fmt.Errorf("dependencies.%s.commit: full lowercase commit SHA required", id)
 		}

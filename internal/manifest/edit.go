@@ -563,7 +563,7 @@ func (e *editor) addTable(path []string, table map[string]any) error {
 }
 
 // Keys of a new table in the order the documentation writes them.
-var keyOrder = []string{"version", "commit", "asset", "source", "package_path", "keep_replaced", "features", "config", "security"}
+var keyOrder = []string{"dev", "build", "version", "commit", "asset", "source", "package_path", "keep_replaced", "features", "config", "security"}
 
 func sortedKeys(table map[string]any) []string {
 	rank := func(key string) int {
