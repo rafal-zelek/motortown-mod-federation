@@ -32,7 +32,8 @@ A release holds `release-manifest.sigstore.json`, a signed statement about the r
 
 - [Sigstore](https://www.sigstore.dev) issued its certificate, and it is in Sigstore's
   public log.
-- A GitHub-hosted runner made it.
+- A GitHub-hosted runner made it. The workflow signs only files that it checked on such a
+  runner.
 - The [release workflow](github-actions.md) of this repository made it, called by a
   release tag.
 - It was made for the repository you named.
