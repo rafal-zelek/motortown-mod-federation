@@ -39,7 +39,7 @@ type Sigstore struct {
 // Claims are the parts of a signing request that the policy looks at.
 type Claims struct {
 	Issuer, Workflow, WorkflowSHA, Runner string
-	Repository, RepositoryID              string
+	Repository, RepositoryID, OwnerID     string
 	Predicate                             string
 	Subjects                              []string // SHA-256 digests
 	NoLogEntry, NoCertificateLog          bool
@@ -225,6 +225,7 @@ func (s *Sigstore) leaf(c Claims, key *ecdsa.PrivateKey) []byte {
 		{certificate.OIDRunnerEnvironment, c.Runner},
 		{certificate.OIDSourceRepositoryURI, c.Repository},
 		{certificate.OIDSourceRepositoryIdentifier, c.RepositoryID},
+		{certificate.OIDSourceRepositoryOwnerIdentifier, c.OwnerID},
 	} {
 		value, err := asn1.MarshalWithParams(extension.value, "utf8")
 		if err != nil {
