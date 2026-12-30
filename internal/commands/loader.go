@@ -67,6 +67,11 @@ func (p *profile) gameTarget() (manifest.Target, error) {
 	return target, err
 }
 
+// ProgramError means that UE4SS cannot start in the game's program.
+type ProgramError struct{ error }
+
+func (e *ProgramError) Unwrap() error { return e.error }
+
 // checkProgram refuses runtime files that cannot start in the game's program.
 // Without that program there is nothing to check.
 func (p *profile) checkProgram(files map[string][]byte) error {
@@ -83,7 +88,10 @@ func (p *profile) checkProgram(files map[string][]byte) error {
 			signatures[script] = data
 		}
 	}
-	return program.Check(p.target.Root, signatures)
+	if err := program.Check(p.target.Root, signatures); err != nil {
+		return &ProgramError{err}
+	}
+	return nil
 }
 
 // checkInstalledProgram repeats checkProgram for the installed files, because a

@@ -476,12 +476,10 @@ func TestRuntimeIndexRetainsResolvedDependencyOrder(t *testing.T) {
 	if err := svc.resolveRuntime(t.Context(), &p, false, true, &result); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(result.runtimeArchive)
-	reader, err := zip.OpenReader(result.runtimeArchive)
+	reader, err := zip.NewReader(bytes.NewReader(result.runtimeData), int64(len(result.runtimeData)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Close()
 	file, err := reader.Open("mtmod/runtime-index.json")
 	if err != nil {
 		t.Fatal(err)
