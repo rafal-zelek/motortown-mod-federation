@@ -25,18 +25,18 @@ const usage = `Usage: mtpm <command> [options]
 
   init [--target client|dedicated]
                          the default is the program found in the folder
-  add <github-url@selector> [--feature name=bool] [--config key=value] [--allow fingerprint|no-scan]
+  add <github-url@selector> [--feature name=bool] [--config key=value] [--allow fingerprint|no-scan|unknown-build]
   add --dev <folder> [--build <folder>] [--feature name=bool] [--config key=value]
                          install your own working copy, which nobody verified;
                          needs [runtime] hot_reload = true. --build is the folder
                          with the finished files next to the recipe, default mod
   verify [--locked]
   plan [--locked]
-  install [--locked] [--allow fingerprint|no-scan]
+  install [--locked] [--allow fingerprint|no-scan|unknown-build]
                          --locked never writes the lock and needs no network
                          while the installation is already current
   update --check
-  update <package-id> --to <exact-version> [--allow fingerprint|no-scan]
+  update <package-id> --to <exact-version> [--allow fingerprint|no-scan|unknown-build]
   outdated
   remove <package-id>
   uninstall
@@ -94,7 +94,7 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 	var to, target, dev, build *string
 	var features, config, allow repeated
 	allowFlag := func() {
-		flags.Var(&allow, "allow", "accept a scan result by its fingerprint, or no-scan")
+		flags.Var(&allow, "allow", "accept a scan result by its fingerprint, no-scan, or unknown-build")
 		flags.Var(&allow, "accept-finding", "older name of --allow")
 	}
 	switch command {
@@ -135,7 +135,7 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 				return errors.New("add takes a GitHub address or --dev <folder>, not both")
 			}
 			if len(allow) > 0 {
-				return errors.New("--allow accepts a scan result of a release; a DEV mod has none")
+				return errors.New("--allow records a decision about a release; a DEV mod has none")
 			}
 			break
 		}

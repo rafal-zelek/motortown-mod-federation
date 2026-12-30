@@ -100,6 +100,13 @@ func (s Service) current(p *profile, index ownership.Index, state targetState) (
 	if !matchesLock(p.target.Root, p.lock, index) {
 		return false, nil
 	}
+	if s.Strict || p.project.Install.StrictCompatibility {
+		// A game update can turn a tested client into an untested one.
+		target, err := p.gameTarget()
+		if err != nil || slices.ContainsFunc(p.lock.Packages, func(pin manifest.LockedPackage) bool { return pin.ClientEXESHA256 != target.ClientEXESHA256 }) {
+			return false, nil
+		}
+	}
 	drift, err := ownership.Drift(p.target.Root, index)
 	if err != nil {
 		return false, nil

@@ -110,6 +110,13 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           }
+        },
+        "allow_unknown_build": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}:[a-f0-9]{64}$"
+          }
         }
       }
     },
@@ -180,6 +187,13 @@
                 "items": {
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "allow_unknown_build": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}:[a-f0-9]{64}$"
                 }
               }
             }

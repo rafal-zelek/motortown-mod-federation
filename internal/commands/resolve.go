@@ -24,7 +24,7 @@ type resolution struct {
 	packages        []install.Package
 	restartFeatures map[string][]string
 	runtimeData     []byte
-	// decisions describes the scan results this command records as accepted.
+	// decisions describes what this command records as accepted.
 	decisions []string
 	// origins says who attested the releases that the lock did not hold yet.
 	origins []string
@@ -202,7 +202,13 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			}
 			rating := compatibility.Evaluate(pkg, effectiveTarget)
 			s.printf("%s@%s compatibility %s: %s\n", pkg.ID, pkg.Version, rating.Status, rating.Reason)
-			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {
+			strict := s.Strict || p.project.Install.StrictCompatibility
+			acceptedBuild := ""
+			if rating.UntestedEXE != "" && !findingsOnly {
+				var build verdict
+				acceptedBuild, build = s.reviewBuild(p.project.Security, p.project.Dependencies[pkg.ID].Security, strict, pkg.ID+"@"+pkg.Version, release.Artifact.ArchiveSHA256, rating)
+				undecided.add(build)
+			} else if err := rating.Check(strict); err != nil && !findingsOnly {
 				return fmt.Errorf("%s: %w", pkg.ID, err)
 			}
 			// keep_replaced comes from the profile; lockDisagreement holds the
@@ -281,6 +287,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				}
 				if len(scan.newFindings) > 0 || scan.newUnscanned {
 					result.decisions = append(result.decisions, fmt.Sprintf("%s@%s, sha256 %s", pkg.ID, pkg.Version, release.Artifact.ArchiveSHA256))
+				}
+				if acceptedBuild != "" {
+					result.decisions = append(result.decisions, fmt.Sprintf("%s@%s, sha256 %s, not tested with client EXE %s", pkg.ID, pkg.Version, release.Artifact.ArchiveSHA256, rating.UntestedEXE))
+					policy.AllowUnknownBuild = append(policy.AllowUnknownBuild, acceptedBuild)
 				}
 				policy.AcknowledgeFindings = append(policy.AcknowledgeFindings, scan.newFindings...)
 				if scan.newUnscanned {

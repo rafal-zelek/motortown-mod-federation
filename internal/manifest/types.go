@@ -47,6 +47,9 @@ type SecurityPolicy struct {
 	AcknowledgeFindings []string `toml:"acknowledge_findings,omitempty"`
 	// AllowUnscanned lists the SHA-256 of packages accepted without a scan.
 	AllowUnscanned []string `toml:"allow_unscanned,omitempty"`
+	// AllowUnknownBuild lists packages accepted for a client EXE that they were
+	// not tested with, as "<package SHA-256>:<EXE SHA-256>".
+	AllowUnknownBuild []string `toml:"allow_unknown_build,omitempty"`
 }
 type Dependency struct {
 	// Dev is an author's working copy, instead of a release: the folder of its

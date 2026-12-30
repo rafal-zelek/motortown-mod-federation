@@ -45,7 +45,7 @@ type Service struct {
 	Root   string
 	Strict bool
 	Output io.Writer
-	// Allow accepts scan results: finding fingerprints, or NoScan. What it
+	// Allow accepts finding fingerprints, NoScan and UnknownBuild. What it
 	// accepts is recorded in the profile for the exact package.
 	Allow []string
 }
