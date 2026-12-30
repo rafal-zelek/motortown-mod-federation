@@ -1,4 +1,4 @@
-/** State and actions of the Mods screens, shared by the home row, the screens and the dialogs. */
+/** State and actions of the Mods screens, shared by the screens and the dialogs. */
 import { computed, reactive } from "vue";
 import {
   ApiError,
@@ -17,8 +17,6 @@ import {
 import { isLive, needsConsent } from "./flow";
 import { translate, type Key, type Lang, type Params } from "./i18n";
 import { parseRepoLink } from "./repo-link";
-
-const companionRepo = "rafal-zelek/motortown-companion";
 
 export type Dialog =
   | { type: "notice"; next?: OperationRequest }
@@ -44,10 +42,15 @@ export type Dialog =
 export function createModsStore(
   api: ModsApi,
   lang: Lang,
-  { pollMs = 300 } = {},
+  {
+    app = "Mod Federation",
+    home = "",
+    repositories = [] as string[],
+    pollMs = 300,
+  } = {},
 ) {
   const state = reactive({
-    screen: "home" as "home" | "mods" | "page",
+    screen: "mods" as "mods" | "page",
     overview: null as Overview | null,
     loadError: false,
     checking: false,
@@ -59,7 +62,8 @@ export function createModsStore(
     /** Repository that was just added, for the highlight. */
     fresh: "",
   });
-  const t = (key: Key, params?: Params) => translate(lang, key, params);
+  const t = (key: Key, params?: Params) =>
+    translate(lang, key, { app, ...params });
 
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -124,9 +128,6 @@ export function createModsStore(
     }
   }
 
-  function openHome() {
-    state.screen = "home";
-  }
   function openMods() {
     state.screen = "mods";
     state.pageId = "";
@@ -217,7 +218,7 @@ export function createModsStore(
     try {
       const op = await api.startOperation(request);
       if (state.dialog !== dialog) {
-        // Closed before the launcher answered.
+        // Closed before the program answered.
         await api.answerOperation(op.id, { answer: "cancel" });
         return;
       }
@@ -351,13 +352,14 @@ export function createModsStore(
       else fail();
     }
   }
+  /** Brings back the repositories that a new installation has. */
   async function restore() {
     try {
-      const { repo, name } = await api.addRepository(
-        "github.com/" + companionRepo,
-      );
+      let last = { repo: "", name: "" };
+      for (const repo of repositories)
+        last = await api.addRepository("github.com/" + repo);
       await refresh();
-      added(repo, name);
+      added(last.repo, last.name);
     } catch (error) {
       toast(
         error instanceof ApiError && error.code === "offline"
@@ -385,13 +387,15 @@ export function createModsStore(
   return {
     api,
     lang,
+    /** Where Back leads from the list, or empty. */
+    home,
+    canRestore: repositories.length > 0,
     t,
     state,
     allMods,
     find,
     toast,
     refresh,
-    openHome,
     openMods,
     openPage,
     check,

@@ -3,7 +3,6 @@ import { nextTick, onMounted, ref, watch } from "vue";
 import ModList from "./ModList.vue";
 import ModPage from "./ModPage.vue";
 import type { ModsStore } from "./store";
-import "./mods.css";
 const props = defineProps<{ store: ModsStore }>();
 const el = ref<HTMLElement>();
 async function arrive() {

@@ -1,40 +1,7 @@
 // The prototype's dictionary (the UX specification's string table), then the
-// launcher's own texts for states the prototype does not draw.
-// Plural entries are keyed by Intl.PluralRules category.
+// texts for states that the prototype does not draw. {app} is the program that
+// shows the page.
 export const strings = {
-  "home.mods": { en: "Mods", pl: "Mody" },
-  "home.open": { en: "Open mods", pl: "Otwórz mody" },
-  "home.gpsMissing": {
-    en: "Install GPS Integration to send destinations from Companion to the in-game GPS.",
-    pl: "Zainstaluj GPS Integration, aby wysyłać cele z Companion do GPS w grze.",
-  },
-  "home.updates": {
-    en: { one: "{n} update available", other: "{n} updates available" },
-    pl: {
-      one: "{n} aktualizacja",
-      few: "{n} aktualizacje",
-      many: "{n} aktualizacji",
-      other: "{n} aktualizacji",
-    },
-  },
-  "home.installed": {
-    en: { one: "{n} mod installed", other: "{n} mods installed" },
-    pl: {
-      one: "{n} zainstalowany mod",
-      few: "{n} zainstalowane mody",
-      many: "{n} zainstalowanych modów",
-      other: "{n} zainstalowanych modów",
-    },
-  },
-  "home.none": { en: "No mods installed", pl: "Brak zainstalowanych modów" },
-  "home.updateHint": {
-    en: "Nothing updates by itself. You choose when.",
-    pl: "Nic nie aktualizuje się samo. Ty decydujesz kiedy.",
-  },
-  "home.broken": {
-    en: "An install didn’t finish. Repair it before you start the game.",
-    pl: "Instalacja nie została dokończona. Napraw ją, zanim uruchomisz grę.",
-  },
   "mods.title": { en: "Mods", pl: "Mody" },
   "mods.back": { en: "Back", pl: "Wstecz" },
   "mods.add": { en: "Add repository", pl: "Dodaj repozytorium" },
@@ -58,8 +25,8 @@ export const strings = {
     pl: "Autorzy udostępniają mody na GitHubie. Wklej link, aby zobaczyć, co oferują. Nic się nie zainstaluje, dopóki nie klikniesz Zainstaluj.",
   },
   "mods.empty.restore": {
-    en: "Bring back Companion’s own mods",
-    pl: "Przywróć mody Companion",
+    en: "Bring back {app}’s own mods",
+    pl: "Przywróć mody {app}",
   },
   "mods.more.h": {
     en: "Got a link from a mod author?",
@@ -75,8 +42,8 @@ export const strings = {
     pl: "Zainstalowane, repozytorium usunięte",
   },
   "mods.orphan.note": {
-    en: "Companion no longer checks for new versions of these mods.",
-    pl: "Companion nie sprawdza już nowych wersji tych modów.",
+    en: "{app} no longer checks for new versions of these mods.",
+    pl: "{app} nie sprawdza już nowych wersji tych modów.",
   },
   "mods.broken": {
     en: "The last install didn’t finish.",
@@ -162,8 +129,8 @@ export const strings = {
     pl: "W {repo} jest katalog modów, ale zawiera błąd. Może go poprawić tylko autor.",
   },
   "add.e.newer": {
-    en: "The mod catalog in {repo} needs a newer Companion. Update Companion and try again.",
-    pl: "Katalog modów w {repo} wymaga nowszego Companion. Zaktualizuj Companion i spróbuj ponownie.",
+    en: "The mod catalog in {repo} needs a newer {app}. Update {app} and try again.",
+    pl: "Katalog modów w {repo} wymaga nowszego {app}. Zaktualizuj {app} i spróbuj ponownie.",
   },
   "add.e.dup": {
     en: "You’ve already added this repository.",
@@ -205,8 +172,8 @@ export const strings = {
     pl: "Co może zrobić na Twoim komputerze",
   },
   "pg.rights.full": {
-    en: "It runs inside the game and can do anything the game can do. Companion can’t limit it.",
-    pl: "Działa wewnątrz gry i może wszystko to, co sama gra. Companion nie może go ograniczyć.",
+    en: "It runs inside the game and can do anything the game can do. {app} can’t limit it.",
+    pl: "Działa wewnątrz gry i może wszystko to, co sama gra. {app} nie może go ograniczyć.",
   },
   "pg.rights.native": {
     en: "It includes a program library (DLL), not only scripts.",
@@ -217,8 +184,8 @@ export const strings = {
     pl: "Zawiera tylko skrypty, bez biblioteki programu (DLL).",
   },
   "pg.rights.loader": {
-    en: "It uses UE4SS, a mod loader. Companion installs it with your first mod and removes it with the last one.",
-    pl: "Korzysta z UE4SS, programu wczytującego mody. Companion instaluje go z pierwszym modem i usuwa z ostatnim.",
+    en: "It uses UE4SS, a mod loader. {app} installs it with your first mod and removes it with the last one.",
+    pl: "Korzysta z UE4SS, programu wczytującego mody. {app} instaluje go z pierwszym modem i usuwa z ostatnim.",
   },
   "tr.title": { en: "Where it comes from", pl: "Skąd pochodzi" },
   "tr.att.ok": {
@@ -234,8 +201,8 @@ export const strings = {
     pl: "GitHub nie potwierdza, skąd pochodzi ten plik",
   },
   "tr.att.bad.p": {
-    en: "Companion won’t install it.",
-    pl: "Companion go nie zainstaluje.",
+    en: "{app} won’t install it.",
+    pl: "{app} go nie zainstaluje.",
   },
   "tr.vt.clean": {
     en: "VirusTotal: 0 of {m} scanners flag it",
@@ -304,8 +271,8 @@ export const strings = {
   "fl.s.remove": { en: "Remove files", pl: "Usuwanie plików" },
   "fl.s.repair": { en: "Restore files", pl: "Przywracanie plików" },
   "fl.wait": {
-    en: "Keep Companion open. This takes a few seconds.",
-    pl: "Nie zamykaj Companion. To potrwa kilka sekund.",
+    en: "Keep {app} open. This takes a few seconds.",
+    pl: "Nie zamykaj {app}. To potrwa kilka sekund.",
   },
   "fl.pct": { en: "{a} of {b} MB", pl: "{a} z {b} MB" },
   "fl.ok.install": {
@@ -357,8 +324,8 @@ export const strings = {
     pl: "Gra ma już inny program wczytujący mody",
   },
   "bl.loader.p": {
-    en: "These files in the game folder weren’t installed by Companion, so we won’t touch them. Move them out of the game folder, then check again. Mods that use them will stop working.",
-    pl: "Tych plików w folderze gry nie zainstalował Companion, więc ich nie ruszymy. Przenieś je poza folder gry i sprawdź ponownie. Mody, które z nich korzystają, przestaną działać.",
+    en: "These files in the game folder weren’t installed by {app}, so we won’t touch them. Move them out of the game folder, then check again. Mods that use them will stop working.",
+    pl: "Tych plików w folderze gry nie zainstalował {app}, więc ich nie ruszymy. Przenieś je poza folder gry i sprawdź ponownie. Mody, które z nich korzystają, przestaną działać.",
   },
   "bl.offline.h": { en: "No internet connection", pl: "Brak internetu" },
   "bl.offline.p": {
@@ -410,8 +377,8 @@ export const strings = {
     pl: "Nie wiemy, kto opublikował ten plik",
   },
   "bl.attMissing.p": {
-    en: "The release has no confirmation from GitHub. Companion doesn’t install such files, and you can’t skip this check. The author needs to publish the mod again with the Mod Federation release workflow.",
-    pl: "Tego wydania nie potwierdza GitHub. Companion nie instaluje takich plików i nie da się tego pominąć. Autor musi opublikować mod ponownie przez workflow Mod Federation.",
+    en: "The release has no confirmation from GitHub. {app} doesn’t install such files, and you can’t skip this check. The author needs to publish the mod again with the Mod Federation release workflow.",
+    pl: "Tego wydania nie potwierdza GitHub. {app} nie instaluje takich plików i nie da się tego pominąć. Autor musi opublikować mod ponownie przez workflow Mod Federation.",
   },
   "bl.attInvalid.h": {
     en: "This isn’t the file the repository published",
@@ -434,16 +401,16 @@ export const strings = {
     pl: "To wydanie zostało podmienione",
   },
   "bl.replaced.p": {
-    en: "The author published different files under the same version {v}. Companion won’t install them. Please tell the author.",
-    pl: "Autor opublikował inne pliki pod tą samą wersją {v}. Companion ich nie zainstaluje. Daj znać autorowi.",
+    en: "The author published different files under the same version {v}. {app} won’t install them. Please tell the author.",
+    pl: "Autor opublikował inne pliki pod tą samą wersją {v}. {app} ich nie zainstaluje. Daj znać autorowi.",
   },
   "bl.interrupted.h": {
     en: "The install didn’t finish",
     pl: "Instalacja nie została dokończona",
   },
   "bl.interrupted.p": {
-    en: "Companion or the PC was closed in the middle. {name} may be missing files, so repair it before you start the game.",
-    pl: "Companion albo komputer został wyłączony w trakcie. {name} może nie mieć wszystkich plików, więc napraw go, zanim uruchomisz grę.",
+    en: "{app} or the PC was closed in the middle. {name} may be missing files, so repair it before you start the game.",
+    pl: "{app} albo komputer został wyłączony w trakcie. {name} może nie mieć wszystkich plików, więc napraw go, zanim uruchomisz grę.",
   },
   "bl.keep": {
     en: "Your version {v} stays as it is.",
@@ -472,24 +439,6 @@ export const strings = {
     en: "{name} removed from the list.",
     pl: "Usunięto {name} z listy.",
   },
-  "home.gameChanged": {
-    en: "{name} was installed before the last game update. If the game misbehaves, remove it or wait for an update.",
-    pl: "Mod {name} zainstalowano przed ostatnią aktualizacją gry. Jeśli gra działa źle, usuń go albo poczekaj na aktualizację.",
-  },
-  "home.gameChangedMany": {
-    en: {
-      one: "{n} mod was installed before the last game update. If the game misbehaves, remove it or wait for an update.",
-      other:
-        "{n} mods were installed before the last game update. If the game misbehaves, remove them or wait for updates.",
-    },
-    pl: {
-      one: "{n} mod zainstalowano przed ostatnią aktualizacją gry. Jeśli gra działa źle, usuń go albo poczekaj na aktualizację.",
-      few: "{n} mody zainstalowano przed ostatnią aktualizacją gry. Jeśli gra działa źle, usuń je albo poczekaj na aktualizacje.",
-      many: "{n} modów zainstalowano przed ostatnią aktualizacją gry. Jeśli gra działa źle, usuń je albo poczekaj na aktualizacje.",
-      other:
-        "{n} modów zainstalowano przed ostatnią aktualizacją gry. Jeśli gra działa źle, usuń je albo poczekaj na aktualizacje.",
-    },
-  },
   "bl.vt.more": { en: "and {n} more", pl: "i jeszcze {n}" },
   "fl.now.check": { en: "Checking your game…", pl: "Sprawdzam grę…" },
   "fl.now.download": { en: "Downloading the file…", pl: "Pobieram plik…" },
@@ -512,7 +461,7 @@ export const strings = {
     pl: "Te pliki zostały zmienione",
   },
   "bl.changed.p": {
-    en: "Companion won’t overwrite files that were changed after installing. Move them out of the game folder, then try again.",
-    pl: "Companion nie nadpisze plików zmienionych po instalacji. Przenieś je poza folder gry i spróbuj ponownie.",
+    en: "{app} won’t overwrite files that were changed after installing. Move them out of the game folder, then try again.",
+    pl: "{app} nie nadpisze plików zmienionych po instalacji. Przenieś je poza folder gry i spróbuj ponownie.",
   },
 } as const;

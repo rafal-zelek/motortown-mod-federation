@@ -31,6 +31,7 @@ async function restore() {
   await nextTick();
   if (document.activeElement === document.body) title.value?.focus();
 }
+const leave = () => location.assign(props.store.home);
 const checking = computed(
   () => props.store.state.checking || !!overview.value?.checking,
 );
@@ -38,7 +39,7 @@ const checking = computed(
 <template>
   <main class="wide">
     <header>
-      <button type="button" data-k="back" @click="store.openHome()">
+      <button v-if="store.home" type="button" data-k="back" @click="leave">
         <ArrowLeft aria-hidden="true" />{{ store.t("mods.back") }}
       </button>
       <h1 ref="title" tabindex="-1" data-k="title">
@@ -140,7 +141,13 @@ const checking = computed(
         >
           <Plus aria-hidden="true" />{{ store.t("mods.add") }}
         </button>
-        <button type="button" class="link" data-k="restore" @click="restore">
+        <button
+          v-if="store.canRestore"
+          type="button"
+          class="link"
+          data-k="restore"
+          @click="restore"
+        >
           {{ store.t("mods.empty.restore") }}
         </button>
       </section>

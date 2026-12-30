@@ -98,6 +98,6 @@ export function blockerTextKeys(b: Blocker): [Key, Key] {
 export const needsConsent = (kind: BlockerKind) =>
   kind === "flagged" || kind === "unscanned";
 
-/** Should the window keep asking the launcher what is going on? */
+/** Should the window keep asking the program what is going on? */
 export const isLive = (op: Operation) =>
   op.state === "running" || op.blocker?.kind === "gameRunning";

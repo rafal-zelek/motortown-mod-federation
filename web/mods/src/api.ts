@@ -1,6 +1,6 @@
 /**
- * The launcher's "Mods" HTTP API. The contract is described in docs/mods-api.md;
- * the Go side implements it, the mock in ./mock stands in until then.
+ * The HTTP API of the Go package modsui, which docs/mods-api.md describes. The
+ * mock in ./mock stands in for it.
  */
 
 /** Catalog text: `en` is the author's base text, `pl` the translation if any. */
@@ -28,7 +28,7 @@ export type ModSummary = {
   repo: string;
   name: string;
   summary: Localized;
-  /** Image path served by the launcher, or null for the default icon. */
+  /** Image path served by the API, or null for the default icon. */
   icon: string | null;
   cover: string | null;
   state: ModState;
@@ -59,8 +59,6 @@ export type Overview = {
   checking: boolean;
   offline: boolean;
   noticeAccepted: boolean;
-  /** The mod that puts Companion's route on the in-game GPS. */
-  gpsModId: string;
   /** An operation that is still open, so a reloaded window can show it again. */
   operationId: string | null;
 };
@@ -186,7 +184,7 @@ export class ApiError extends Error {
 
 export interface ModsApi {
   overview(): Promise<Overview>;
-  /** `force: false` lets the launcher skip a check made within the last hour. */
+  /** `force: false` skips a check made within the last hour. */
   check(force: boolean): Promise<Overview>;
   addRepository(
     url: string,
@@ -208,25 +206,10 @@ export interface ModsApi {
 }
 
 export type ApiConfig = {
-  /**
-   * Origin of the loopback-only listener that serves /api/mods, e.g.
-   * "http://127.0.0.1:41234". Empty means the page's own origin (dev proxy).
-   */
+  /** The folder that the page is served from, without the last slash. */
   baseUrl: string;
-  /** The launcher token, sent as X-Launcher. */
   token: string;
 };
-
-/**
- * The launcher injects the address as `window.mtModsApi` or `?modsApi=`.
- * Only a loopback address is taken, so the token can't be sent elsewhere.
- */
-export function modsBaseUrl(search: string, injected?: string): string {
-  const value = injected ?? new URLSearchParams(search).get("modsApi") ?? "";
-  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(value)
-    ? value
-    : "";
-}
 
 export function httpApi(
   { baseUrl, token }: ApiConfig,
@@ -237,7 +220,7 @@ export function httpApi(
     const response = await request(baseUrl + "/api/mods" + path, {
       ...init,
       headers: {
-        "X-Launcher": token,
+        "X-Mods-Token": token,
         ...(init.method === "POST"
           ? { "Content-Type": "application/json" }
           : {}),

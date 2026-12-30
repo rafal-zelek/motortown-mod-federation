@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Dialogs and the toast, over the launcher home and the Mods screens alike. */
+/** Dialogs and the toast, over the screens. */
 import {
   computed,
   nextTick,
@@ -14,7 +14,6 @@ import DialogFrame from "./DialogFrame.vue";
 import OperationDialog from "./OperationDialog.vue";
 import type { ModsStore } from "./store";
 import ZoomDialog from "./ZoomDialog.vue";
-import "./mods.css";
 const props = defineProps<{ store: ModsStore }>();
 const dialog = computed(() => props.store.state.dialog);
 const installed = computed(() =>
@@ -56,7 +55,7 @@ watch(
     await nextTick();
     if (type) return focusDialog();
     if (!previous) return;
-    // The launcher is the parent of the layer: look for the opener there.
+    // The page is the parent of the layer: look for the opener there.
     const app = root.value?.parentElement ?? document.body;
     (
       find(app, opener) ??

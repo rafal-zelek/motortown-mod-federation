@@ -44,7 +44,7 @@ export type MockState = {
   offline: boolean;
   loader: boolean;
   noticeAccepted: boolean;
-  /** The launcher hasn't answered yet: the list shows its skeleton. */
+  /** The program hasn't answered yet: the list shows its skeleton. */
   loading: boolean;
   /** Keeps "Looking for mods in…" on screen. */
   slowAdd: boolean;
@@ -208,7 +208,6 @@ export function createMockApi(
       checking: false,
       offline: s.offline,
       noticeAccepted: s.noticeAccepted,
-      gpsModId: idOf("gps"),
       operationId: null,
     };
   }
@@ -510,7 +509,7 @@ export function createMockApi(
   return Object.assign(api, {
     state: s,
     idOf,
-    /** Where the mock says what a real launcher would do outside the window. */
+    /** Where the mock says what the real program would do outside the window. */
     onNote(listener: (text: string) => void) {
       note = listener;
     },

@@ -3,17 +3,13 @@ import { test } from "node:test";
 import { ago, detectLang, translate } from "./i18n.ts";
 import { strings } from "./strings.ts";
 
-test("plural forms in both languages", () => {
-  const installed = (lang: "en" | "pl", n: number) =>
-    translate(lang, "home.installed", { n });
-  assert.equal(installed("en", 1), "1 mod installed");
-  assert.equal(installed("en", 2), "2 mods installed");
-  assert.equal(installed("pl", 1), "1 zainstalowany mod");
-  assert.equal(installed("pl", 3), "3 zainstalowane mody");
-  assert.equal(installed("pl", 5), "5 zainstalowanych modów");
-  assert.equal(installed("pl", 12), "12 zainstalowanych modów");
-  assert.equal(installed("pl", 22), "22 zainstalowane mody");
-  assert.equal(translate("pl", "home.updates", { n: 1 }), "1 aktualizacja");
+test("texts name the program and the numbers", () => {
+  const params = { app: "Companion", n: 2 };
+  assert.equal(
+    translate("en", "tr.att.bad.p", params),
+    "Companion won’t install it.",
+  );
+  assert.equal(translate("pl", "bl.vt.more", params), "i jeszcze 2");
 });
 
 test("Polish only when it is the first browser language", () => {

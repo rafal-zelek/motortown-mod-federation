@@ -49,10 +49,6 @@ const adding = (url: string, state: Partial<MockState> = {}): Scenario => ({
 });
 
 export const scenarios = {
-  // Launcher home
-  homeUpdate: { state: mixed },
-  homeNew: { state: { noticeAccepted: false } },
-  homeBroken: { state: { inst: { gps: "1.2.0" }, broken: { gps: true } } },
   // Mods list
   mixed: { state: mixed, open: list },
   first: { state: { noticeAccepted: false }, open: list },
@@ -84,20 +80,10 @@ export const scenarios = {
     state: { ...mixed, gameChanged: { dimmer: true } },
     open: list,
   },
-  homeGameChanged: {
-    state: {
-      repos: both,
-      inst: { gps: "1.2.0", dimmer: "1.4.0" },
-      gameChanged: { dimmer: true },
-    },
-  },
   loading: { state: { repos: both, loading: true }, open: list },
   stress: {
     state: { repos: [haul, companion], inst: { eight: "3.0.0" } },
     open: list,
-  },
-  homeGameChangedMany: {
-    state: { ...mixed, gameChanged: { gps: true, dimmer: true } },
   },
   // Add repository
   addOpen: adding(""),
@@ -268,8 +254,7 @@ export const scenarios = {
 export type ScenarioName = keyof typeof scenarios;
 
 export function scenarioMock(name: string, options?: { speed?: number }) {
-  const scenario: Scenario =
-    scenarios[name as ScenarioName] ?? scenarios.homeUpdate;
+  const scenario: Scenario = scenarios[name as ScenarioName] ?? scenarios.mixed;
   const mock = createMockApi(structuredClone(scenario.state ?? {}), options);
   return {
     mock,

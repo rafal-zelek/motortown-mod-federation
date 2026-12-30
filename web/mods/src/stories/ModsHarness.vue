@@ -1,7 +1,7 @@
 <script setup lang="ts">
-/** The whole launcher at its window size, on the mock API, in one scenario. */
+/** The page at the size of a launcher window, on the mock API, in one scenario. */
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import Launcher from "../../Launcher.vue";
+import App from "../App.vue";
 import type { Lang } from "../i18n";
 import { scenarioMock, type ScenarioName } from "../mock/scenarios";
 import { createModsStore } from "../store";
@@ -16,7 +16,11 @@ const props = withDefaults(
   { lang: "en", width: 468, height: 655 },
 );
 const { mock, play } = scenarioMock(props.scenario, { speed: 0.3 });
-const store = createModsStore(mock, props.lang);
+const store = createModsStore(mock, props.lang, {
+  app: "Companion",
+  home: "#",
+  repositories: ["rafal-zelek/motortown-companion"],
+});
 const gameRunning = ref(mock.state.game);
 onMounted(() => play(store));
 onBeforeUnmount(() => store.dispose());
@@ -35,7 +39,7 @@ onBeforeUnmount(() => store.dispose());
     :style="{ width: width + 'px', height: height + 'px' }"
   >
     <div class="mt-scroll">
-      <Launcher :mods="store" />
+      <App :store="store" />
     </div>
   </div>
 </template>
@@ -49,20 +53,11 @@ body {
   transform: translateZ(0);
   overflow: clip;
   max-width: 100%;
-  background: #f1f4fb;
-  border: 1px solid #dfe4f0;
+  background: var(--mods-page);
+  border: 1px solid var(--mods-border);
 }
 .mt-scroll {
   height: 100%;
   overflow: auto;
-}
-/* Storybook loads the map's page styles for its other stories; the launcher doesn't. */
-.mt-window :is(header, footer, nav) {
-  position: static;
-  width: auto;
-  padding: 0;
-  background: none;
-  border-radius: 0;
-  box-shadow: none;
 }
 </style>

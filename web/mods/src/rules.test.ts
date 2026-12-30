@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { httpApi, modsBaseUrl } from "./api.ts";
-import { contentSecurityPolicy } from "./csp.ts";
+import { httpApi } from "./api.ts";
 import { blockerButtons, blockerTextKeys } from "./flow.ts";
 import { ownHomepage } from "./homepage.ts";
+import { openRequest, parseFragment } from "./request.ts";
+import type { ModsStore } from "./store.ts";
 
 test("the blockers table: buttons, the highlighted one last", () => {
   const table = {
@@ -71,27 +72,10 @@ test("a homepage only under the same owner on github.com", () => {
     assert.equal(ownHomepage(url, repo), "", String(url));
 });
 
-test("the API address can only be on this computer", () => {
-  assert.equal(
-    modsBaseUrl("?modsApi=http://127.0.0.1:4100"),
-    "http://127.0.0.1:4100",
-  );
-  assert.equal(modsBaseUrl("", "http://[::1]:4100"), "http://[::1]:4100");
-  assert.equal(modsBaseUrl(""), "");
-  for (const value of [
-    "https://evil.test",
-    "http://127.0.0.1.evil.test",
-    "http://127.0.0.1:1@evil.test",
-    "http://192.168.1.5:80",
-    "//evil.test",
-  ])
-    assert.equal(modsBaseUrl("", value), "", value);
-});
-
-test("requests carry the token and go to the given listener", async () => {
+test("requests carry the token and go to the folder of the page", async () => {
   const seen: [string, RequestInit][] = [];
   const api = httpApi(
-    { baseUrl: "http://127.0.0.1:4100", token: "secret" },
+    { baseUrl: "http://127.0.0.1:4100/mods", token: "secret" },
     async (url, init) => {
       seen.push([String(url), init!]);
       return new Response(JSON.stringify({ error: "notFound" }), {
@@ -103,9 +87,9 @@ test("requests carry the token and go to the given listener", async () => {
     code: "notFound",
     status: 422,
   });
-  assert.equal(seen[0][0], "http://127.0.0.1:4100/api/mods/repos");
+  assert.equal(seen[0][0], "http://127.0.0.1:4100/mods/api/mods/repos");
   assert.deepEqual(seen[0][1].headers, {
-    "X-Launcher": "secret",
+    "X-Mods-Token": "secret",
     "Content-Type": "application/json",
   });
   // An image path must not be able to take the token anywhere else.
@@ -115,12 +99,36 @@ test("requests carry the token and go to the given listener", async () => {
   assert.equal(seen.length, 1);
 });
 
-test("the policy lets the page reach only itself and the mods listener", () => {
-  const policy = contentSecurityPolicy("http://127.0.0.1:4100");
-  assert.match(policy, /default-src 'self'/);
-  assert.match(policy, /connect-src 'self' http:\/\/127\.0\.0\.1:4100(;|$)/);
-  assert.match(policy, /img-src 'self' data:(;|$)/);
-  assert.doesNotMatch(policy, /unsafe-eval|script-src[^;]*unsafe-inline/);
+test("the address holds the token and what a link asks for", () => {
+  assert.deepEqual(parseFragment("#abc"), { token: "abc" });
+  assert.deepEqual(parseFragment("#abc&install=rafal.gps"), {
+    token: "abc",
+    request: { action: "install", id: "rafal.gps" },
+  });
+  assert.deepEqual(parseFragment("#abc&repair=Motor%20Town").request, {
+    action: "repair",
+    id: "Motor Town",
+  });
+  for (const rest of ["&remove=x", "&install=", "&install", "&%zz=%zz", "&"])
+    assert.deepEqual(parseFragment("#abc" + rest), { token: "abc" }, rest);
+});
+
+test("a link acts like a click, and never over an open operation", () => {
+  const calls: string[] = [];
+  const store = (operationId: string | null) =>
+    ({
+      state: { dialog: null, overview: { operationId } },
+      find: (id: string) => (id === "a.b" ? { id } : undefined),
+      openPage: (id: string) => calls.push("page " + id),
+      run: (action: string, id: string) => calls.push(action + " " + id),
+    }) as unknown as ModsStore;
+  openRequest(store(null));
+  openRequest(store(null), { action: "install", id: "un.known" });
+  openRequest(store("7"), { action: "install", id: "a.b" });
+  assert.deepEqual(calls, []);
+  openRequest(store(null), { action: "install", id: "a.b" });
+  openRequest(store(null), { action: "mod", id: "a.b" });
+  assert.deepEqual(calls, ["install a.b", "page a.b"]);
 });
 
 test("no screen builds HTML from strings", async () => {
