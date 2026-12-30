@@ -20,7 +20,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
 )
 
-const usage = "usage: mtmod <init|validate|pack|bundle|publish|release|compatibility|reload>"
+const usage = "usage: mtmod <init|validate|pack|bundle|publish|release|catalog|compatibility|reload>"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -48,6 +48,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		return publishCommand(ctx, args, out, stderr)
 	case "release":
 		return releaseCommand(ctx, args, out, stderr)
+	case "catalog":
+		return catalogCommand(args, out, stderr)
 	case "reload":
 		return reloadCommand(ctx, args, out, stderr)
 	case "compatibility":

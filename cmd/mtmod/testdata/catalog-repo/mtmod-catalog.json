@@ -1,0 +1,41 @@
+{
+  "catalog": 1,
+  "name": "Night Shift Mods",
+  "homepage": "https://github.com/example-garage/motortown-mods",
+  "mods": [
+    {
+      "id": "example.dash-dimmer",
+      "target": "client",
+      "name": "Dash Dimmer",
+      "summary": "Dims the dashboard lights when it gets dark.",
+      "icon": "art/dash.png",
+      "screenshots": [
+        {
+          "file": "art/night.jpg",
+          "caption": "With Dash Dimmer"
+        }
+      ],
+      "release": {
+        "version": "1.4.0",
+        "tag": "v1.4.0",
+        "asset": "mtmod-federation.zip"
+      },
+      "testedBuilds": [
+        "0.7.20-B1171",
+        "0.7.21-B1194"
+      ],
+      "changelog": "CHANGELOG.md"
+    },
+    {
+      "id": "example.cargo-checklist",
+      "target": "client",
+      "name": "Cargo Checklist",
+      "summary": "Shows what you're carrying and where it goes.",
+      "release": {
+        "version": "1.4.0",
+        "tag": "v1.4.0",
+        "asset": "mtmod-federation.zip"
+      }
+    }
+  ]
+}

@@ -28,6 +28,7 @@ func creatorSchema(filename string) (string, error) {
 	var header struct {
 		Schema string
 		Mod    map[string]any `toml:"mod"`
+		Mods   any            `toml:"mods"`
 	}
 	raw, err := os.ReadFile(filename)
 	if err != nil {
@@ -36,7 +37,7 @@ func creatorSchema(filename string) (string, error) {
 	if err := toml.Unmarshal(raw, &header); err != nil {
 		return "", err
 	}
-	if header.Mod != nil {
+	if header.Mod != nil || header.Mods != nil {
 		return "motortown/creator/v1", nil
 	}
 	return header.Schema, nil

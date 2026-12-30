@@ -10,6 +10,7 @@ says what your mod is called, what it needs and which settings it has.
 - [`[features]`](#features)
 - [`[config]`](#config)
 - [`[native_reload]`](#native_reload)
+- [Several mods](#several-mods)
 - [Which files go into the mod](#which-files-go-into-the-mod)
 
 ## A complete recipe
@@ -236,6 +237,62 @@ symbol = "exported_function"
 You promise that the function keeps no state, threads or pointers after it
 returns. [Details](../runtime/README.md)
 
+## Several mods
+
+Mods of one repository are released together: one version, one tag and one
+release asset with a package for each. Instead of `[mod]`, write the version
+once at the top and one `[[mods]]` table per mod. The tables of a mod follow it
+as `[mods.compatibility]`, `[mods.entrypoints]` and so on.
+
+```toml
+version = "1.0.0"                # of every mod
+repository = "you/mods"          # optional: defaults to the Git remote origin
+
+[[mods]]
+id = "you.dash-dimmer"
+name = "Dash Dimmer"
+target = "client"
+
+[mods.compatibility]
+mod_loader = "1.x"
+
+[mods.entrypoints]
+lua = "Scripts/main.lua"
+
+[[mods]]
+id = "you.cargo-checklist"
+name = "Cargo Checklist"
+target = "client"
+
+[mods.compatibility]
+mod_loader = "1.x"
+
+[mods.entrypoints]
+lua = "Scripts/main.lua"
+```
+
+The files of each mod are in a folder named by its `id`, and nothing else may
+be in the build:
+
+```text
+build/
+├── you.dash-dimmer/Scripts/main.lua
+└── you.cargo-checklist/Scripts/main.lua
+```
+
+```sh
+mtmod bundle ./build --output dist
+```
+
+Every release gives each mod the new version, also one that did not change. The
+package of a mod has its `id` as path, so a server owner picks one by adding it
+to the address: `https://github.com/you/mods/you.dash-dimmer@latest`.
+
+To turn a repository with one `[mod]` into a list, add `package_path` to that
+mod, with the first name of its `target`, such as `package_path = "client"`.
+Without it the release fails, because installed servers know the mod by that
+path.
+
 ## Which files go into the mod
 
 Everything in the folder you give to `mtmod bundle`, and nothing else.
@@ -246,6 +303,6 @@ mtmod bundle ./mod --output dist
 
 The file name `mtmod-runtime.json` is reserved at the top level.
 
-A `[mod]` recipe holds one mod and cannot name other mods it depends on. An older
+A `[mod]` or `[[mods]]` recipe cannot name mods that a mod depends on. An older
 recipe format, with `[release]` and `[[packages]]`, can. See
 [older formats](mtmod.md#older-formats).

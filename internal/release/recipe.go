@@ -25,9 +25,11 @@ type RecipeOptions struct {
 }
 
 type creatorRecipe struct {
-	declarative *declarativeRecipe
-	Schema      string `toml:"schema"`
-	Release     struct {
+	// mods are the declarative mods, one for each package. It is empty for a
+	// [[packages]] recipe.
+	mods    []*declarativeRecipe
+	Schema  string `toml:"schema"`
+	Release struct {
 		Repository string `toml:"repository"`
 		Version    string `toml:"version"`
 		TagPrefix  string `toml:"tag_prefix"`
@@ -114,13 +116,17 @@ func readCreatorRecipe(filename string) (creatorRecipe, error) {
 	}
 	var recipe creatorRecipe
 	var header struct {
-		Mod map[string]any `toml:"mod"`
+		Mod  map[string]any `toml:"mod"`
+		Mods any            `toml:"mods"`
 	}
 	if err := toml.Unmarshal(data, &header); err != nil {
 		return creatorRecipe{}, fmt.Errorf("creator recipe: %w", err)
 	}
 	if header.Mod != nil {
 		return readDeclarativeRecipe(filename, data)
+	}
+	if header.Mods != nil {
+		return readModListRecipe(filename, data)
 	}
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&recipe); err != nil {
 		return creatorRecipe{}, fmt.Errorf("creator recipe: %w", err)
@@ -132,11 +138,23 @@ func readCreatorRecipe(filename string) (creatorRecipe, error) {
 }
 
 type RecipeHistory struct {
-	Repository  string
-	TagPrefix   string
-	Version     string
+	Repository string
+	TagPrefix  string
+	Version    string
+	// PackageID and PackagePath are set for a recipe with one declarative mod.
+	// Its previous release is the one that last carried it. A recipe with
+	// several is one product, compared with its previous release as a whole.
 	PackageID   string
 	PackagePath string
+	// Mods are the declarative mods.
+	Mods []RecipeMod
+}
+
+// RecipeMod is where one declarative mod is released and built from.
+type RecipeMod struct {
+	ID, PackagePath string
+	// Folder is inside the build input; empty for the only mod of a [mod] recipe.
+	Folder string
 }
 
 // LoadRecipeHistory reads only the inputs needed to discover the previous
@@ -151,9 +169,11 @@ func LoadRecipeHistory(filename, version string) (RecipeHistory, error) {
 		return RecipeHistory{}, err
 	}
 	history := RecipeHistory{Repository: spec.Release.Repository, TagPrefix: fallback(recipe.Release.TagPrefix, "v"), Version: spec.Release.Version}
-	if recipe.declarative != nil {
-		history.PackageID = recipe.Packages[0].Manifest.ID
-		history.PackagePath = recipe.Packages[0].Path
+	for i, mod := range recipe.mods {
+		history.Mods = append(history.Mods, RecipeMod{ID: mod.Mod.ID, PackagePath: recipe.Packages[i].Path, Folder: strings.TrimSuffix(mod.prefix, "/")})
+	}
+	if len(recipe.mods) == 1 {
+		history.PackageID, history.PackagePath = history.Mods[0].ID, history.Mods[0].PackagePath
 	}
 	return history, nil
 }
@@ -256,7 +276,7 @@ func (r creatorRecipe) previousPackages(directory string, spec *CreatorRelease) 
 // and prepare then requires its content to equal the published archive.
 func (r creatorRecipe) reuseStableVersion(spec *CreatorRelease, previous manifest.ReleaseRoot) {
 	stable, channel, ok := strings.Cut(spec.Release.Version, "-")
-	if r.declarative == nil || spec.productVersion == "" || !ok || !rcChannel.MatchString(channel) {
+	if len(r.mods) != 1 || spec.productVersion == "" || !ok || !rcChannel.MatchString(channel) {
 		return
 	}
 	for _, artifact := range previous.Artifacts {
@@ -295,8 +315,8 @@ func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir string, e
 		if err != nil {
 			return fmt.Errorf("package %s: %w", pkg.Path, err)
 		}
-		if r.declarative != nil {
-			if err := r.declarative.stage(root, spec.Release.Version, inputs); err != nil {
+		if len(r.mods) > 0 {
+			if err := r.mods[i].stage(root, spec.Release.Version, inputs); err != nil {
 				return fmt.Errorf("package %s: %w", pkg.Path, err)
 			}
 		}
@@ -332,7 +352,7 @@ func (r creatorRecipe) stage(spec *CreatorRelease, recipeDir, inputDir string, e
 
 func (r creatorRecipe) packageManifest(pkg recipePackage, version, root string, ids map[string]string) (manifest.PackageManifest, error) {
 	m := pkg.Manifest
-	if m.Schema != "" && m.Schema != "motortown/package/v1" || m.Version != "" && m.Version != version && (r.declarative == nil || m.Version != r.declarative.Mod.Version) {
+	if m.Schema != "" && m.Schema != "motortown/package/v1" || m.Version != "" && m.Version != version {
 		return m, fmt.Errorf("package manifest schema or version conflicts with the release")
 	}
 	m.Schema, m.Version = "motortown/package/v1", version

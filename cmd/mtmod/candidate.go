@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -27,8 +28,8 @@ func fetchCandidateInput(ctx context.Context, filename, tag string, opts *releas
 	if err != nil {
 		return "", nil, err
 	}
-	if history.PackageID == "" || history.PackagePath == "" {
-		return "", nil, fmt.Errorf("--from-candidate requires a declarative [mod] recipe")
+	if len(history.Mods) == 0 {
+		return "", nil, fmt.Errorf("--from-candidate requires a declarative [mod] or [[mods]] recipe")
 	}
 	commit, err := release.CheckoutCommit(filepath.Dir(filename))
 	if err != nil {
@@ -56,25 +57,37 @@ func fetchCandidateInput(ctx context.Context, filename, tag string, opts *releas
 		return "", nil, fmt.Errorf("candidate release version or commit differs from the requested stable release")
 	}
 	input := filepath.Join(temp, "input")
-	artifact, executables, err := release.ExtractCandidateInput(directory, verified, history.PackagePath, history.PackageID, input)
-	if err != nil {
-		cleanup()
-		return "", nil, err
+	if history.Mods[0].Folder != "" {
+		if err := os.Mkdir(input, 0755); err != nil {
+			cleanup()
+			return "", nil, err
+		}
 	}
 	packageCore, err := semver.StrictNewVersion(opts.Version)
 	if err != nil {
 		cleanup()
 		return "", nil, err
 	}
-	if artifact.Version == packageCore.String() {
-		// The RC reused an unchanged stable package. Promote those exact bytes
-		// unless the caller selected another baseline.
-		if opts.PreviousRelease == "" {
-			opts.PreviousRelease = directory
+	executables := make(map[string]bool)
+	for _, mod := range history.Mods {
+		artifact, found, err := release.ExtractCandidateInput(directory, verified, mod.PackagePath, mod.ID, filepath.Join(input, mod.Folder))
+		if err != nil {
+			cleanup()
+			return "", nil, err
 		}
-	} else if artifact.Version != packageCore.String()+"-"+candidate.Prerelease() {
-		cleanup()
-		return "", nil, fmt.Errorf("candidate package version %s does not match expected %s-%s", artifact.Version, packageCore, candidate.Prerelease())
+		for name := range found {
+			executables[path.Join(mod.Folder, name)] = true
+		}
+		if len(history.Mods) == 1 && artifact.Version == packageCore.String() {
+			// The RC reused an unchanged stable package. Promote those exact bytes
+			// unless the caller selected another baseline.
+			if opts.PreviousRelease == "" {
+				opts.PreviousRelease = directory
+			}
+		} else if artifact.Version != packageCore.String()+"-"+candidate.Prerelease() {
+			cleanup()
+			return "", nil, fmt.Errorf("candidate package %s version %s does not match expected %s-%s", mod.ID, artifact.Version, packageCore, candidate.Prerelease())
+		}
 	}
 	opts.InputExecutables = executables
 	return input, cleanup, nil
