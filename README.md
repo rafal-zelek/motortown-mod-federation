@@ -35,6 +35,7 @@ For mod authors:
 - [Recipe](docs/recipe.md): every field of `creator-release.toml`
 - [Lua API](docs/lua-api.md): what the host gives your mod
 - [GitHub Actions](docs/github-actions.md): the release workflow
+- [Mod catalog](docs/catalog.md): what a launcher shows about your client mods
 - [mtmod](docs/mtmod.md): commands, versions
 
 For both:

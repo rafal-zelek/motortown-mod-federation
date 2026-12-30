@@ -31,17 +31,29 @@ const (
 )
 
 type declarativeRecipe struct {
-	Schema string `toml:"schema"`
-	Mod    struct {
-		ID         string `toml:"id"`
-		Name       string `toml:"name"`
-		Target     any    `toml:"target"` // one target or a list
-		Version    string `toml:"version"`
-		Repository string `toml:"repository"`
-		License    string `toml:"license"`
-		// Standalone UE4SS mod directories this package takes over from.
-		Replaces []string `toml:"replaces"`
-	} `toml:"mod"`
+	Schema string  `toml:"schema"`
+	Mod    modInfo `toml:"mod"`
+	modTables
+
+	// prefix is the folder of this mod inside the build input, with its slash.
+	// It is empty for the only mod of a [mod] recipe.
+	prefix           string
+	schema, defaults []byte
+	targets          []string
+}
+
+type modInfo struct {
+	ID         string `toml:"id"`
+	Name       string `toml:"name"`
+	Target     any    `toml:"target"` // one target or a list
+	Version    string `toml:"version"`
+	Repository string `toml:"repository"`
+	License    string `toml:"license"`
+	// Standalone UE4SS mod directories this package takes over from.
+	Replaces []string `toml:"replaces"`
+}
+
+type modTables struct {
 	Compatibility struct {
 		GameBuilds []string `toml:"game_builds"`
 		ClientEXEs []string `toml:"client_exes"`
@@ -54,9 +66,22 @@ type declarativeRecipe struct {
 	NativeReload *nativeReload                 `toml:"native_reload"`
 	Features     map[string]declarativeFeature `toml:"features"`
 	Config       map[string]any                `toml:"config"`
+}
 
-	schema, defaults []byte
-	targets          []string
+// modListRecipe holds several mods that are released together under one
+// version.
+type modListRecipe struct {
+	Schema     string      `toml:"schema"`
+	Version    string      `toml:"version"`
+	Repository string      `toml:"repository"`
+	Mods       []listedMod `toml:"mods"`
+}
+
+type listedMod struct {
+	modInfo
+	// PackagePath keeps the path a mod had before it joined the list.
+	PackagePath string `toml:"package_path"`
+	modTables
 }
 
 type nativeReload struct {
@@ -82,60 +107,110 @@ func readDeclarativeRecipe(filename string, data []byte) (creatorRecipe, error) 
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&r); err != nil {
 		return recipe, fmt.Errorf("creator recipe: %w", err)
 	}
-	targets, err := recipeTargets(r.Mod.Target)
-	if err != nil {
-		return recipe, fmt.Errorf("mod.target: %w", err)
-	}
-	r.targets = targets
-	switch {
-	case r.Schema != "" && r.Schema != creatorRecipeSchema:
+	if r.Schema != "" && r.Schema != creatorRecipeSchema {
 		return recipe, fmt.Errorf("expected creator recipe schema %q", creatorRecipeSchema)
-	case r.Mod.Name == "" || strings.TrimSpace(r.Mod.Name) != r.Mod.Name || strings.ContainsFunc(r.Mod.Name, unicode.IsControl):
-		return recipe, fmt.Errorf("mod.name: expected a non-empty name")
-	case r.Entrypoints.Lua == nil:
-		// The runtime host always starts from Lua, which also loads any native library.
-		return recipe, fmt.Errorf("entrypoints.lua: required; add [entrypoints] with lua = \"Scripts/main.lua\" (a Lua file in the build)")
 	}
-	if err := archive.ValidatePath(r.Mod.ID); err != nil || strings.Contains(r.Mod.ID, "/") {
-		return recipe, fmt.Errorf("mod.id: invalid directory name %q", r.Mod.ID)
-	}
-	if r.NativeReload != nil {
-		if r.Entrypoints.Native == nil || *r.Entrypoints.Native == "" {
-			return recipe, fmt.Errorf("native_reload requires entrypoints.native")
-		}
-		if r.NativeReload.Contract != "stateless-sampler-v1" {
-			return recipe, fmt.Errorf("native_reload.contract: expected stateless-sampler-v1")
-		}
-		if !nativeSymbol.MatchString(r.NativeReload.Symbol) {
-			return recipe, fmt.Errorf("native_reload.symbol: expected a native symbol identifier")
-		}
-	}
-	if err := manifest.ValidateExactVersion(r.Mod.Version); err != nil {
-		return recipe, fmt.Errorf("mod.version: %w", err)
-	}
-	if err := manifest.ValidateReplaces(r.Mod.Replaces); err != nil {
-		return recipe, fmt.Errorf("mod.replaces%w", err)
-	}
-	recipe.Release.Repository = r.Mod.Repository
-	if recipe.Release.Repository == "" {
-		repository, err := inferRecipeRepository(filepath.Dir(filename))
-		if err != nil {
-			return recipe, err
-		}
-		recipe.Release.Repository = repository
-	}
-	recipe.Release.Version = r.Mod.Version
-	pkg, err := r.packageManifest()
+	pkg, err := r.check()
 	if err != nil {
 		return recipe, err
 	}
-	recipe.declarative = &r
-	recipe.Packages = []recipePackage{{
-		// The first target names the package, so adding one later does not move it.
-		Path: r.targets[0], Manifest: pkg,
-		Files: []recipeFile{{Input: ".", Source: ".", Target: declarativePayload, preserveDirectories: true}},
-	}}
+	recipe.Release.Version = r.Mod.Version
+	if recipe.Release.Repository, err = declarativeRepository(filename, r.Mod.Repository); err != nil {
+		return recipe, err
+	}
+	// The first target names the package, so adding one later does not move it.
+	recipe.add(&r, pkg, r.targets[0])
 	return recipe, nil
+}
+
+func readModListRecipe(filename string, data []byte) (creatorRecipe, error) {
+	var list modListRecipe
+	var recipe creatorRecipe
+	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&list); err != nil {
+		return recipe, fmt.Errorf("creator recipe: %w", err)
+	}
+	switch {
+	case list.Schema != "" && list.Schema != creatorRecipeSchema:
+		return recipe, fmt.Errorf("expected creator recipe schema %q", creatorRecipeSchema)
+	case len(list.Mods) == 0:
+		return recipe, fmt.Errorf("mods: expected at least one [[mods]] table")
+	}
+	if err := manifest.ValidateExactVersion(list.Version); err != nil {
+		return recipe, fmt.Errorf("version: %w", err)
+	}
+	for i, mod := range list.Mods {
+		if mod.Version != "" || mod.Repository != "" {
+			return recipe, fmt.Errorf("mods[%d]: version and repository belong at the top of the recipe; all mods are released together", i)
+		}
+		r := &declarativeRecipe{Mod: mod.modInfo, modTables: mod.modTables, prefix: mod.ID + "/"}
+		r.Mod.Version = list.Version
+		pkg, err := r.check()
+		if err != nil {
+			return recipe, fmt.Errorf("mods[%d] %s: %w", i, mod.ID, err)
+		}
+		recipe.add(r, pkg, fallback(mod.PackagePath, mod.ID))
+	}
+	recipe.Release.Version = list.Version
+	var err error
+	recipe.Release.Repository, err = declarativeRepository(filename, list.Repository)
+	return recipe, err
+}
+
+func declarativeRepository(filename, repository string) (string, error) {
+	if repository != "" {
+		return repository, nil
+	}
+	return inferRecipeRepository(filepath.Dir(filename))
+}
+
+func (r *creatorRecipe) add(mod *declarativeRecipe, pkg manifest.PackageManifest, packagePath string) {
+	source := "."
+	if mod.prefix != "" {
+		source = mod.Mod.ID
+	}
+	r.mods = append(r.mods, mod)
+	r.Packages = append(r.Packages, recipePackage{
+		Path: packagePath, Manifest: pkg,
+		Files: []recipeFile{{Input: ".", Source: source, Target: declarativePayload, preserveDirectories: true}},
+	})
+}
+
+// check validates one mod and returns its package manifest.
+func (r *declarativeRecipe) check() (manifest.PackageManifest, error) {
+	var none manifest.PackageManifest
+	targets, err := recipeTargets(r.Mod.Target)
+	if err != nil {
+		return none, fmt.Errorf("mod.target: %w", err)
+	}
+	r.targets = targets
+	switch {
+	case r.Mod.Name == "" || strings.TrimSpace(r.Mod.Name) != r.Mod.Name || strings.ContainsFunc(r.Mod.Name, unicode.IsControl):
+		return none, fmt.Errorf("mod.name: expected a non-empty name")
+	case r.Entrypoints.Lua == nil:
+		// The runtime host always starts from Lua, which also loads any native library.
+		return none, fmt.Errorf("entrypoints.lua: required; add [entrypoints] with lua = \"Scripts/main.lua\" (a Lua file in the build)")
+	}
+	if err := archive.ValidatePath(r.Mod.ID); err != nil || strings.Contains(r.Mod.ID, "/") {
+		return none, fmt.Errorf("mod.id: invalid directory name %q", r.Mod.ID)
+	}
+	if r.NativeReload != nil {
+		if r.Entrypoints.Native == nil || *r.Entrypoints.Native == "" {
+			return none, fmt.Errorf("native_reload requires entrypoints.native")
+		}
+		if r.NativeReload.Contract != "stateless-sampler-v1" {
+			return none, fmt.Errorf("native_reload.contract: expected stateless-sampler-v1")
+		}
+		if !nativeSymbol.MatchString(r.NativeReload.Symbol) {
+			return none, fmt.Errorf("native_reload.symbol: expected a native symbol identifier")
+		}
+	}
+	if err := manifest.ValidateExactVersion(r.Mod.Version); err != nil {
+		return none, fmt.Errorf("mod.version: %w", err)
+	}
+	if err := manifest.ValidateReplaces(r.Mod.Replaces); err != nil {
+		return none, fmt.Errorf("mod.replaces%w", err)
+	}
+	return r.packageManifest()
 }
 
 // recipeTargets reads mod.target: a name, a list of names, or nothing, which
@@ -269,7 +344,7 @@ func (r *declarativeRecipe) packageManifest() (manifest.PackageManifest, error) 
 }
 
 func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) error {
-	entries, err := fs.ReadDir(inputs.input.FS(), ".")
+	entries, err := fs.ReadDir(inputs.input.FS(), path.Clean("./"+r.prefix))
 	if err != nil {
 		return err
 	}
@@ -295,12 +370,13 @@ func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) err
 		if strings.HasPrefix(*entry.file, ".") || strings.Contains(*entry.file, "/..") {
 			return fmt.Errorf("entrypoints.%s: %q must not use names starting with a dot", entry.field, *entry.file)
 		}
-		if !inputs.usedInput[*entry.file] {
+		if !inputs.usedInput[r.prefix+*entry.file] {
 			return fmt.Errorf("entrypoints.%s: %q must match a regular build input exactly", entry.field, *entry.file)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(inputs.usedInput)) {
-		if strings.EqualFold(path.Ext(name), ".dll") && (entrypoints.Native == nil || *entrypoints.Native != name) {
+		name, own := strings.CutPrefix(name, r.prefix)
+		if own && strings.EqualFold(path.Ext(name), ".dll") && (entrypoints.Native == nil || *entrypoints.Native != name) {
 			return fmt.Errorf("undeclared DLL %q: name it in [entrypoints] native, or keep it out of the build; a mod can have one DLL", name)
 		}
 	}

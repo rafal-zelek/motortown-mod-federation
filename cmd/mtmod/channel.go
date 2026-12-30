@@ -12,7 +12,7 @@ func resolveBundleChannel(filename string, opts *release.RecipeOptions) error {
 	}
 	if schema != "motortown/creator/v1" {
 		if opts.Snapshot {
-			return fmt.Errorf("--snapshot requires a declarative [mod] recipe")
+			return fmt.Errorf("--snapshot requires a declarative [mod] or [[mods]] recipe")
 		}
 		return nil
 	}

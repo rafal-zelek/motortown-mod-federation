@@ -83,9 +83,20 @@ def recipe_settings(fields):
     }
 
 
-def mod_fixture(root, payload, recipe_file, every_feature):
-    """Smoke test of any built mod payload, described only by its release recipe."""
+def mod_fixtures(root, payload, recipe_file, every_feature):
+    """Smoke test of each mod of a release recipe. A [[mods]] recipe has one
+    folder per mod in the build."""
     recipe = tomllib.loads(recipe_file.read_text())
+    if "mod" in recipe:
+        mod_fixture(root, payload, recipe, every_feature)
+        return
+    for mod in recipe["mods"]:
+        one = dict(mod, mod=dict(mod, version=recipe["version"]))
+        mod_fixture(root / mod["id"], payload / mod["id"], one, every_feature)
+
+
+def mod_fixture(root, payload, recipe, every_feature):
+    """Smoke test of any built mod payload, described only by its release recipe."""
     name = recipe["mod"]["id"]
     mod = root / "mtmod/mods" / name
     shutil.copytree(payload, mod)
@@ -261,6 +272,6 @@ if __name__ == "__main__":
     if args.mod_dist:
         for every_feature in (False, True):
             with tempfile.TemporaryDirectory() as work:
-                mod_fixture(Path(work), args.mod_dist, args.mod_recipe, every_feature)
+                mod_fixtures(Path(work), args.mod_dist, args.mod_recipe, every_feature)
     else:
         print("SKIPPED mod.lua: no --mod-dist payload given")

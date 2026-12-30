@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mod catalog, format version 1",
+  "$comment": "mtmod-catalog.json in the root of a mod repository. It is presentation only: what gets installed is decided by the attested GitHub release. Unknown fields are allowed. Outside the reach of this schema: the file is UTF-8 and at most 262144 bytes; mod ids are unique; previous releases are older than the current one, newest first; an icon is a square PNG of 128 to 512 px and at most 262144 bytes; a screenshot is a PNG or JPEG of 1280x720 to 3840x2160 and at most 2097152 bytes; a changelog is at most 65536 bytes.",
+  "type": "object",
+  "required": ["catalog", "name", "mods"],
+  "properties": {
+    "catalog": { "const": 1 },
+    "name": { "$ref": "#/$defs/name" },
+    "homepage": { "$ref": "#/$defs/homepage" },
+    "mods": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/mod" } }
+  },
+  "$defs": {
+    "line": { "type": "string", "pattern": "^[^\\x00-\\x1f\\x7f]*$" },
+    "name": { "$ref": "#/$defs/line", "minLength": 1, "maxLength": 60 },
+    "summary": { "$ref": "#/$defs/line", "minLength": 1, "maxLength": 140 },
+    "description": { "type": "string", "maxLength": 8000 },
+    "changes": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/line", "maxLength": 120 } },
+    "caption": { "$ref": "#/$defs/line", "maxLength": 120 },
+    "homepage": {
+      "$comment": "A page of the same GitHub owner as the repository that holds the catalog: https://github.com/<owner>/... The schema cannot know the owner; readers and mtmod catalog --check compare it, ignoring letter case.",
+      "description": "https://github.com/<owner of this repository>/...",
+      "type": "string",
+      "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9-]*/[^\\s\\\\%\\x00-\\x1f\\x7f]*$",
+      "not": { "pattern": "/\\.\\.?([/?#]|$)" }
+    },
+    "path": {
+      "$comment": "A path relative to the repository root.",
+      "type": "string",
+      "pattern": "^[^\\\\:?#%\\x00-\\x1f\\x7f]+$",
+      "allOf": [
+        { "not": { "pattern": "\\.\\." } },
+        { "not": { "pattern": "(^|/)\\.?(/|$)" } }
+      ]
+    },
+    "iconPath": { "$ref": "#/$defs/path", "pattern": "\\.[Pp][Nn][Gg]$" },
+    "screenshotPath": { "$ref": "#/$defs/path", "pattern": "\\.([Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg])$" },
+    "urlSegment": {
+      "$comment": "Used as one segment of a release download URL.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$",
+      "not": { "pattern": "\\.\\." }
+    },
+    "release": {
+      "type": "object",
+      "required": ["version", "tag", "asset"],
+      "properties": {
+        "version": {
+          "$comment": "Final versions only.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "tag": { "$ref": "#/$defs/urlSegment" },
+        "asset": { "$ref": "#/$defs/urlSegment" }
+      }
+    },
+    "screenshot": {
+      "type": "object",
+      "required": ["file"],
+      "properties": {
+        "file": { "$ref": "#/$defs/screenshotPath" },
+        "caption": { "$ref": "#/$defs/caption" }
+      }
+    },
+    "translation": {
+      "type": "object",
+      "properties": {
+        "summary": { "$ref": "#/$defs/summary" },
+        "description": { "$ref": "#/$defs/description" },
+        "changes": { "$ref": "#/$defs/changes" },
+        "captions": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/caption" } }
+      }
+    },
+    "mod": {
+      "type": "object",
+      "required": ["id", "target", "name", "summary", "release"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+        "target": { "enum": ["client", "dedicated"] },
+        "name": { "$ref": "#/$defs/name" },
+        "summary": { "$ref": "#/$defs/summary" },
+        "description": { "$ref": "#/$defs/description" },
+        "changes": { "$ref": "#/$defs/changes" },
+        "icon": { "$ref": "#/$defs/iconPath" },
+        "screenshots": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/screenshot" } },
+        "tags": { "type": "array", "maxItems": 5, "items": { "type": "string", "pattern": "^[^\\s\\x00-\\x1f\\x7f]+$" } },
+        "homepage": { "$ref": "#/$defs/homepage" },
+        "release": { "$ref": "#/$defs/release" },
+        "previous": { "type": "array", "maxItems": 10, "items": { "$ref": "#/$defs/release" } },
+        "testedBuilds": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+-B[0-9]+$" } },
+        "changelog": { "$ref": "#/$defs/path" },
+        "translations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/translation" } }
+      }
+    }
+  }
+}

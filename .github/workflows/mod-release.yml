@@ -228,6 +228,23 @@ jobs:
           path: source
           persist-credentials: false
 
+      # A repository without a catalog passes. Before anything is uploaded, so
+      # that a stale catalog stops the run while nothing has happened yet.
+      - name: Check the mod catalog
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+          RECIPE: ${{ inputs.recipe }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          [[ -e source/mtmod-catalog.json || -L source/mtmod-catalog.json ]] || exit 0
+          args=(--check --file "source/$RECIPE" --owner "$OWNER")
+          [[ -z "$TAG" ]] || args+=(--tag "$TAG")
+          [[ -z "$VERSION" ]] || args+=(--version "$VERSION")
+          "$RUNNER_TEMP/mtmod" catalog "${args[@]}"
+
       - name: Download the input artifact
         if: inputs.promote-from == ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
