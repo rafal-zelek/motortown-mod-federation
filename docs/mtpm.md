@@ -1,64 +1,71 @@
-# mtpm reference
+# mtpm
 
-`mtpm` installs mods on a server. For a first install, see
-[Install a mod on your server](operators.md).
+Everything a server operator can do with `mtpm`: commands, the settings file, the lock
+file and scan results. For a first install, see the
+[README](../README.md#install-a-mod-on-a-server).
 
 - [Commands](#commands)
 - [Settings file](#settings-file)
-- [Choosing a version](#choosing-a-version)
+- [Versions](#versions)
 - [Lock file and `--locked`](#lock-file-and---locked)
-- [Going back to an earlier version](#going-back-to-an-earlier-version)
+- [Virus scan results](#virus-scan-results)
+- [UE4SS](#ue4ss)
 - [Old copies of a mod](#old-copies-of-a-mod)
 - [Mod data](#mod-data)
 - [Passwords and API keys](#passwords-and-api-keys)
-- [Virus scan results](#virus-scan-results)
-- [UE4SS](#ue4ss)
 - [GitHub token](#github-token)
+
+The outputs on this page come from a macOS machine and a stand-in server folder, not
+from a running game.
 
 ## Commands
 
-Stop the server before any command that changes files. `mtpm` does not check.
+Run them in the server or game folder, with the game stopped. `mtpm` does not check that
+it is stopped.
 
 | Command | What it does |
 | --- | --- |
-| [`init`](#init) | creates the settings file |
+| [`init`](#init) | creates `motortown.toml` |
 | [`add`](#add) | adds a mod and installs it |
-| [`install`](#install) | makes the server match the settings file |
-| [`plan`](#plan) | shows what `install` would do |
-| [`verify`](#verify) | checks attestations, files and settings |
-| [`update`](#update), `outdated` | lists newer versions, or installs one |
+| [`install`](#install) | makes the folder match the settings file |
+| [`plan`, `verify`](#plan-and-verify) | check without changing anything |
+| [`update`, `outdated`](#update) | lists newer versions, or installs a version |
 | [`remove`](#remove) | removes one mod |
 | [`doctor`](#doctor) | finds changed files |
-| [`uninstall`](#uninstall) | removes all mods and UE4SS |
-| [`prune`](#prune) | deletes the lock file after `uninstall` |
-| [`security findings`](#security-findings) | shows virus scan results |
-| [`auth`](#auth) | saves an API key |
+| [`uninstall`, `prune`](#uninstall-and-prune) | removes everything |
+| [`security findings`](#virus-scan-results) | lists scan findings |
+| [`auth`](#github-token) | saves an API key |
 
-`add`, `install`, `plan`, `verify`, `update ID` and `security findings` print a few
-notes about each mod first. These are normal. The first line appears only for a release
-that is not in the lock file yet, and not with `plan`, `verify` and `security findings`:
+`add`, `install`, `plan`, `verify`, `security findings` and `update ID` print notes
+about each mod first:
 
 ```text
-Attested by GitHub: built by github.com/you/hello-mod, released through Mod Federation v0.0.1-rc.7
-you.hello-mod@0.1.0 compatibility unknown: target game build is unavailable
-VirusTotal: 0 of 70 engines flag this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/7c88...
-Hot reload is off (runtime.hot_reload = false): official UE4SS 4.0.0 with its reload triggers ...
+rafal.production-export@1.0.0-rc.5 compatibility unknown: target game build is unavailable
+rafal.production-export@1.0.0-rc.5 replaces standalone UE4SS mods: ProductionExport, ProductionExportReload (refused while UE4SS would load one)
+VirusTotal: 0 of 65 engines flag this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/c18c…
+Hot reload is off (runtime.hot_reload = false): …
 ```
 
-The examples below show only what comes after them.
+The outputs below leave the notes out.
+
+Options of all commands except `auth`:
+
+| Option | Meaning |
+| --- | --- |
+| `--file PATH` | settings file, default `motortown.toml` |
+| `--lockfile PATH` | default: the settings file's name with `.lock` |
+| `--strict` | refuse a mod that was not tested with your game build |
+| `--trusted-root PATH` | use this [Sigstore root](security-model.md#sigstore-keys) |
+| `--vt-key-stdin` | read a VirusTotal key from standard input |
 
 ### `init`
-
-Creates `motortown.toml` for the current folder. Prints nothing if it worked.
 
 ```sh
 mtpm init
 ```
 
-It looks for the game's program there: a folder with
-`MotorTownServer-Win64-Shipping.exe` becomes a `dedicated` target, one with
-`MotorTown-Win64-Shipping.exe` a `client` target. If it finds both or neither, say
-which one you want:
+Prints nothing. The target is `dedicated` or `client`, after the game program found in
+the folder. If it finds none, say which:
 
 ```sh
 mtpm init --target client
@@ -66,33 +73,28 @@ mtpm init --target client
 
 ### `add`
 
-Adds a mod to the settings file and installs it.
-
 ```sh
-mtpm add https://github.com/you/hello-mod@latest
+mtpm add https://github.com/rafal-zelek/motortown-companion@1.0.0-rc.5 --feature auto_repair=true
 ```
 
 ```text
+Attested by GitHub: built by github.com/rafal-zelek/motortown-companion, released through Mod Federation v0.0.1-rc.7
 Restart required: package files changed
 ```
 
-With settings:
-
-```sh
-mtpm add https://github.com/you/hello-mod@0.1.0 --config interval_seconds=30 --feature count_starts=true
-```
+`github:owner/repository@version` is the short form of the address.
 
 | Option | Meaning |
 | --- | --- |
-| `--config KEY=VALUE` | a setting; `a.b=1` for a nested one |
-| `--feature NAME=true` | a switch, `true` or `false` |
-| `--allow FINGERPRINT`, `--allow no-scan` | accept a [virus scan result](#virus-scan-results), or that there is none |
+| `--feature NAME=true` | turn a switch of the mod on or off |
+| `--config KEY=VALUE` | a setting of the mod; `a.b=1` for a nested one |
+| `--allow FINGERPRINT`, `--allow no-scan` | accept a [scan result](#virus-scan-results), or that there is none |
 
-You can repeat all three.
+All three can repeat. The mod's page lists its switches and settings.
 
 ### `install`
 
-Makes the server match the settings file. Run it after you edit the file.
+Run it after you edit the settings file. It takes `--allow`.
 
 ```sh
 mtpm install
@@ -102,8 +104,159 @@ mtpm install
 Restart required: package files changed
 ```
 
-If nothing changed, that line is missing. It takes `--allow`, like [`add`](#add). With `--locked`, it installs exactly what
-the [lock file](#lock-file-and---locked) says:
+The line is missing if no file changed. For `install --locked`, see
+[below](#lock-file-and---locked).
+
+### `plan` and `verify`
+
+`plan` shows what `install` would do. `verify` downloads the mods and checks
+attestations, files and settings. Neither changes mods or your files. Both take
+`--locked`.
+
+```sh
+mtpm plan
+```
+
+```text
+install rafal.production-export@1.0.0-rc.5 (dedicated.zip)
+```
+
+`verify` prints only the notes. No error means that all is well.
+
+### `update`
+
+```sh
+mtpm update rafal.production-export --to 1.0.0-rc.4
+```
+
+```text
+Restart required: package files changed
+```
+
+It takes `--allow`. It can also go back to an older version, as long as that release is
+still on GitHub.
+
+`mtpm update --check`, or `mtpm outdated`, prints a line `ID current -> newest` for each
+mod with a newer final release. Test releases do not count, and a mod without any final
+release stops the check:
+
+```text
+rafal.production-export: no release matches "latest": package absent from release
+```
+
+### `remove`
+
+Removes a mod and what only that mod needed. Its [data](#mod-data) stays.
+
+```sh
+mtpm remove rafal.production-export
+```
+
+```text
+Restart required: package files changed
+```
+
+### `doctor`
+
+Lists installed files that someone changed, deleted or added.
+
+```sh
+mtpm doctor
+```
+
+```text
+MotorTown/Binaries/Win64/ue4ss/UE4SS.log is missing or older than the last install: the game was not started since, or it did not load UE4SS
+modified mtmod/mods/rafal.production-export/Scripts/main.lua
+```
+
+It ends with `No recorded drift` if nothing differs.
+
+### `uninstall` and `prune`
+
+`uninstall` removes all mods and UE4SS. Your settings file, mod data, `mods.txt` and
+`UE4SS-settings.ini` stay. `prune` then deletes the lock file, and with `--profile` also
+the settings file. All three print nothing on success.
+
+```sh
+mtpm uninstall
+mtpm prune --profile
+```
+
+## Settings file
+
+`motortown.toml`, after `add` with a setting:
+
+```toml
+schema = 'motortown/v1'
+
+[project]
+name = 'motortown'
+
+[target]
+type = 'dedicated'
+game = 'MotorTown'
+root = '.'
+
+[install]
+restart_policy = 'report'
+
+[dependencies.'rafal.production-export']
+version = '1.0.0-rc.5'
+source = 'github:rafal-zelek/motortown-companion'
+package_path = 'dedicated'
+
+[dependencies.'rafal.production-export'.config.auto_repair]
+threshold = 0.2
+```
+
+When `mtpm` writes to this file, it changes only the lines it must. Your comments stay.
+
+| Key | Meaning |
+| --- | --- |
+| `target.type` | `"dedicated"` (default) or `"client"` |
+| `target.root` | the server or game folder; a relative path starts at the settings file |
+| `target.game_build` | your game build, such as `"0.7.21-B1194"`; lets `mtpm` say if a mod was tested with it |
+| `runtime.hot_reload` | `true` allows [`mtmod reload`](mtmod.md#reload) |
+| `install.strict_compatibility` | the same as `--strict` |
+| `install.restart_policy` | `"none"` hides the `Restart required` line |
+| `security.require_independent` | refuse a mod without a report from [your own lookup](#virus-scan-results) |
+| `source.type`, `source.repository` | `"github-release"` and the repository, for mods without their own `source` |
+| `secrets` | see [Passwords and API keys](#passwords-and-api-keys) |
+
+Per mod, in `[dependencies."<id>"]`:
+
+| Key | Meaning |
+| --- | --- |
+| `version` | required, exact |
+| `source` | `"github:owner/repository"` |
+| `package_path` | which package of the release; `add` sets it |
+| `features`, `config` | your choices; the rest keeps the mod's defaults |
+| `keep_replaced` | see [Old copies of a mod](#old-copies-of-a-mod) |
+| `security` | the `security` keys, for this mod only |
+| `commit`, `asset` | pin a build of a commit, or a file name |
+
+## Versions
+
+| After `@` | Installs |
+| --- | --- |
+| `1.2.3`, `1.2.3-rc.1` | that version of the mod |
+| `latest` | the newest final release |
+| `latest-compatible` | the final release that best fits `target.game_build` |
+| a full commit SHA | the attested snapshot of that commit; needs a [token](#github-token), and works for 7 days |
+
+`add` writes the exact version to the settings file. Nothing updates by itself.
+
+The version is the mod's, which can differ from the release tag. The release tagged
+`v0.1.0-rc.5` of motortown-companion holds version `1.0.0-rc.5`.
+
+If a release holds several mods, add the path of one:
+`https://github.com/owner/repository/path@latest`.
+
+## Lock file and `--locked`
+
+`motortown.lock` records the exact releases, hashes, settings and attesting workflow.
+Keep it with `motortown.toml`. Use `--locked` for automatic starts and deployments: it
+installs only what the lock says and never writes the two files.
 
 ```sh
 mtpm install --locked
@@ -113,410 +266,145 @@ mtpm install --locked
 Installation is already current
 ```
 
-### `plan`
-
-Shows what `install` would do and changes nothing. Also takes `--locked`.
-
-```sh
-mtpm plan
-```
-
-```text
-install you.hello-mod@0.1.0 (dedicated.zip)
-```
-
-### `verify`
-
-Downloads the mods, checks attestations, files and settings, and changes nothing. Also
-takes `--locked`.
-
-```sh
-mtpm verify
-```
-
-No error means that everything is fine.
-
-### `update`
-
-Lists newer versions. `mtpm outdated` does the same.
-
-```sh
-mtpm update --check
-```
-
-```text
-you.hello-mod 0.1.0 -> 0.2.0
-```
-
-Installs one of them:
-
-```sh
-mtpm update you.hello-mod --to 0.2.0
-```
-
-```text
-Restart required: package files changed
-```
-
-It takes `--allow`, like [`add`](#add).
-
-### `remove`
-
-Removes a mod, and what only that mod needed. Its saved data stays.
-
-```sh
-mtpm remove you.hello-mod
-```
-
-```text
-Restart required: package files changed
-```
-
-### `doctor`
-
-Finds installed files that someone changed, deleted or added.
-
-```sh
-mtpm doctor
-```
-
-```text
-modified mtmod/mods/you.hello-mod/Scripts/main.lua
-```
-
-If all is well, it prints `No recorded drift`.
-
-It also reports if UE4SS did not start with the server. See
-[The mod does not run](troubleshooting.md#the-mod-does-not-run).
-
-### `uninstall`
-
-Removes all mods and UE4SS. Your settings, mod data and files you changed stay.
-Prints nothing if it worked.
-
-```sh
-mtpm uninstall
-```
-
-### `prune`
-
-After `uninstall`, deletes the lock file. With `--profile`, also the settings file.
-Prints nothing if it worked.
-
-```sh
-mtpm prune --profile
-```
-
-### `security findings`
-
-Shows [virus scan results](#virus-scan-results) with every finding. Also takes `--locked`.
-
-```sh
-mtpm security findings
-```
-
-```text
-VirusTotal: 1 of 70 engines flags this package (scanned 2026-12-29) https://www.virustotal.com/gui/file/7c88...
-  ExampleAV: Trojan.Generic (malicious); the author says: false-positive (packed Lua file)
-  fingerprint: 5f0c...
-```
-
-### `auth`
-
-Saves a key in the system's password store. `vt` is VirusTotal, `github` is a
-[GitHub token](#github-token). It asks for the key.
-
-```sh
-mtpm auth vt
-mtpm auth vt status
-mtpm auth vt logout
-```
-
-`status` without a saved key, on a Mac:
-
-```text
-macOS Keychain available=false source=none
-```
-
-### Common options
-
-Options for all commands except `auth`:
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--file PATH` | `motortown.toml` | settings file |
-| `--lockfile PATH` | settings file name with `.lock` | lock file |
-| `--trusted-root PATH` | see [Trust](trust.md#when-githubs-signing-keys-change) | list of Sigstore keys to use instead of the current one |
-| `--strict` | off | refuse mods not tested on your game build |
-| `--non-interactive` | off | no effect: `mtpm` never asks. Kept for older scripts |
-| `--vt-key-stdin` | off | read a VirusTotal key from standard input |
-
-## Settings file
-
-`motortown.toml` says which mods the server has. A complete example:
-
-```toml
-schema = "motortown/v1"
-
-[project]
-name = "motortown"
-
-[target]
-type = "dedicated"
-game = "MotorTown"
-root = "."
-game_build = "0.7.21-B1194"
-
-[runtime]
-hot_reload = false
-
-[dependencies."you.hello-mod"]
-version = "0.1.0"
-source = "github:you/hello-mod"
-package_path = "dedicated"
-
-[dependencies."you.hello-mod".features]
-count_starts = true
-
-[dependencies."you.hello-mod".config]
-interval_seconds = 30
-```
-
-After editing it, run `mtpm install` without `--locked`.
-
-When `mtpm` records something in this file, it changes only those lines. Your
-comments, quotes and order stay. If it cannot do that, it stops and changes nothing.
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `schema` | required | `"motortown/v1"` |
-| `project.name` | required | any name; written to the lock file |
-| `target.type` | `"dedicated"` | `"dedicated"` for a server, `"client"` for the game itself; `init` fills it in |
-| `target.game` | required | `"MotorTown"` |
-| `target.root` | `"."` from `init` | server folder; a relative path starts at the settings file |
-| `target.game_build` | none | your game build; lets `mtpm` say if a mod was tested on it. On a client, `mtpm` checks the EXE itself |
-| `target.platform`, `target.loader`, `target.loader_version` | none | compared with what a mod asks for, if it asks |
-| `target.mod_loader_version` | set for you | leave it out |
-| `runtime.hot_reload` | `false` | allow [`mtmod reload`](lua-api.md#reload-while-you-develop) |
-| `install.strict_compatibility` | `false` | same as always passing `--strict` |
-| `install.restart_policy` | `"report"` from `init` | `"none"` hides the `Restart required` line |
-| `security.require_independent` | `false` | refuse a mod without a VirusTotal report |
-| `security.acknowledge_findings`, `security.allow_unscanned` | none | [accepted scan results](#virus-scan-results), for all mods |
-| `source.type`, `source.repository` | none | `"github-release"` and the repository for mods without their own `source` |
-| `secrets` | none | see [Passwords and API keys](#passwords-and-api-keys) |
-
-For each mod, in `[dependencies."<id>"]`:
-
-| Field | Meaning |
-| --- | --- |
-| `version` | required, exact, such as `"0.1.0"` |
-| `source` | `"github:owner/repository"`; required unless `[source]` is set |
-| `package_path` | which package in the release; `add` fills it in |
-| `features`, `config` | your choices; everything else keeps the mod's default |
-| `keep_replaced` | see [Old copies of a mod](#old-copies-of-a-mod) |
-| `security` | the `security` fields above, for this mod only |
-| `commit`, `asset` | pin a build from a commit, or a file name |
-
-## Choosing a version
-
-```sh
-mtpm add https://github.com/you/hello-mod@latest
-mtpm add https://github.com/you/hello-mod@0.1.0-rc.1
-```
-
-| After `@` | Installs |
-| --- | --- |
-| `latest` | the newest final release |
-| `latest-compatible` | the final release that best fits your `game_build` |
-| `0.1.0` or `0.1.0-rc.1` | that version |
-| a full commit SHA | the attested build that GitHub Actions made for that commit; needs a GitHub token |
-
-`add` writes the exact version it found to the settings file. Nothing updates by
-itself.
-
-`github:you/hello-mod@latest` is a shorter way to write the same address.
-
-If a release holds several mods, add the path:
-`https://github.com/owner/repository/path@latest`.
-
-## Lock file and `--locked`
-
-`motortown.lock` records the exact version, file hashes and settings of every
-installed mod. Keep it together with `motortown.toml`.
-
-Use `install --locked` for automatic starts and deployments. It never changes
-either file.
-
 | Situation | `install --locked` |
 | --- | --- |
-| nothing changed since the last install | prints `Installation is already current`, no network |
-| an installed file is missing | downloads the mod again and restores it |
-| an installed file was edited | refuses |
-| a file was added to a mod's folder | refuses |
-| the settings file and the lock file disagree | refuses and lists the differences |
-| there is no lock file | refuses |
-| a password or API key has a new value | writes it, no network |
-| `mtpm` or `--strict` changed | checks everything again over the network |
-| the release is not attested for the locked repository | refuses, see [Trust](trust.md) |
-| the lock file is from an `mtpm` that used signing keys | refuses, run `mtpm install` once |
+| nothing changed | `Installation is already current`, no network |
+| installed files are missing | downloads the locked release files and restores them |
+| a file was edited, or added to a mod's folder | refuses |
+| settings and lock disagree | refuses and lists the differences |
+| no lock file | refuses |
+| a secret has a new value | writes it, no network |
+| another `mtpm` program, or `--strict` changed | checks everything again over the network |
 
-"No network" also means no check for new versions or new scan results.
+The download of locked releases does not use the GitHub API, so it needs no token and
+has no hourly limit. Commit snapshots are the exception. "No network" also means no
+check for new versions or new scan results.
 
-When `--locked` does need the network, it downloads the locked release files
-directly. That needs no token and does not count against GitHub's
-hourly API limit. Only mods pinned to a commit still use the API.
+To go back, restore your saved `motortown.toml` and `motortown.lock` together and run
+`mtpm install --locked`.
 
-The attestation, the repository and all hashes are checked as always, without asking
-Sigstore or the GitHub API. Only commands without `--locked` also check that the
-release tag still points to the attested commit. A moved tag cannot change what
-`--locked` installs.
+## Virus scan results
 
-For each mod, the lock file also says who released it: `source` and
-`source_repository_id` are the author's repository, `signer_workflow` and
-`signer_digest` the release workflow with its version and commit.
-[More](trust.md#what-is-checked)
+The author's release can carry a VirusTotal result. `mtpm` prints it with a link. You
+need no VirusTotal key.
 
-A lock file from an `mtpm` that still used signing keys does not work any more. Run
-`mtpm install` once to write a new one. An older `mtpm` cannot read the new file.
+| Result | What `mtpm` does |
+| --- | --- |
+| no engine flags the mod | installs it |
+| engines flag the mod | installs nothing and lists the findings |
+| no result | installs nothing |
 
-## Going back to an earlier version
-
-For one mod:
+To install anyway, open the link, then run the command again with the `--allow` that the
+message names:
 
 ```sh
-mtpm update you.hello-mod --to 0.1.0
+mtpm add https://github.com/OWNER/REPOSITORY@1.0.0 --allow <fingerprint>   # flagged
+mtpm add https://github.com/OWNER/REPOSITORY@1.0.0 --allow no-scan         # not scanned
 ```
 
-For the whole server, restore your saved `motortown.toml` and `motortown.lock`
-together, then:
+These two were not run here: they need a flagged or unscanned release.
 
-```sh
-mtpm install --locked
+`mtpm` records your decision in the settings file, for exactly that package:
+
+```toml
+[dependencies."<id>".security]
+acknowledge_findings = ["<fingerprint>"]
+allow_unscanned = ["<SHA-256 of the package>"]
 ```
 
-The old releases must still be on GitHub.
+`install --locked` then needs no flag. A new version or a new finding needs a new
+decision. `--allow` works with `add`, `install` and `update`, not with `--locked`.
+`no-scan` covers every mod that one command installs.
+
+**Your own lookup.** With a VirusTotal key, `mtpm` also asks VirusTotal by hash and uses
+the newer result. Save the key with `mtpm auth vt`, or set `MOTORTOWN_VT_API_KEY`.
+`mtpm` never uploads anything.
+
+`mtpm security findings` lists each finding, the author's comment and the fingerprint.
+It takes `--locked`.
+
+## UE4SS
+
+`mtpm` installs the official UE4SS 4.0.0, pinned by hash, when a mod needs it. It turns
+off the UE4SS consoles, debug keys and reload triggers.
+
+| Target | Starts UE4SS | Set under Wine or Proton |
+| --- | --- | --- |
+| `dedicated` | `version.dll`, built by this project; the server does not load UE4SS's own proxy | `WINEDLLOVERRIDES="version=n,b"` |
+| `client` | `dwmapi.dll`, from UE4SS | `WINEDLLOVERRIDES="dwmapi=n,b"` |
+
+Keep what you already have in that variable and add to it with `;`.
+
+- `mtpm` refuses if the game program is there but cannot load UE4SS. Without the
+  program it installs with a warning.
+- Another UE4SS version, or a `version.dll` or `dwmapi.dll` that `mtpm` did not
+  install, must be moved away first.
+- The UE4SS mods `CheatManagerEnablerMod`, `ConsoleCommandsMod`, `ConsoleEnablerMod`
+  and `Keybinds` must be off.
+- `MTMOD_UE4SS_ARCHIVE=/path/to/UE4SS_v4.0.0.zip` uses a local copy instead of the
+  download.
 
 ## Old copies of a mod
 
 A mod can name plain UE4SS mods that it replaces. While UE4SS would still load one,
-`mtpm` refuses to install, because the mod would run twice. It never changes the
-old folders or `mods.txt` itself.
+`mtpm` refuses, because the mod would run twice. It does not change the old files.
+Remove the old folder in `ue4ss/Mods/`, or set `<Name> : 0` in `mods.txt` and delete its
+`enabled.txt`.
 
-1. Stop the server.
-2. Delete the old folder in `ue4ss/Mods/`. Or set `<Name> : 0` in `mods.txt` and
-   delete `enabled.txt` in the folder.
-3. Run the command again.
-
-To run both on purpose, name the old one, then run `mtpm install`:
+To run both on purpose:
 
 ```toml
-[dependencies."you.hello-mod"]
-version = "0.1.0"
-source = "github:you/hello-mod"
-keep_replaced = ["HelloMod"]
+[dependencies."rafal.production-export"]
+keep_replaced = ["ProductionExport"]
 ```
 
-`mtpm` also looks in the mod folders set in the `[Overrides]` section of
-`UE4SS-settings.ini`. Those must be relative paths inside the server folder.
+(Add the key to the mod's existing table, then run `mtpm install`.)
 
 ## Mod data
 
-Mods save files in `mtmod/data/<mod-id>/`. `mtpm` creates the folder and never
-changes or deletes what is in it, not even on `remove` or `uninstall`.
-
-- The account that runs the game must be able to write there.
-- It must be a real folder, not a symbolic link.
-- To back up, stop the server and copy the folder: `cp -R mtmod/data backup`.
-- To throw away the data of a removed mod, delete its folder.
+Mods save files in `mtmod/data/<mod-id>/`. `mtpm` creates the folder and never changes
+its content, not even on `remove` or `uninstall`. The game's account must be able to
+write there. Back it up with the game stopped.
 
 ## Passwords and API keys
 
-`mtpm` can write a password into one of the server's JSON files, so that it is
-not in `motortown.toml`.
+`mtpm` can write a secret into a JSON file of the server, so that it is not in
+`motortown.toml`.
 
 ```toml
 [secrets]
 "DedicatedServerConfig.json#/HostWebAPIServerApiKey" = "env:SERVER_API_KEY"
 ```
 
-- Left: file in the server folder, `#`, then the path of the key in the JSON.
-- Right: `env:NAME`, `file:/run/secrets/key` or, on Windows, `file:/C:/secrets/key`.
-
-The value goes only into that JSON file. On Linux and macOS the file becomes
-readable by its owner only. The value stays there after `uninstall`. A file that
-a mod owns cannot be used.
-
-## Virus scan results
-
-For every mod, `mtpm` prints one line with the VirusTotal result and its link. The
-result comes with the release, published by the author. You need no VirusTotal key.
-
-| Result | What `mtpm` does |
-| --- | --- |
-| no engine flags the mod | installs it |
-| engines flag the mod | installs nothing, lists what they found |
-| no scan result | installs nothing |
-
-To install the mod anyway, open the link, then run the same command again with the
-`--allow` from the message:
-
 ```sh
-mtpm add https://github.com/you/hello-mod@0.1.0 --allow 5f0c...   # flagged
-mtpm add https://github.com/you/hello-mod@0.1.0 --allow no-scan   # not scanned
+SERVER_API_KEY=... mtpm install
 ```
 
-`--allow` also works with `install` and `update ID --to`. `no-scan` covers all mods
-that this one command installs. `--accept-finding` is the older name of `--allow`.
-
-`mtpm` writes your decision to `motortown.toml`, for exactly this package:
-
-```toml
-[dependencies."you.hello-mod".security]
-allow_unscanned = ["<SHA-256 of the package>"]
-acknowledge_findings = ["<fingerprint>"]
-```
-
-After that, `install` and `install --locked` need no flag, also in
-[containers and CI](containers.md#mods-that-are-flagged-or-not-scanned). A new
-version is a new package and needs a new decision.
-
-**Your own lookup.** With a VirusTotal key, `mtpm` also asks VirusTotal itself and
-uses the newer result: run `mtpm auth vt`, or set `MOTORTOWN_VT_API_KEY`.
-
-## UE4SS
-
-`mtpm` installs UE4SS 4.0.0, the official build, when a mod needs it. It turns off
-the UE4SS consoles, key bindings and reload functions. Your other settings in
-`UE4SS-settings.ini` and `mods.txt` stay.
-
-- On a dedicated server, `version.dll` starts UE4SS. `mtpm` installs its own; do not
-  delete it. Under Wine, `WINEDLLOVERRIDES` must include `version=n,b`.
-- On the game client (`target.type = "client"`), UE4SS's own `dwmapi.dll` starts
-  UE4SS. Nobody has run this in the real game yet.
-- `mtpm` checks that the game can load UE4SS before it installs anything, and at
-  every `install --locked`.
-- Files of another UE4SS version must be moved away first.
-- The built-in mods `CheatManagerEnablerMod`, `ConsoleCommandsMod`,
-  `ConsoleEnablerMod` and `Keybinds` must be off.
-- An old UE4SS may load through `xinput1_3.dll`. `mtpm` does not find it; delete it
-  yourself. An old `version.dll` that `mtpm` did not install must be moved away.
-- To avoid the download, use a local copy:
-
-  ```sh
-  export MTMOD_UE4SS_ARCHIVE=/path/to/UE4SS_v4.0.0.zip
-  ```
+The left side is a file in the server folder, `#`, and the path of the key. The right
+side is `env:NAME` or `file:/absolute/path`. On Linux and macOS the JSON file becomes
+readable by its owner only. The value stays after `uninstall`. A file that a mod owns
+cannot be used.
 
 ## GitHub token
 
-`mtpm` installs from public repositories only and needs no token for that. A token
-helps in two cases:
-
-- GitHub allows 60 requests per hour for each network address without one. Any valid
-  token raises that; it needs no extra permissions.
-- [Builds from a commit](#choosing-a-version) cannot be downloaded without one.
+Mods come from public repositories, so no token is needed. GitHub limits requests
+without one to 60 per hour per network address. A token helps there, and is required for
+commit snapshots.
 
 ```sh
 export MOTORTOWN_GITHUB_TOKEN=<token>
 ```
 
-Or save it once with `mtpm auth github`.
+Or save it in the system's password store: `mtpm auth github` asks for it, and
+`mtpm auth vt` does the same for VirusTotal. Both need a terminal; saving and
+deleting keys was not run for this page.
+
+```sh
+mtpm auth vt status
+```
+
+```text
+macOS Keychain available=false source=none
+```
+
+`mtpm auth vt logout` deletes a saved key.
