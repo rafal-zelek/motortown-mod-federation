@@ -36,7 +36,7 @@ jobs:
       actions: read
       id-token: write
       attestations: write
-    uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@v0.0.1-rc.7
+    uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@v0.0.1-rc.8
     with:
       channel: ${{ contains(inputs.tag, '-rc.') && 'rc' || 'stable' }}
       tag: ${{ inputs.tag }}

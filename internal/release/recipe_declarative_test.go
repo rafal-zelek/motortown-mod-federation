@@ -119,6 +119,10 @@ func TestDeclarativeRecipeBundle(t *testing.T) {
 		descriptor.Version != "1.0.0" || descriptor.Entrypoints.Lua != "Scripts/main.lua" || descriptor.Entrypoints.Native != "native/production.dll" {
 		t.Fatalf("unexpected runtime descriptor: %+v, %v", descriptor, err)
 	}
+	// Someone installing by hand copies this file to mtmod/config/<id>.json.
+	if got, want := string(read("effective-config.json")), `{"config":{"auto_repair":{"threshold":0.1}},"features":{"resume":false}}`+"\n"; got != want {
+		t.Fatalf("effective-config.json = %s, want %s", got, want)
+	}
 	values := config.DependencyConfig{Schema: read(pkg.Config.Schema), Defaults: read(pkg.Config.Defaults)}
 	check := func(wantConfig, wantFeatures string) {
 		t.Helper()

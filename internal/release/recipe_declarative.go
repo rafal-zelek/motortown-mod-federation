@@ -39,6 +39,7 @@ type declarativeRecipe struct {
 	// It is empty for the only mod of a [mod] recipe.
 	prefix           string
 	schema, defaults []byte
+	effective        []byte
 	targets          []string
 }
 
@@ -339,6 +340,20 @@ func (r *declarativeRecipe) packageManifest() (manifest.PackageManifest, error) 
 	}
 	// The package version comes from the effective release version, including CLI overrides.
 	pkg.Version = ""
+	resolved, err := config.Resolve(pkg, config.DependencyConfig{Schema: r.schema, Defaults: r.defaults})
+	if err != nil {
+		return pkg, err
+	}
+	// mtpm renders the operator's values over this template. Without mtpm it
+	// is copied as it is, so it holds the defaults.
+	effective, err := json.Marshal(struct {
+		Config   map[string]any  `json:"config"`
+		Features map[string]bool `json:"features"`
+	}{resolved.Values, resolved.Features})
+	if err != nil {
+		return pkg, err
+	}
+	r.effective = append(effective, '\n')
 	_, err = config.Render(pkg, config.DependencyConfig{Schema: r.schema, Defaults: r.defaults}, manifest.Target{})
 	return pkg, err
 }
@@ -399,7 +414,7 @@ func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) err
 		path.Join(declarativePayload, runtimeDescriptor): append(descriptor, '\n'),
 		settingsSchema:   r.schema,
 		settingsDefaults: r.defaults,
-		settingsTemplate: []byte(`{"config":{},"features":{}}` + "\n"),
+		settingsTemplate: r.effective,
 	} {
 		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), data, 0600); err != nil {
 			return err
