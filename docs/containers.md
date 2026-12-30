@@ -3,7 +3,8 @@
 Run `mtpm install --locked` before the game starts, so the server has exactly the mods
 in your lock file.
 
-The container and Kubernetes steps on this page were not run for it.
+No container or cluster was run for this page. `install --locked` was run on macOS with
+the two files linked into a separate folder, as a ConfigMap mounts them.
 
 ## Images
 

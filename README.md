@@ -31,7 +31,8 @@ curl -L https://github.com/rafal-zelek/motortown-mod-federation/releases/downloa
 ```
 
 The mod in this example is a test release of
-[motortown-companion](https://github.com/rafal-zelek/motortown-companion). `add` prints:
+[motortown-companion](https://github.com/rafal-zelek/motortown-companion). `add` printed
+this, run on macOS in a stand-in server folder; nothing here was run in the game:
 
 ```text
 rafal.production-export@1.0.0-rc.5 compatibility unknown: target game build is unavailable
