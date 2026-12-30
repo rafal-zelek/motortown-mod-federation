@@ -118,6 +118,9 @@ Snapshots of pull requests and other branches are not.
 - `promote-from` must be on the default branch and have the same version: `v1.2.3-rc.1`
   for `v1.2.3`.
 - github.com only, not GitHub Enterprise Server.
+- Only GitHub-hosted runners. The job that signs checks the files again, and asks GitHub
+  where the job before it ran. It refuses a self-hosted runner that has the label
+  `ubuntu-24.04`. Your own `build` job can run anywhere.
 
 The workflow builds `mtmod` from the tag you name, so changing the tag upgrades both.
 

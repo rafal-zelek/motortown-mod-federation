@@ -71,6 +71,9 @@ type Index struct {
 	// Dev names the installed packages that come from an author's working copy,
 	// with its path. Nothing attests them.
 	Dev map[string]string `json:"dev,omitempty"`
+	// Repositories has the GitHub ID of the repository that each installed
+	// package came from. Another repository may not replace the package.
+	Repositories map[string]string `json:"repositories,omitempty"`
 }
 
 func Load(path string) (Index, error) {

@@ -366,6 +366,10 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 		return nil, err
 	}
 	s.useRoot(&p, false, false)
+	known, err := p.repositories()
+	if err != nil {
+		return nil, err
+	}
 	var notices []UpdateNotice
 	for _, id := range slices.Sorted(maps.Keys(p.project.Dependencies)) {
 		dep := p.project.Dependencies[id]
@@ -394,7 +398,7 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 			return nil, fmt.Errorf("%s: %w", id, err)
 		}
 		latest := release.Package.Version
-		err = release.Close()
+		err = errors.Join(sameRepository(id, release.Signer, known[id]), release.Close())
 		if err != nil {
 			return nil, err
 		}
@@ -511,7 +515,7 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 			return err
 		}
 		remove := removed(index, resolved.packages)
-		next, warnings, err := install.Preview(ctx, p.target, resolved.packages, remove, index)
+		next, warnings, err := install.Preview(ctx, p.target, resolved.packages, remove, index, p.projectPath, p.lockPath)
 		if err != nil {
 			return err
 		}
@@ -521,7 +525,7 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 		}
 		clearMetadata(files)
 		for _, pkg := range resolved.lock.Packages {
-			s.printf("install %s@%s (%s)\n", pkg.ID, pkg.Version, pkg.Asset)
+			s.printf("install %s@%s from %s (%s)%s\n", pkg.ID, pkg.Version, resolver.RepositoryName(pkg.Source), pkg.Asset, neededBy(&p, resolved.packages, pkg.ID))
 		}
 		for _, pkg := range resolved.packages {
 			if pkg.Dev != "" {
@@ -536,6 +540,20 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 		}
 	}
 	return nil
+}
+
+// neededBy says why a package that the settings file does not name is installed.
+func neededBy(p *profile, packages []install.Package, id string) string {
+	if _, direct := p.project.Dependencies[id]; direct {
+		return ""
+	}
+	var dependents []string
+	for _, pkg := range packages {
+		if _, needs := pkg.Archive.Manifest.Dependencies[id]; needs {
+			dependents = append(dependents, pkg.Archive.Manifest.ID)
+		}
+	}
+	return ", needed by " + strings.Join(dependents, ", ")
 }
 
 func (s Service) Doctor(path string) error {

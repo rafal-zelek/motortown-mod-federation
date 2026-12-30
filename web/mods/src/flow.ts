@@ -23,6 +23,7 @@ export type ButtonId =
   | "folder"
   | "retry"
   | "anyway"
+  | "all"
   | "github"
   | "repair"
   | "done";
@@ -57,6 +58,8 @@ export function blockerButtons(
     case "flagged":
     case "unscanned":
       return [{ id: "anyway" }, { id: "cancel", primary: true }];
+    case "alsoInstalls":
+      return [{ id: "cancel" }, { id: "all", primary: true }];
     case "offline":
     case "downloadFailed":
       return [{ id: "cancel" }, { id: "retry", primary: true }];
@@ -76,6 +79,7 @@ export function blockerTextKeys(b: Blocker): [Key, Key] {
     gameRunning: "bl.game",
     foreignLoader: "bl.loader",
     unknownBuild: "bl.build",
+    alsoInstalls: "bl.also",
     offline: "bl.offline",
     downloadFailed: "bl.download",
     attestationMissing: "bl.attMissing",

@@ -239,6 +239,33 @@ func TestScanAndBuildDecisions(t *testing.T) {
 	}
 }
 
+// The author publishes other bytes under a version that the player accepted for
+// an untested game.
+func TestBuildDecisionHoldsForOneFile(t *testing.T) {
+	w := newWorld(t)
+	p := mod(modID, "1.0.0")
+	p.exes = []string{strings.Repeat("b", 64)}
+	w.publish(repo, "v1.0.0", p)
+	_, err := w.apply(change(modID, "1.0.0"), Decisions{})
+	first := wantKind(t, err, KindUnknownBuild).Blockers[0]
+	var decisions Decisions
+	if !decisions.Accept(first) || decisions.Accept(Blocker{Kind: KindUnknownBuild, Mod: modID, Version: "1.0.0", GameSHA256: first.GameSHA256}) {
+		t.Fatalf("%+v", decisions)
+	}
+	p.files = map[string]string{"Scripts/main.lua": "print('something else')"}
+	w.publish(repo, "v1.0.0", p)
+	w.restart(w.dir)
+	must(t, os.RemoveAll(filepath.Join(w.dir, "cache")))
+	_, err = w.apply(change(modID, "1.0.0"), decisions)
+	second := wantKind(t, err, KindUnknownBuild).Blockers[0]
+	if second.SHA256 == first.SHA256 || len(second.SHA256) != 64 || w.exists("mtmod") {
+		t.Fatalf("%+v", second)
+	}
+	decisions.Accept(second)
+	_, err = w.apply(change(modID, "1.0.0"), decisions)
+	must(t, err)
+}
+
 func TestPlanBlockers(t *testing.T) {
 	kinds := func(plan *Plan) (kinds []Kind) {
 		for _, b := range plan.Blockers {
@@ -295,15 +322,14 @@ func TestPlanBlockers(t *testing.T) {
 		w := newWorld(t)
 		c := change(modID, "1.0.0")
 		c.GameBuild, c.TestedBuilds = "0.7.22-B1200", []string{"0.7.21-B1194"}
-		b := only(t, w, c, KindUnknownBuild)
-		// The same decision covers the check before and after the download.
-		p := mod(modID, "1.0.0")
-		p.exes = []string{strings.Repeat("b", 64)}
-		w.publish(repo, "v1.0.0", p)
-		var decisions Decisions
-		decisions.Accept(b)
-		_, err := w.apply(c, decisions)
-		must(t, err)
+		// Plan can only warn: there is no file yet that the player could accept.
+		if plan := w.planFor(c); !plan.Untested || len(plan.Blockers) != 0 {
+			t.Fatalf("%+v", plan)
+		}
+		c.GameBuild = c.TestedBuilds[0]
+		if plan := w.planFor(c); plan.Untested {
+			t.Fatalf("%+v", plan)
+		}
 	})
 	t.Run("changed files", func(t *testing.T) {
 		w := newWorld(t)

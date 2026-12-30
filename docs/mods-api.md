@@ -96,7 +96,7 @@ type ModDetails = ModSummary & {
   screenshots: { image: string; caption: Localized }[];
   versions: { version: string; date?: string; notes: string[] }[]; // newest first
   testedBuilds: string[];
-  nativeCode: boolean | null;                  // null until the package was inspected
+  nativeCode: boolean | null;                  // a DLL, EXE or other Windows program code, under any name; null until the package was inspected
   provenance: {
     status: "verified" | "rejected" | "notChecked" | "offline"; // rejected = attestation only
     virusTotal?: { status: "clean" | "flagged" | "none"; flagged: number; total: number; date?: string; url?: string };
@@ -134,7 +134,7 @@ type Operation = {
 
 type OperationAnswer =
   | { answer: "continue" }                  // check again / try again
-  | { answer: "accept"; digest: string }    // only unknownBuild, flagged, unscanned
+  | { answer: "accept"; digest: string }    // unknownBuild, alsoInstalls, flagged, unscanned
   | { answer: "cancel" };
 ```
 
@@ -157,13 +157,14 @@ cancellable is `409`.
 | --- | --- | --- | --- |
 | `gameRunning` | check, install | `running` (keep it current) | continue, cancel |
 | `foreignLoader` | check | `paths` | continue, cancel |
-| `unknownBuild` | check | `build`, `testedBuilds` (newest first), `digest` | accept, cancel |
+| `unknownBuild` | verify | `build`, `testedBuilds` (newest first), `digest` of the file and the game | accept, cancel |
 | `offline` | download | | continue, cancel |
 | `downloadFailed` | download | `missing` (true when GitHub has no such file: the release is not published or was removed) | continue, cancel |
 | `attestationMissing` | verify | `releaseUrl` | cancel |
 | `attestationInvalid` | verify | `releaseUrl` | cancel |
 | `catalogMismatch` | verify | `releaseUrl` | cancel |
 | `releaseReplaced` | verify | `releaseUrl` | cancel |
+| `alsoInstalls` | verify | `packages: {id, name, repo, version}[]` that come with the mod, `digest` of the list | accept, cancel |
 | `flagged` | verify | `digest`, `flagged`, `total`, `detections: {engine, name}[]`, `reportUrl` | accept, cancel |
 | `unscanned` | verify | `digest` | accept, cancel |
 | `interrupted` | install | `modId` | cancel (the page starts a `repair`) |
@@ -171,5 +172,5 @@ cancellable is `409`.
 There is deliberately no way to waive the attestation, a catalog mismatch or a
 replaced release: `accept` on them is `409`. Acceptance is bound to the echoed
 `digest` (a different digest is `409`) and stored per file; for `unknownBuild`
-store it with the game executable's digest as well. The four hard kinds also
+store the digests of the file and of the game executable. The four hard kinds also
 set `block` on the mod until the author publishes a new version.

@@ -170,4 +170,9 @@ type Package struct {
 	// Dev is the working copy that the package was built from, or empty for a
 	// verified one.
 	Dev string
+	// RepositoryID is the GitHub ID of the repository that attested the package.
+	RepositoryID string
+	// Runtime marks the installer's own package of UE4SS and the Lua host, which
+	// alone may write their files.
+	Runtime bool
 }

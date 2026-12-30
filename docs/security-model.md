@@ -32,7 +32,8 @@ A release holds `release-manifest.sigstore.json`, a signed statement about the r
 
 - [Sigstore](https://www.sigstore.dev) issued its certificate, and it is in Sigstore's
   public log.
-- A GitHub-hosted runner made it.
+- A GitHub-hosted runner made it. The workflow signs only files that it checked on such a
+  runner.
 - The [release workflow](github-actions.md) of this repository made it, called by a
   release tag.
 - It was made for the repository you named.
@@ -46,8 +47,22 @@ Attested by GitHub: built by github.com/rafal-zelek/motortown-companion, release
 ```
 
 The [lock file](mtpm.md#lock-file-and---locked) records the repository, its GitHub ID,
-the workflow and all hashes. `install --locked` checks them all again. So someone who
-takes over the name of a deleted repository is refused.
+the workflow and all hashes. `install --locked` checks them all again. Every other
+command compares the repository's GitHub ID, also for a new version. So someone who
+takes over the name of a deleted repository is refused, until you remove the mod and add
+it again.
+
+A mod can bring other mods. Each comes from the repository that the signed manifest of the
+first one names, and is checked in the same way. `mtpm plan` and the Mods page list them
+with their repositories; the page does so before it installs. A mod that is installed
+from one repository is never replaced by one from another. A launcher can also
+[reserve](client-api.md#reserved-mods) the IDs of its own mods.
+
+A mod can put files into the game folder, but not everywhere. Refused are your settings
+and lock file, the installer's `.mtpm`, the files of UE4SS and the Lua host,
+`mtmod/control`, `mtmod/data`, and everything of another mod in `mtmod/mods` and
+`mtmod/config`. So are names like `NAME~1`, which Windows can open as another file. This
+keeps the records honest; it does not limit what the mod does once the game runs.
 
 `mtpm` installs only from public repositories.
 
@@ -58,6 +73,10 @@ takes over the name of a deleted repository is refused.
 - `add`, `install`, `update`, `plan` and `verify` refresh it from
   `tuf-repo-cdn.sigstore.dev`. Commands that install keep it in `.mtpm/sigstore/`.
   Without access to that host they use the last known list.
+- A stored list that claims to be newer than what Sigstore offers is replaced, with a
+  warning. If Sigstore offers less than `mtpm` was built with, the command stops. While
+  the host cannot be reached, a list that somebody put into `.mtpm/sigstore/` is trusted:
+  whoever can write there can also change the installed mods.
 - `install --locked` never downloads it. It uses the stored list or the one built into
   `mtpm`.
 - `--trusted-root FILE` replaces every other list. Take the file only from a computer

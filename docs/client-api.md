@@ -70,7 +70,7 @@ err := modsui.Serve(ctx, "127.0.0.1:0", modsui.Options{Dir: dir}, func(url strin
 | `HomeURL` | none, and no Back |
 | `Language` | that of the browser; `"en"` or `"pl"` |
 | `Theme` | the look in [`theme.css`](../web/mods/src/theme.css); `map[string]string{"--mods-accent": "#0a7"}` changes one colour |
-| `Repositories` | none; `Reserved` lists mod IDs that no other repository can offer |
+| `Repositories` | none; `Reserved` lists mod IDs that [no other repository](#reserved-mods) can provide, `ID` is the repository's number on GitHub |
 | `FindGame` | the game in the Steam libraries of a Windows PC |
 | `OpenURL`, `OpenFolder` | the system's browser and file manager |
 | `Transport` | `http.DefaultTransport` |
@@ -151,19 +151,45 @@ text is for logs. `Error.Step` says where `Apply` stopped, and `Error.Blockers`
 has everything that has to change first. Blockers known without a download are
 already in `Plan.Blockers`, which is not an error.
 
+| `Kind` | What to do |
+| --- | --- |
+| `more-packages` | other mods come with this one. Show `Blocker.Packages`, which has each with its repository, then `Plan.Confirm(blocker)` |
+
 | Player may accept | Never |
 | --- | --- |
-| `flagged`, `unscanned`, `unknown-build` | all others, such as `attestation-missing`, `attestation-invalid`, `catalog-mismatch`, `release-replaced`, `repository-changed` |
+| `flagged`, `unscanned`, `unknown-build` | all others, such as `attestation-missing`, `attestation-invalid`, `catalog-mismatch`, `release-replaced`, `repository-changed`, `reserved-mod` |
 
-To go on, pass the blocker to `Decisions.Accept` and call `Apply` with the same
-plan. A decision holds for one file, or for one mod version on one build of the
-game. Accepted scan results are saved in `motortown.toml`. The decision about
+`Plan` uses no network, so `Plan.Packages` has only the mod itself. `Apply` finds its
+dependencies and stops with `more-packages` before it writes anything, unless they are
+confirmed or the same files are recorded already. A confirmation holds for exactly the listed files. Other
+blockers of the same call are in the same error, final ones first.
+
+To go on, pass a waivable blocker to `Decisions.Accept` and call `Apply` with the same
+plan. A decision holds for one file, and `unknown-build` also for one build of
+the game: other bytes under the same version ask again. `Plan` knows no file yet, so
+with `Change.GameBuild` it only warns, in `Plan.Untested`. Accepted scan results are saved in `motortown.toml`. The decision about
 the game build is not saved: keep it yourself if you do not want to ask again.
 
 `Apply` does not trust the plan. Under the installation lock, right before the
 first write, it checks again that the game is closed and that neither the game
 nor the mods changed. It extracts the bytes in memory that it verified, not a file
 that it opens again.
+
+## Reserved mods
+
+Anybody can publish a mod under any ID, also as a dependency of another mod. Reserve the
+IDs of your own mods, so that only your repository can provide them:
+
+```go
+client.Options{Reserved: map[string]client.Reservation{
+	"author.lights": {Repository: "author/mods", RepositoryID: "1508953090"},
+}}
+```
+
+With `RepositoryID` only the number counts, so a rename changes nothing and nobody can
+take over the name: `gh api repos/OWNER/NAME --jq .id`. Without it the name counts. Any
+other provider is refused with `reserved-mod`. For the Mods screen, set
+`modsui.Repository.ID` and `Reserved`.
 
 ## What the launcher has to do
 
@@ -215,7 +241,8 @@ file must be exactly `client.UE4SSURL`.
   `Status`, `Apply` and `Remove` fail.
 - A `Client` is safe for concurrent use. One change runs at a time, others get
   `busy`. Use one `Client` per `Dir`.
-- A release is at most 256 MB and is held in memory.
+- A release is at most 256 MB, and a mod with all its dependencies 512 MB, because they
+  are in memory together. More is `too-large`.
 - `Plan` refuses an older version than the installed one.
 - A running game is detected only on Windows.
 - A release that was published under an old repository name can be installed only

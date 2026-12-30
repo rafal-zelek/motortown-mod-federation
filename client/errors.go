@@ -24,7 +24,8 @@ const (
 	// KindNotFound: there is no such repository, it is private, or it has no
 	// such file. GitHub answers the same for all three.
 	KindNotFound Kind = "not-found"
-	// KindInvalid: the catalog or one of its files breaks the rules.
+	// KindInvalid: the catalog or one of its files breaks the rules, or a mod
+	// wants to write Files that are not its own.
 	KindInvalid Kind = "invalid"
 	// KindTooNew: the catalog has a later format.
 	KindTooNew Kind = "too-new"
@@ -38,12 +39,20 @@ const (
 	// KindDownloadFailed: the release is not there (HTTPStatus 404), or the
 	// download broke off.
 	KindDownloadFailed Kind = "download-failed"
+	// KindTooLarge: a release is over the limit for one release, or a mod with its
+	// dependencies is over the limit for one change.
+	KindTooLarge Kind = "too-large"
 
 	// Blockers that the player can accept through Decisions.
 
 	KindUnknownBuild Kind = "unknown-build"
 	KindFlagged      Kind = "flagged"
 	KindUnscanned    Kind = "unscanned"
+
+	// KindMorePackages: other mods come with this one. Packages is the full list,
+	// which the player has not seen yet. Show it, call Plan.Confirm and then Apply
+	// again.
+	KindMorePackages Kind = "more-packages"
 
 	// Blockers of the release. Nothing can waive them.
 
@@ -57,6 +66,9 @@ const (
 	// KindRepositoryChanged: another repository has the name, or offers the mod,
 	// of the one that was trusted first.
 	KindRepositoryChanged Kind = "repository-changed"
+	// KindReserved: only another repository may provide this mod; see
+	// Options.Reserved. Packages is what was refused.
+	KindReserved Kind = "reserved-mod"
 	// KindIncompatible: the mod does not run on this game or loader at all.
 	KindIncompatible Kind = "incompatible"
 
@@ -150,7 +162,7 @@ type Blocker struct {
 	// Mod and Version are what it is about, maybe a dependency.
 	Mod     string `json:"mod,omitempty"`
 	Version string `json:"version,omitempty"`
-	// SHA256 is the file that a scan decision is about.
+	// SHA256 is the file that a decision is about.
 	SHA256 string `json:"sha256,omitempty"`
 	Scan   *Scan  `json:"scan,omitempty"`
 	// GameSHA256 is the game program that nobody tested the mod with.
@@ -160,15 +172,17 @@ type Blocker struct {
 	Mods []string `json:"mods,omitempty"`
 	// Owner is the settings file of KindManagedElsewhere.
 	Owner string `json:"owner,omitempty"`
+	// Packages are those of KindMorePackages and KindReserved.
+	Packages []PlannedPackage `json:"packages,omitempty"`
 }
 
-// Waivable reports whether the player may accept it.
+// Waivable reports whether the player may accept it through Decisions.
 func (b Blocker) Waivable() bool {
 	return b.Kind == KindFlagged || b.Kind == KindUnscanned || b.Kind == KindUnknownBuild
 }
 
-// Decisions are what the player accepted. Each entry holds for one file, or for
-// one mod version on one build of the game. There is deliberately none for a
+// Decisions are what the player accepted. Each entry holds for one file, and
+// UnknownBuild also for one build of the game. There is deliberately none for a
 // missing attestation or a release that is not what the catalog says.
 type Decisions struct {
 	Flagged      []FlaggedDecision `json:"flagged,omitempty"`
@@ -183,9 +197,12 @@ type FlaggedDecision struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// BuildDecision accepts one file of a mod on one build of the game that nobody
+// tested it with.
 type BuildDecision struct {
 	Mod        string `json:"mod"`
 	Version    string `json:"version"`
+	SHA256     string `json:"sha256"`
 	GameSHA256 string `json:"gameSha256"`
 }
 
@@ -197,8 +214,8 @@ func (d *Decisions) Accept(b Blocker) bool {
 		d.Flagged = append(d.Flagged, FlaggedDecision{b.SHA256, b.Scan.Fingerprint})
 	case b.Kind == KindUnscanned && b.SHA256 != "":
 		d.Unscanned = append(d.Unscanned, b.SHA256)
-	case b.Kind == KindUnknownBuild && b.GameSHA256 != "":
-		d.UnknownBuild = append(d.UnknownBuild, BuildDecision{b.Mod, b.Version, b.GameSHA256})
+	case b.Kind == KindUnknownBuild && b.SHA256 != "" && b.GameSHA256 != "":
+		d.UnknownBuild = append(d.UnknownBuild, BuildDecision{b.Mod, b.Version, b.SHA256, b.GameSHA256})
 	default:
 		return false
 	}
@@ -254,6 +271,8 @@ func localError(err error) error {
 		dependency   *commands.DependencyError
 		conflict     *ownership.ConflictError
 		incompatible *commands.IncompatibleError
+		repository   *commands.RepositoryError
+		territory    *ownership.TerritoryError
 		file         *fs.PathError
 	)
 	refuse := func(b Blocker) error {
@@ -278,6 +297,10 @@ func localError(err error) error {
 		return refuse(Blocker{Kind: KindModConflict, Mod: dependency.Needs, Version: dependency.Version, Mods: []string{dependency.Package}})
 	case errors.As(err, &conflict):
 		return refuse(Blocker{Kind: KindModConflict, Files: []string{conflict.Path}, Mods: conflict.Packages})
+	case errors.As(err, &territory):
+		return refuse(Blocker{Kind: KindInvalid, Mod: territory.Package, Files: []string{territory.Path}})
+	case errors.As(err, &repository):
+		return refuse(Blocker{Kind: KindRepositoryChanged, Mod: repository.Mod})
 	case errors.As(err, &incompatible), errors.As(err, &program):
 		return refuse(Blocker{Kind: KindIncompatible})
 	case errors.As(err, &file):

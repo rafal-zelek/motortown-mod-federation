@@ -99,12 +99,22 @@ type TrustedRoot struct {
 	host       string
 	refreshErr error
 	storeErr   error
+	// replaced is the version that a stored root claimed, if Sigstore had no such
+	// version and its root took that place.
+	replaced int64
 }
+
+// errOlder means that a mirror offers less than the binary itself holds.
+var errOlder = errors.New("it is out of date")
 
 // Open returns the newest of the stored and the embedded trusted root. Unless
 // Offline is set, it first refreshes the stored one from Sigstore's TUF
 // repository. A failed refresh is not an error: what the last known root covers
 // still verifies, and Verify names the refresh if it does not.
+//
+// Only the embedded root is an anchor. The version of a stored root is that
+// file's own word, so it is no reason to refuse what Sigstore offers now: a
+// planted file could claim a version that Sigstore never reaches, and stay.
 func (r Roots) Open(ctx context.Context) (*TrustedRoot, error) {
 	if r.Override != "" {
 		data, err := readRootFile(r.Override)
@@ -129,17 +139,25 @@ func (r Roots) Open(ctx context.Context) (*TrustedRoot, error) {
 	if stored, err := r.stored(); err == nil && stored.version >= best.version {
 		best = stored
 	}
+	claimed := best.version
 	result := &TrustedRoot{offline: r.Offline, host: mirror.Hostname()}
 	if !r.Offline {
-		fresh, err := source.refresh(ctx, best.version)
+		fresh, err := source.refresh(ctx)
 		if err == nil {
 			best = fresh
+			if fresh.version < claimed {
+				result.replaced = claimed
+			}
 			if r.Dir != "" && !r.ReadOnly {
 				result.storeErr = r.store(fresh)
 			}
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, errOlder) && claimed > source.Version {
+			return nil, &rootError{fmt.Sprintf("the Sigstore root in %s claims version %d, which %s does not confirm; delete that folder and try again",
+				r.Dir, claimed, result.host), err}
 		}
 		result.refreshErr = err
 	}
@@ -208,9 +226,9 @@ func (r Roots) store(s snapshot) error {
 
 // refresh downloads the current root through TUF. The client starts from the
 // TUF root in the binary and follows every rotation since, so an expired TUF
-// root in an old binary still works. TUF metadata is not kept between runs;
-// minimum takes over its protection against a rollback.
-func (s Source) refresh(ctx context.Context, minimum int64) (snapshot, error) {
+// root in an old binary still works. TUF metadata is not kept between runs, so
+// the version in the binary is the protection against a rollback.
+func (s Source) refresh(ctx context.Context) (snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
 	cache, err := os.MkdirTemp("", "mtpm-tuf-*")
@@ -241,8 +259,8 @@ func (s Source) refresh(ctx context.Context, minimum int64) (snapshot, error) {
 	if err := json.Unmarshal(raw, &targets); err != nil {
 		return snapshot{}, err
 	}
-	if targets.Signed.Version < minimum {
-		return snapshot{}, fmt.Errorf("it offers version %d, older than the known version %d", targets.Signed.Version, minimum)
+	if targets.Signed.Version < s.Version {
+		return snapshot{}, fmt.Errorf("%w: it offers version %d, older than the built-in version %d", errOlder, targets.Signed.Version, s.Version)
 	}
 	if _, _, err := parseRoot(data); err != nil {
 		return snapshot{}, err

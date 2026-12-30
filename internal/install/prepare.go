@@ -55,6 +55,8 @@ type plan struct {
 	changes []change
 	// inPlace is explained at Transaction.InPlace.
 	inPlace bool
+	// operator are the settings and the lock file, which no package may touch.
+	operator []string
 }
 
 // ModifiedError refuses to overwrite a file or setting that the packages do not
@@ -66,12 +68,15 @@ type ModifiedError struct {
 
 func (e *ModifiedError) Error() string { return e.text }
 
-func Preview(ctx context.Context, target Target, packages []Package, remove []string, index ownership.Index) (ownership.Index, []string, error) {
+// Preview is Prepare without a transaction: it writes nothing. The
+// metadataPaths are those of Begin.
+func Preview(ctx context.Context, target Target, packages []Package, remove []string, index ownership.Index, metadataPaths ...string) (ownership.Index, []string, error) {
 	root, err := targetRoot(target)
 	if err != nil {
 		return ownership.Index{}, nil, err
 	}
 	p := newPlan(ctx, root, "")
+	p.operator = metadataPaths
 	return p.prepare(packages, remove, index)
 }
 
@@ -99,7 +104,7 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 
 	next := index
 	next.Claims = nil
-	next.Replaces, next.Dev = nil, nil
+	next.Replaces, next.Dev, next.Repositories = nil, nil, nil
 	keepReplaces := func(id string, names []string) {
 		if len(names) == 0 {
 			return
@@ -114,23 +119,29 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 			keepReplaces(id, names)
 		}
 	}
-	keepDev := func(id, source string) {
-		if source == "" {
+	keep := func(kept *map[string]string, id, value string) {
+		if value == "" {
 			return
 		}
-		if next.Dev == nil {
-			next.Dev = make(map[string]string)
+		if *kept == nil {
+			*kept = make(map[string]string)
 		}
-		next.Dev[id] = source
+		(*kept)[id] = value
 	}
 	for id, source := range index.Dev {
 		if !replacing[id] {
-			keepDev(id, source)
+			keep(&next.Dev, id, source)
+		}
+	}
+	for id, repository := range index.Repositories {
+		if !replacing[id] {
+			keep(&next.Repositories, id, repository)
 		}
 	}
 	for _, pkg := range packages {
 		keepReplaces(pkg.Archive.artifact.PackageID, pkg.Archive.Manifest.Replaces)
-		keepDev(pkg.Archive.artifact.PackageID, pkg.Dev)
+		keep(&next.Dev, pkg.Archive.artifact.PackageID, pkg.Dev)
+		keep(&next.Repositories, pkg.Archive.artifact.PackageID, pkg.RepositoryID)
 	}
 	for _, claim := range index.Claims {
 		if !replacing[claim.Package] {
@@ -269,7 +280,7 @@ func (p *plan) collect(pkg Package, number int) error {
 	// exception because each mapping is staged and replaced as its own unit.
 	mapped := make(map[string]bool)
 	for _, mapping := range m.ManagedPaths {
-		if err := ownership.ValidatePath(mapping.Target); err != nil {
+		if err := p.checkTerritory(pkg, m.ID, mapping.Target, mapping.Strategy); err != nil {
 			return err
 		}
 		target := ownership.Fold(mapping.Target)
@@ -321,7 +332,7 @@ func (p *plan) collect(pkg Package, number int) error {
 						continue
 					}
 					destination := mapping.Target + "/" + relative
-					if err := ownership.ValidatePath(destination); err != nil {
+					if err := p.checkTerritory(pkg, m.ID, destination, ownership.File); err != nil {
 						return err
 					}
 					var output string
@@ -403,6 +414,42 @@ func (p *plan) collect(pkg Package, number int) error {
 	// Detect an archive modified in place while it was being read.
 	_, err = checkArchive(file, input.artifact)
 	return err
+}
+
+// checkTerritory refuses a path that the package may not write.
+func (p *plan) checkTerritory(pkg Package, id, path, kind string) error {
+	check := ownership.ValidatePath(path)
+	if !pkg.Runtime {
+		check = ownership.Territory(id, path, kind)
+	}
+	if check != nil {
+		return check
+	}
+	target := filepath.Join(p.root, filepath.FromSlash(path))
+	folded := ownership.Fold(target)
+	info, statErr := os.Stat(target)
+	for _, file := range p.operator {
+		names := []string{file}
+		// The settings may be named through a link that the target is not.
+		if folder, err := filepath.EvalSymlinks(filepath.Dir(file)); err == nil {
+			names = append(names, filepath.Join(folder, filepath.Base(file)))
+		}
+		if real, err := filepath.EvalSymlinks(file); err == nil {
+			names = append(names, real)
+		}
+		same := false
+		for _, name := range names {
+			name = ownership.Fold(name)
+			same = same || name == folded || !ownership.Shared(kind) && strings.HasPrefix(name, folded+string(filepath.Separator))
+		}
+		if other, err := os.Stat(file); err == nil && statErr == nil {
+			same = same || os.SameFile(info, other)
+		}
+		if same {
+			return &ownership.TerritoryError{Package: id, Path: path, Owner: "the operator (" + filepath.Base(file) + ")"}
+		}
+	}
+	return nil
 }
 
 type contextReader struct {

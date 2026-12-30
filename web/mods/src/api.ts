@@ -106,6 +106,12 @@ export type Blocker =
       testedBuilds: string[];
       digest: string;
     }
+  | {
+      /** Other mods come with this one. `digest` stands for exactly this list. */
+      kind: "alsoInstalls";
+      digest: string;
+      packages: { id: string; name: string; repo: string; version: string }[];
+    }
   | { kind: "offline" }
   | { kind: "downloadFailed"; missing?: boolean }
   | { kind: HardBlockKind; releaseUrl: string }

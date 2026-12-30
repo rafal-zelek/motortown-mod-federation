@@ -20,6 +20,13 @@ import (
 // hold what was asked for.
 var ErrOtherRelease = errors.New("the release contains something else")
 
+// ErrTooLarge means that a package is larger than the release that holds it.
+var ErrTooLarge = errors.New("a package is larger than the release that holds it")
+
+// maxUnpacked bounds a package in a release that is in memory. mtmod stores
+// packages uncompressed there, so one that grows is made to fill the memory.
+func maxUnpacked(envelope int64) int64 { return envelope + 1<<20 }
+
 // Wanted names one package of a release that the caller has downloaded.
 type Wanted struct {
 	// Repository is the URL the release came from, and RepositoryID the GitHub ID
@@ -63,6 +70,9 @@ func (c *Client) ReadEnvelope(ctx context.Context, envelope []byte, want Wanted)
 	}
 	var best *Resolved
 	for _, artifact := range artifacts {
+		if artifact.ArchiveSize > maxUnpacked(int64(len(envelope))) {
+			return nil, fmt.Errorf("%w: %s", ErrTooLarge, artifact.Asset)
+		}
 		item := candidate{release: release, root: attested.root, rootHash: manifest.SHA256(attested.payload), signer: attested.signer, artifact: artifact}
 		resolved, err := item.read(ctx, session)
 		if err != nil {
@@ -130,7 +140,7 @@ func Peek(envelope []byte, id, version string) (manifest.PackageManifest, error)
 			return none, err
 		}
 		defer file.Close()
-		inner, err := io.ReadAll(io.LimitReader(file, min(artifact.ArchiveSize, int64(len(envelope))*8)))
+		inner, err := io.ReadAll(io.LimitReader(file, min(artifact.ArchiveSize, maxUnpacked(int64(len(envelope))))))
 		if err != nil {
 			return none, err
 		}

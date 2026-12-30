@@ -34,7 +34,10 @@ A failed `mtpm` command leaves the installed mods as they were.
 | `the release workflow was called at "…"; …` | author: call the workflow by a release tag and publish again |
 | `the attestation was made in a private repository; …` | author: make the repository public and publish again |
 | `cannot verify the attestation: … is unknown to …` | your Sigstore keys are old. Allow `tuf-repo-cdn.sigstore.dev`, or see [Sigstore keys](security-model.md#sigstore-keys) |
+| `ignored the stored Sigstore trusted root: …` | somebody or something changed `.mtpm/sigstore/`. The command used Sigstore's own keys; find out who can write there |
+| `the Sigstore root in … claims version …` | the same, but Sigstore's host gave an old list too. Delete that folder and try again |
 | `… its name was taken over` | the locked repository was replaced by another with the same name. Do not update before you know why |
+| `… is another repository than the one it was installed from (GitHub ID …)` | the same, for another version of the mod. If the author did move to a new repository, `mtpm remove` the mod and `add` it again |
 | `… is flagged on VirusTotal`, `… has no VirusTotal scan result.` | read the report; to install anyway, run again with the [`--allow`](mtpm.md#virus-scan-results) in the message |
 | `independent VirusTotal report required (…)` | you set `require_independent`: save a VirusTotal key, or remove it |
 
@@ -53,6 +56,8 @@ A failed `mtpm` command leaves the installed mods as they were.
 | `bundled runtime files or pinned UE4SS archive differ from lock: …` | the lock is from another `mtpm` version: run `mtpm install` once |
 | `refusing to overwrite modified or unowned file "…"` | someone edited or added that file: move it away and run again |
 | `refusing to overwrite modified setting "…" …` | undo the edit, and set the value in `motortown.toml` |
+| `… may not write "…": it belongs to …` | the mod wants to change your settings, UE4SS or another mod. Do not use it; tell the author |
+| `unsafe path "…"` | a file name in the mod does not work on Windows, or can mean another file there, such as `NAME~1`; tell the author |
 | `secret environment variable is unavailable` | set the variable that `[secrets]` names |
 | `target ownership belongs to profile "…"` | this folder was set up with another settings file: pass it with `--file` |
 | `symlink at "…"` | use the real path of the folder |

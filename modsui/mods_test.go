@@ -50,6 +50,7 @@ type fake struct {
 	stops     []error
 	decisions []client.Decisions
 	changes   []client.Change
+	packages  [][]client.PlannedPackage
 	conflict  map[string]string // a mod that has to be removed before
 	calls     []string
 	repaired  *client.Status
@@ -107,6 +108,7 @@ func (f *fake) Apply(ctx context.Context, plan *client.Plan, d client.Decisions,
 	f.mu.Lock()
 	f.decisions = append(f.decisions, d)
 	f.changes = append(f.changes, plan.Change)
+	f.packages = append(f.packages, plan.Packages)
 	var stop error
 	if len(f.stops) > 0 {
 		stop, f.stops = f.stops[0], f.stops[1:]
@@ -583,13 +585,19 @@ func TestAcceptableBlockers(t *testing.T) {
 		State: client.ScanFlagged, Engines: 70, Link: report, Fingerprint: "f", Findings: []client.Finding{{Engine: "Eng", Result: "Trojan"}, {Engine: "Two", Category: "suspicious"}},
 	}}
 	unscanned := client.Blocker{Kind: client.KindUnscanned, Mod: lights, Version: "1.2.0", SHA256: fileSum}
-	build := client.Blocker{Kind: client.KindUnknownBuild, Mod: lights, Version: "1.2.0", GameSHA256: gameSum, TestedBuilds: []string{"0.7.9-B1", "0.7.21-B1194"}}
+	build := client.Blocker{Kind: client.KindUnknownBuild, Mod: lights, Version: "1.2.0", SHA256: fileSum, GameSHA256: gameSum, TestedBuilds: []string{"0.7.9-B1", "0.7.21-B1194"}}
+	// Other bytes under the same version are another question.
+	other := build
+	other.SHA256 = strings.Repeat("4", 64)
+	if buildDigest(build) == buildDigest(other) || buildDigest(build) == fileSum {
+		t.Fatal("the digest does not identify the question")
+	}
 
 	for _, tc := range []struct {
 		blocker      client.Blocker
 		kind, digest string
 		step         step
-	}{{flagged, "flagged", fileSum, stepVerify}, {unscanned, "unscanned", fileSum, stepVerify}, {build, "unknownBuild", gameSum, stepCheck}} {
+	}{{flagged, "flagged", fileSum, stepVerify}, {unscanned, "unscanned", fileSum, stepVerify}, {build, "unknownBuild", buildDigest(build), stepVerify}} {
 		t.Run(tc.kind, func(t *testing.T) {
 			e := setup(t)
 			e.add()
@@ -625,7 +633,7 @@ func TestAcceptableBlockers(t *testing.T) {
 		e.add()
 		e.stops = []error{stopAt(build, flagged)}
 		op := e.finish(e.start(actionInstall, lights), opBlocked)
-		op = e.answer(op, "accept", gameSum)
+		op = e.answer(op, "accept", buildDigest(build))
 		if op.State != opBlocked || op.Blocker.Kind != "flagged" || len(e.changes) != 1 {
 			t.Fatalf("%+v", op)
 		}
@@ -634,7 +642,7 @@ func TestAcceptableBlockers(t *testing.T) {
 		// The consent for this version and this game is asked once.
 		e.restart()
 		e.finish(e.start(actionInstall, lights), opDone)
-		if want := (client.BuildDecision{Mod: lights, Version: "1.2.0", GameSHA256: gameSum}); !slices.Contains(e.decisions[2].UnknownBuild, want) || len(e.decisions[2].Flagged) != 0 {
+		if want := (client.BuildDecision{Mod: lights, Version: "1.2.0", SHA256: fileSum, GameSHA256: gameSum}); !slices.Contains(e.decisions[2].UnknownBuild, want) || len(e.decisions[2].Flagged) != 0 {
 			t.Fatalf("%+v", e.decisions[2])
 		}
 	})
@@ -718,9 +726,55 @@ func TestGameRunning(t *testing.T) {
 	}
 }
 
+// Mods that come with another one are listed before anything is installed.
+func TestAlsoInstalls(t *testing.T) {
+	e := setup(t)
+	e.add()
+	list := []client.PlannedPackage{
+		{ID: radio, Version: "2.0.0", Repository: "Author/Mods", RepositoryID: "42", SHA256: gameSum},
+		{ID: "evil.lib", Version: "9.9.9", Repository: "evil/skin", RepositoryID: "666", SHA256: fileSum},
+		{ID: lights, Version: "1.2.0", Repository: author, RepositoryID: "42", SHA256: fileSum},
+	}
+	more := client.Blocker{Kind: client.KindMorePackages, Mod: lights, Version: "1.2.0", Packages: list}
+	unscanned := client.Blocker{Kind: client.KindUnscanned, Mod: lights, Version: "1.2.0", SHA256: fileSum}
+	e.stops = []error{stopAt(unscanned, more)}
+	op := e.finish(e.start(actionInstall, lights), opBlocked)
+	want := []packageView{{radio, "Name of " + radio, author, "2.0.0"}, {"evil.lib", "evil.lib", "evil/skin", "9.9.9"}}
+	if b := op.Blocker; b.Kind != "alsoInstalls" || op.Step != stepVerify || !slices.Equal(b.Packages, want) || len(b.Digest) != 64 {
+		t.Fatalf("%+v", b)
+	}
+	e.refused(op, "accept", fileSum)
+	e.refused(op, "continue", "")
+	op = e.answer(op, "accept", op.Blocker.Digest)
+	if op.State != opBlocked || op.Blocker.Kind != "unscanned" {
+		t.Fatalf("%+v", op)
+	}
+	e.answer(op, "accept", fileSum)
+	e.finish(op, opDone)
+	if len(e.packages) != 2 || len(e.packages[0]) != 0 || !slices.Equal(e.packages[1], list) {
+		t.Fatalf("%+v", e.packages)
+	}
+	// A release that cannot be installed at all asks nothing.
+	e.stops = []error{stopAt(more, client.Blocker{Kind: client.KindReserved, Mod: gps, Packages: list[1:2]})}
+	if op = e.finish(e.start(actionInstall, lights), opFailed); !strings.Contains(op.Error.Message, "evil.lib, evil/skin") {
+		t.Fatalf("%+v", op.Error)
+	}
+}
+
+func TestReservationsReachFederation(t *testing.T) {
+	options := Options{Repositories: []Repository{{Repo: house, ID: "7", Reserved: []string{gps}}}}
+	if got := options.reservations(); len(got) != 1 || got[gps] != (client.Reservation{Repository: house, RepositoryID: "7"}) {
+		t.Fatalf("%+v", got)
+	}
+	options.Dir, options.Token = t.TempDir(), token
+	if _, err := New(options); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFailures(t *testing.T) {
 	all := []client.Kind{
-		client.KindModConflict, client.KindManagedElsewhere, client.KindNotGameFolder, client.KindIncompatible, client.KindInvalid, client.KindNotInstalled,
+		client.KindModConflict, client.KindManagedElsewhere, client.KindReserved, client.KindNotGameFolder, client.KindIncompatible, client.KindInvalid, client.KindTooLarge, client.KindNotInstalled,
 		client.KindDowngrade, client.KindStateChanged, client.KindBusy, client.KindFailed, client.KindCanceled, client.KindInvalidLink, client.KindNotFound, client.KindTooNew, client.KindServerOnly, "a kind of a later version",
 	}
 	for _, kind := range all {

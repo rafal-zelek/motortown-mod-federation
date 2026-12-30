@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -200,6 +202,7 @@ func (tx *Transaction) Prepare(packages []Package, remove []string, index owners
 	}
 	p := newPlan(tx.ctx, tx.root, tx.work)
 	p.inPlace = tx.InPlace
+	p.operator = slices.Sorted(maps.Keys(tx.permitted))
 	updated, warnings, err := p.prepare(packages, remove, index)
 	if err == nil {
 		tx.plan, tx.kept = p, p.kept

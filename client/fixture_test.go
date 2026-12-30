@@ -159,6 +159,10 @@ type pack struct {
 	exes        []string
 	flagged     bool
 	unscanned   bool
+	// paths replaces the mapping of payload to the mod's folder.
+	paths []manifest.ManagedPath
+	// padding is zeros behind the package, which almost vanish in the envelope.
+	padding int
 }
 
 func mod(id, version string) pack {
@@ -192,6 +196,9 @@ func (w *world) release(repository, tag string, packs []pack, claims ...func(*at
 			TestedBuilds: []string{"0.7.21-B1194"}, TestedClientEXEs: p.exes, Dependencies: p.needs, DependencySources: p.sources, Targets: []string{manifest.Client},
 			ManagedPaths: []manifest.ManagedPath{{Source: "payload", Target: "mtmod/packages/" + p.id, Strategy: "directory"}},
 		}
+		if p.paths != nil {
+			pkg.ManagedPaths = p.paths
+		}
 		if p.noLoader {
 			pkg.Engine.ModLoader = ""
 		}
@@ -209,7 +216,7 @@ func (w *world) release(repository, tag string, packs []pack, claims ...func(*at
 		for name, data := range p.files {
 			content["payload/"+name] = []byte(data)
 		}
-		archive := zipped(t, content)
+		archive := append(zipped(t, content), make([]byte, p.padding)...)
 		asset := fmt.Sprintf("package-%d.zip", i)
 		files[asset] = archive
 		sha := digest(archive)
@@ -260,7 +267,16 @@ func (w *world) planFor(change Change) *Plan {
 
 func (w *world) apply(change Change, decisions Decisions) (*Result, error) {
 	w.t.Helper()
-	return w.Apply(w.t.Context(), w.planFor(change), decisions, nil)
+	plan := w.planFor(change)
+	result, err := w.Apply(w.t.Context(), plan, decisions, nil)
+	if KindOf(err) == KindMorePackages {
+		// The player agrees to the dependencies.
+		var stopped *Error
+		errors.As(err, &stopped)
+		plan.Confirm(stopped.Blockers[0])
+		result, err = w.Apply(w.t.Context(), plan, decisions, nil)
+	}
+	return result, err
 }
 
 func (w *world) install(id, version string) *Result {

@@ -221,6 +221,10 @@ func (s Service) planDirect(ctx context.Context, p *profile, index ownership.Ind
 	for _, claim := range index.Claims {
 		claimed[claim.Package] = true
 	}
+	known, err := p.repositories()
+	if err != nil {
+		return nil, err
+	}
 	entries := make(map[string]manifest.LockedPackage)
 	for _, entry := range p.lock.Packages {
 		entries[entry.ID] = entry
@@ -247,6 +251,9 @@ func (s Service) planDirect(ctx context.Context, p *profile, index ownership.Ind
 		p.project.Dependencies = make(map[string]manifest.Dependency)
 	}
 	for _, item := range change.Install {
+		if err := sameRepository(item.Release.Package.ID, item.Release.Signer, known[item.Release.Package.ID]); err != nil {
+			return nil, err
+		}
 		entry, pkg, err := s.lockDirect(ctx, p, target, item)
 		if err != nil {
 			return nil, err
@@ -417,7 +424,7 @@ func (s Service) lockDirect(ctx context.Context, p *profile, target manifest.Tar
 		p.project.Security.AllowUnscanned = union(p.project.Security.AllowUnscanned, item.Security.AllowUnscanned)
 	}
 	archive.Manifest.Replaces, _ = splitReplaced(pkg, dependency.KeepReplaced)
-	return lockedPackage(release, source, target, rating, dependency, effective, digest, contract, scan), install.Package{Archive: archive, Config: values}, nil
+	return lockedPackage(release, source, target, rating, dependency, effective, digest, contract, scan), install.Package{Archive: archive, Config: values, RepositoryID: release.Signer.RepositoryID}, nil
 }
 
 type runtimeIndexFile struct {
@@ -452,7 +459,7 @@ func (s Service) PreviewDirect(ctx context.Context, path string, change DirectCh
 	if err != nil {
 		return err
 	}
-	_, _, err = install.Preview(ctx, p.target, plan.packages, plan.remove, index)
+	_, _, err = install.Preview(ctx, p.target, plan.packages, plan.remove, index, p.projectPath, p.lockPath)
 	return err
 }
 

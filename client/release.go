@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
@@ -91,7 +92,9 @@ type ReleaseInfo struct {
 	TestedBuilds []string `json:"testedBuilds"`
 	// TestedGames are the SHA-256 of the tested game programs.
 	TestedGames []string `json:"testedGames"`
-	// HasDLL means that it holds a program library, not only scripts.
+	// HasDLL means that it holds program code for Windows, such as a DLL, a plugin
+	// or an EXE, and not only scripts and data. The names that files get in the game
+	// folder count, and what is in them.
 	HasDLL bool `json:"hasDll"`
 	// UsesLoader means that it needs UE4SS.
 	UsesLoader   bool         `json:"usesLoader"`
@@ -108,7 +111,7 @@ func releaseURL(repository, tag string) string {
 // ReleaseInfo downloads a release, verifies its attestation and describes one
 // mod in it. The download is kept, so that a following Apply does not repeat it.
 //
-// Kinds: InvalidLink, Offline, DownloadFailed, AttestationMissing,
+// Kinds: InvalidLink, Offline, DownloadFailed, TooLarge, AttestationMissing,
 // AttestationInvalid, CatalogMismatch, RepositoryChanged, Canceled, Failed.
 func (c *Client) ReleaseInfo(ctx context.Context, repository, tag, id string) (*ReleaseInfo, error) {
 	name, err := ParseRepository(repository)
@@ -119,11 +122,11 @@ func (c *Client) ReleaseInfo(ctx context.Context, repository, tag, id string) (*
 	if err != nil {
 		return nil, localError(err)
 	}
-	data, err := c.download(ctx, name, tag, nil)
+	data, err := c.download(ctx, name, tag, maxRelease, nil)
 	if err != nil {
 		return nil, err
 	}
-	want := github.Wanted{Repository: "https://github.com/" + name, RepositoryID: knownID(installed.Lock, name, id), Tag: tag, PackageID: id}
+	want := github.Wanted{Repository: "https://github.com/" + name, RepositoryID: knownID(installed, name, id), Tag: tag, PackageID: id}
 	release, err := c.verify(ctx, data, want)
 	if err != nil {
 		return nil, err
@@ -137,13 +140,15 @@ func (c *Client) ReleaseInfo(ctx context.Context, repository, tag, id string) (*
 
 // knownID returns the GitHub ID that a repository had when a mod was first
 // installed from it, or empty.
-func knownID(lock manifest.Lock, repository, id string) string {
-	for _, entry := range lock.Packages {
-		if entry.ID == id {
-			return entry.SourceRepositoryID
-		}
+func knownID(installed commands.Installed, repository, id string) string {
+	if entry, ok := installed.Locked(id); ok {
+		return entry.SourceRepositoryID
 	}
-	for _, entry := range lock.Packages {
+	// The game folder remembers it too, if Options.Dir was lost.
+	if known := installed.Index.Repositories[id]; known != "" {
+		return known
+	}
+	for _, entry := range installed.Lock.Packages {
 		if resolver.RepositoryName(entry.Source) == strings.ToLower(repository) {
 			return entry.SourceRepositoryID
 		}
@@ -152,14 +157,23 @@ func knownID(lock manifest.Lock, repository, id string) string {
 }
 
 // download returns a release, from the cache if GitHub says it did not change
-// or cannot be reached. Who published it is not known yet.
-func (c *Client) download(ctx context.Context, repository, tag string, progress func(done, total int64)) ([]byte, error) {
+// or cannot be reached. Who published it is not known yet. Larger than limit is
+// KindTooLarge.
+func (c *Client) download(ctx context.Context, repository, tag string, limit int64, progress func(done, total int64)) ([]byte, error) {
 	if manifest.ValidateReleaseTag(tag) != nil || strings.ContainsAny(tag, "/%?#") {
 		return nil, &Error{Kind: KindInvalid, Err: errors.New("invalid release tag")}
 	}
 	address := releaseURL(repository, tag)
 	saved, entry, ok := c.releases.load(address)
-	resp, err := c.fetch.get(ctx, address, maxRelease, entry.ETag, progress)
+	large := ok && int64(len(saved)) > limit
+	if large {
+		// What the server has now may be smaller.
+		saved, entry, ok = nil, cached{}, false
+	}
+	resp, err := c.fetch.get(ctx, address, limit, entry.ETag, progress)
+	if errors.Is(err, errTooLarge) || large && KindOf(err) == KindOffline {
+		return nil, &Error{Kind: KindTooLarge, Err: err}
+	}
 	if ok && KindOf(err) == KindOffline {
 		return saved, nil
 	}
@@ -202,6 +216,8 @@ func (c *Client) verify(ctx context.Context, data []byte, want github.Wanted) (*
 		failure.Kind = KindAttestationMissing
 	case errors.As(err, &changed):
 		failure.Kind = KindRepositoryChanged
+	case errors.Is(err, github.ErrTooLarge):
+		failure.Kind = KindTooLarge
 	case errors.Is(err, github.ErrOtherRelease):
 		failure.Kind = KindCatalogMismatch
 	case errors.Is(err, attest.ErrRootUnavailable):
@@ -241,7 +257,9 @@ func describe(release *github.Resolved, scan commands.ScanResult) (*ReleaseInfo,
 	if err != nil {
 		return nil, &Error{Kind: KindAttestationInvalid, Err: err}
 	}
-	info.HasDLL = slices.ContainsFunc(zipped.File, func(f *zip.File) bool { return strings.HasSuffix(strings.ToLower(f.Name), ".dll") })
+	if info.HasDLL, err = archive.HasNativeCode(zipped, pkg); err != nil {
+		return nil, &Error{Kind: KindAttestationInvalid, Err: err}
+	}
 	return info, nil
 }
 

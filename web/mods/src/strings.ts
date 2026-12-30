@@ -90,6 +90,7 @@ export const strings = {
   "act.retry": { en: "Try again", pl: "Spróbuj ponownie" },
   "act.recheck": { en: "Check again", pl: "Sprawdź ponownie" },
   "act.continue": { en: "Continue", pl: "Kontynuuj" },
+  "act.all": { en: "Install all", pl: "Zainstaluj wszystkie" },
   "act.anyway": { en: "Install anyway", pl: "Zainstaluj mimo to" },
   "act.folder": { en: "Open folder", pl: "Otwórz folder" },
   "act.report": {
@@ -176,12 +177,12 @@ export const strings = {
     pl: "Działa wewnątrz gry i może wszystko to, co sama gra. {app} nie może go ograniczyć.",
   },
   "pg.rights.native": {
-    en: "It includes a program library (DLL), not only scripts.",
-    pl: "Zawiera bibliotekę programu (DLL), nie tylko skrypty.",
+    en: "It includes Windows program code (such as a DLL), not only scripts.",
+    pl: "Zawiera kod programu dla Windows (np. DLL), nie tylko skrypty.",
   },
   "pg.rights.lua": {
-    en: "It contains scripts only, no program library (DLL).",
-    pl: "Zawiera tylko skrypty, bez biblioteki programu (DLL).",
+    en: "It contains only scripts and data, no Windows program code (such as a DLL).",
+    pl: "Zawiera tylko skrypty i dane, bez kodu programu dla Windows (np. DLL).",
   },
   "pg.rights.loader": {
     en: "It uses UE4SS, a mod loader. {app} installs it with your first mod and removes it with the last one.",
@@ -306,6 +307,18 @@ export const strings = {
   "bl.closed.p": {
     en: "You can continue now.",
     pl: "Możesz teraz kontynuować.",
+  },
+  "bl.also.h": {
+    en: "Other mods come with {name}",
+    pl: "Razem z {name} zainstalują się inne mody",
+  },
+  "bl.also.item": {
+    en: "Also installs: {name} {v} from {repo}",
+    pl: "Zainstaluje też: {name} {v} z {repo}",
+  },
+  "bl.also.p": {
+    en: "{name} needs them, and they run with the same rights as the game. Check that you trust each repository. Nothing is installed yet.",
+    pl: "{name} ich potrzebuje, a działają z tymi samymi uprawnieniami co gra. Sprawdź, czy ufasz każdemu repozytorium. Nic jeszcze nie zainstalowano.",
   },
   "bl.build.h": {
     en: "We don’t know your game version",
