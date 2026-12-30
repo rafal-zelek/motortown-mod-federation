@@ -20,6 +20,21 @@ UE4SS loads the mods, and `mtpm` installs it.
 A mod can do anything the game process can. The attestation says where a mod came from,
 not that it is safe.
 
+## Whole server in one file
+
+[`compose.yaml`](examples/compose/compose.yaml) installs the listed mods and runs the
+dedicated server with Docker Compose. Put the server files from your Steam install in a
+`server` folder next to it, then:
+
+```sh
+sudo chown -R 1000:1000 server
+docker compose up -d
+```
+
+No Steam password goes into the file. An optional download with a QR code login is in it
+too. The mod steps were run; that download and the server start were not.
+[Read this first](docs/containers.md#whole-server-in-one-file)
+
 ## Install a mod on a server
 
 Without `mtpm`, you can [copy the files in by hand](#install-by-hand).
@@ -101,7 +116,7 @@ Copy the [example mod](examples/hello-mod/README.md) and follow
 | Run a server | Write mods |
 | --- | --- |
 | [mtpm](docs/mtpm.md) | [Write a mod](docs/authors.md) |
-| [Containers and Kubernetes](docs/containers.md) | [Lua API](docs/lua-api.md) |
+| [Docker Compose and Kubernetes](docs/containers.md) | [Lua API](docs/lua-api.md) |
 | [Troubleshooting](docs/troubleshooting.md) | [Recipe](docs/recipe.md) |
 | [Security model](docs/security-model.md) | [Release workflow](docs/github-actions.md) |
 | [Install by hand](docs/install-by-hand.md) | [mtmod](docs/mtmod.md) |
