@@ -71,7 +71,7 @@ gh workflow run release.yml -f tag=v0.1.0 -f promote-from=v0.1.0-rc.1
 
 For the next version, raise `version` in the recipe, push, and do both again.
 
-You need no signing keys. GitHub [attests](security-model.md#the-attestation) the release.
+GitHub [attests](security-model.md#the-attestation) each release; there is nothing to set up for that.
 
 ## Add a VirusTotal scan
 

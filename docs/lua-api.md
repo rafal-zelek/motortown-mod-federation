@@ -217,7 +217,7 @@ slash.
 
 ### `config`
 
-The values of the recipe's [`[config]`](recipe.md#config) with the server owner's
+The values of the recipe's [`[config]`](recipe.md#features-and-config) with the server owner's
 changes. `mtpm` has already checked types and limits.
 
 ```lua
@@ -231,7 +231,7 @@ print("[hello-mod] " .. config.message .. ", every " .. config.interval_seconds 
 
 ### `features`
 
-The switches of the recipe's [`[features]`](recipe.md#features), `true` or `false`.
+The switches of the recipe's [`[features]`](recipe.md#features-and-config), `true` or `false`.
 
 ```lua
 print("[hello-mod] count_starts: " .. tostring(mtmod_context.features.count_starts) .. "\n")
