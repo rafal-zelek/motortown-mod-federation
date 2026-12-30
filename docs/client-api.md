@@ -30,6 +30,7 @@ result, err := mods.Apply(ctx, plan, client.Decisions{}, progress)
 | `Apply` | makes the change in four steps | yes |
 | `Repair` | finishes or undoes an interrupted change | no |
 | `Remove` | removes a mod, and UE4SS with the last one | no |
+| `VerifyAsset` | checks the attestation of [a file that is not a mod](#verifying-a-file-that-is-not-a-mod) | yes, or the last known keys |
 
 An error in one catalog entry hides only that mod, listed in `Catalog.Hidden`.
 
@@ -105,6 +106,44 @@ npm run build      # writes modsui/dist; commit it
 For the real API, run `mtpm ui --listen 127.0.0.1:33350 --no-browser` and open
 `http://127.0.0.1:5181/#<token>` with its token. All states are in `npm run storybook`.
 
+## Verifying a file that is not a mod
+
+A launcher can check its own update with the verifier that checks mods:
+
+```go
+func VerifyAsset(ctx context.Context, dir string, bundle []byte, sha256 string, origin AssetOrigin) error
+```
+
+```go
+err = client.VerifyAsset(ctx, "sigstore", bundle, fmt.Sprintf("%x", sha256.Sum256(file)), client.AssetOrigin{
+	RepositoryID: "1508953090", OwnerID: "39090390",
+	Workflow: ".github/workflows/publish.yml", Ref: "refs/tags/v1.2.3",
+})
+```
+
+`bundle` is the file that `actions/attest` names in `bundle-path`; attach it to your
+release. `dir` keeps Sigstore's keys. The whole program is in
+[`client/example_asset_test.go`](../client/example_asset_test.go).
+
+It returns nil only if all of this is true:
+
+- Sigstore issued the certificate to GitHub Actions, and the attestation is in the public log.
+- It is build provenance and covers the SHA-256.
+- A GitHub-hosted runner made it. Attest in a job of its own if you build elsewhere.
+- The repository and its owner have these GitHub IDs:
+  `gh api repos/OWNER/NAME --jq '.id, .owner.id'`.
+- `Workflow` of that repository itself made it, not a reusable workflow of another one.
+- That workflow ran at exactly `Ref`. Use the tag of the version you expect: then an
+  older file, offered as a new version, is refused.
+
+It does not compare versions, download anything but keys, or know of withdrawn releases.
+
+| Kind | Meaning |
+| --- | --- |
+| `attestation-invalid` | not attested by this origin, a changed file, or a field of `origin` is missing or malformed |
+| `offline` | it needs newer Sigstore keys, which could not be downloaded; try again |
+| `canceled` | `ctx` ended |
+
 ## Errors and blockers
 
 Every error is a `*client.Error`, except one from `New`. Decide by `Kind`; its
@@ -163,7 +202,7 @@ again.
 - `github.com`, which redirects to `*.githubusercontent.com` or
   `*.blob.core.windows.net`: releases and UE4SS
 - `tuf-repo-cdn.sigstore.dev`: keys, at most once a day per `Client`, when a
-  release is verified. Without it the last known keys are used.
+  release is verified, and at each `VerifyAsset`. Without it the last known keys are used.
 
 `api.github.com` is never used. `Options.HTTPClient` sets the transport for all
 but the Sigstore host. With `Options.UE4SSArchive` UE4SS is not downloaded; the
