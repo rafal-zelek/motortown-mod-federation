@@ -18,6 +18,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
+	"github.com/rafal-zelek/motortown-mod-federation/modsui"
 	"golang.org/x/term"
 )
 
@@ -44,6 +45,7 @@ const usage = `Usage: mtpm <command> [options]
   doctor
   security findings [--locked]
   auth <vt|github> [status|logout|--stdin]
+  ui [--game folder]     install mods for the game client in the browser
 
 Profile options: --file motortown.toml, --lockfile <path>, --strict,
                  --trusted-root <path>, --non-interactive, --vt-key-stdin
@@ -80,6 +82,9 @@ func run(ctx context.Context, args []string, in *os.File, out, stderr io.Writer)
 	command, args := args[0], args[1:]
 	if command == "auth" {
 		return authenticate(args, in, out, stderr)
+	}
+	if command == "ui" {
+		return showUI(ctx, args, out, stderr, modsui.OpenURL)
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(stderr)

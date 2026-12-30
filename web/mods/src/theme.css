@@ -1,0 +1,83 @@
+/*
+ * The default look. A program that shows the page changes any of these with
+ * Options.Theme of the Go package modsui. Names stay; they are its interface.
+ */
+:root {
+  --mods-font: "Segoe UI", system-ui, sans-serif;
+  --mods-mono: Consolas, ui-monospace, monospace;
+  --mods-radius: 18px;
+  --mods-radius-button: 10px;
+  --mods-surface: #fff;
+  --mods-on-accent: #fff;
+  --mods-page: #f1f4fb;
+  --mods-ink: #19243a;
+  --mods-ink-prose: #2c3850;
+  --mods-ink-soft: #364363;
+  --mods-ink-softer: #4c5870;
+  --mods-muted: #58657a;
+  --mods-icon: #64718a;
+  --mods-border: #dfe4f0;
+  --mods-line: #e6e9f2;
+  --mods-line-link: #ccd3e2;
+  --mods-line-dashed: #b3bcd2;
+  --mods-line-steps: #d5dbea;
+  --mods-input-border: #8490a8;
+  --mods-scrollbar: #aeb8ce;
+  --mods-skeleton: #e3e8f3;
+  --mods-accent: #6140d5;
+  --mods-accent-edge: #5736c6;
+  --mods-accent-hover: #4a2bb5;
+  --mods-accent-soft: #eeeaff;
+  --mods-accent-tint: #e8e3ff;
+  --mods-accent-line: #d9d1fb;
+  --mods-accent-track: #e4e0f7;
+  --mods-accent-glow: #967aff;
+  --mods-focus: #7f61f5;
+  --mods-button-ink: #49329f;
+  --mods-button-border: #8f84cf;
+  --mods-button-border-hover: #694bce;
+  --mods-link: #4d2ec5;
+  --mods-link-active: #33208f;
+  --mods-link-box: #3f23ad;
+  --mods-link-line: #b9abf0;
+  --mods-bullet: #8f7ee0;
+  --mods-art-from: #7b5cf0;
+  --mods-art-to: #4527b8;
+  --mods-note: #f1edff;
+  --mods-note-ink: #33246f;
+  --mods-pill: #eceff6;
+  --mods-pill-ink: #475369;
+  --mods-dot: #9aa6bf;
+  --mods-ok: #07835f;
+  --mods-ok-line: #0bab81;
+  --mods-ok-icon: #00805f;
+  --mods-ok-pill: #e0f5ee;
+  --mods-ok-pill-ink: #006046;
+  --mods-ok-box: #e4f6f0;
+  --mods-ok-box-ink: #00503b;
+  --mods-warn-line: #d08a14;
+  --mods-warn-icon: #a96500;
+  --mods-warn-box: #fff4dd;
+  --mods-warn-box-ink: #4d3000;
+  --mods-warn-note-ink: #5b3900;
+  --mods-warn-pill: #fff0cf;
+  --mods-warn-pill-ink: #704400;
+  --mods-bad: #b3263a;
+  --mods-bad-edge: #9c1f31;
+  --mods-bad-hover: #931b2c;
+  --mods-bad-line: #c23a4e;
+  --mods-bad-icon: #b02c3f;
+  --mods-bad-ink: #a01f32;
+  --mods-bad-pill: #ffe6ea;
+  --mods-bad-pill-ink: #96202f;
+  --mods-bad-box: #ffedf0;
+  --mods-bad-box-ink: #6d1621;
+  --mods-danger-ink: #a52b3d;
+  --mods-danger-border: #da9ea9;
+  --mods-danger-border-hover: #b6334a;
+  --mods-danger-soft: #fff0f3;
+}
+body {
+  margin: 0;
+  background: var(--mods-page);
+}

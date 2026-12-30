@@ -33,6 +33,78 @@ result, err := mods.Apply(ctx, plan, client.Decisions{}, progress)
 
 An error in one catalog entry hides only that mod, listed in `Catalog.Hidden`.
 
+## Embedding the Mods screen
+
+The package `github.com/rafal-zelek/motortown-mod-federation/modsui` is a complete mod
+manager on top of this one: a web page in English and Polish, and the
+[HTTP API](mods-api.md) behind it. The page is embedded, so `go get` is all that a
+program needs. With a server of your own:
+
+```go
+service, err := modsui.New(modsui.Options{
+	Dir: dir, Token: token, App: "My Launcher", HomeURL: "/",
+	Repositories: []modsui.Repository{{Repo: "author/mods", Name: "Author's mods"}},
+})
+service.Start() // looks for new versions
+mux.Handle("/mods/", http.StripPrefix("/mods", service.Handler()))
+```
+
+Open `/mods/#<token>`. Back in the list of mods leads to `HomeURL` with the same
+`#<token>`.
+
+Without a server, `modsui.Serve` runs one until its context ends. That is all that
+[`mtpm ui`](mtpm.md#ui) does:
+
+```go
+err := modsui.Serve(ctx, "127.0.0.1:0", modsui.Options{Dir: dir}, func(url string) {
+	modsui.OpenURL(url)
+})
+```
+
+| Option | Default |
+| --- | --- |
+| `Dir` | required; the same folder as `client.Options.Dir` |
+| `Token` | required for `New`; `Serve` makes one. `modsui.NewToken()` is a random one |
+| `App` | the name in the texts, `Mod Federation` |
+| `HomeURL` | none, and no Back |
+| `Language` | that of the browser; `"en"` or `"pl"` |
+| `Theme` | the look in [`theme.css`](../web/mods/src/theme.css); `map[string]string{"--mods-accent": "#0a7"}` changes one colour |
+| `Repositories` | none; `Reserved` lists mod IDs that no other repository can offer |
+| `FindGame` | the game in the Steam libraries of a Windows PC |
+| `OpenURL`, `OpenFolder` | the system's browser and file manager |
+| `Transport` | `http.DefaultTransport` |
+
+What your server has to do, as the handler only checks the token and sets the security
+headers of the page:
+
+- Listen on a loopback address, never on the network.
+- Refuse a `Host` that is not that address, against DNS rebinding, and requests from
+  other pages (`http.NewCrossOriginProtection`).
+
+For a line about the mods on your own page, ask `GET /mods/api/mods` with the header
+`X-Mods-Token`. A link can also start something: `/mods/#<token>&install=<mod ID>`,
+and the same with `update`, `repair` or `mod`, which opens the mod's page. The player
+still answers every question that a click there would ask.
+
+Call `service.Close()` before the program ends. It cancels a download, and waits while
+files of the game are being changed.
+
+### Changing the page
+
+The source is in `web/mods`, and the build in `modsui/dist` is committed, because
+`go get` runs no build. CI fails if they differ. Node 24:
+
+```sh
+cd web/mods
+npm ci
+npm run dev        # http://127.0.0.1:5181/?mock=mixed, or the API of a running mtpm ui
+npm test
+npm run build      # writes modsui/dist; commit it
+```
+
+For the real API, run `mtpm ui --listen 127.0.0.1:33350 --no-browser` and open
+`http://127.0.0.1:5181/#<token>` with its token. All states are in `npm run storybook`.
+
 ## Errors and blockers
 
 Every error is a `*client.Error`, except one from `New`. Decide by `Kind`; its

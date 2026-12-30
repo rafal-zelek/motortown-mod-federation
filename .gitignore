@@ -11,3 +11,4 @@
 .env.local
 *.seed
 *-private.pem
+/web/mods/node_modules/

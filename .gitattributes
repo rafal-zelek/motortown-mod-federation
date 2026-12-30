@@ -1,5 +1,6 @@
 # Archive/config identities bind bytes. Keep text inputs stable across checkouts.
 * text=auto eol=lf
+modsui/dist/** linguist-generated -diff
 *.zip binary
 *.dll binary
 *.exe binary
