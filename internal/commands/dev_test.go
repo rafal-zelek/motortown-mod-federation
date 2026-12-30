@@ -341,6 +341,15 @@ func TestLauncherRefusesDev(t *testing.T) {
 	editRuntimeProfile(t, project, func(p *manifest.Project) { p.Dependencies = nil })
 	_, err = launcher.InspectDirect(project)
 	wantError(t, err, "only attested releases")
+	// A launcher keeps its settings elsewhere. mtpm manages this folder, until its
+	// settings are gone and the launcher would take over.
+	own := filepath.Join(t.TempDir(), "motortown.toml")
+	if installed, err := launcher.InspectDirect(own); err != nil || installed.Owner != project {
+		t.Fatalf("owner %q, %v", installed.Owner, err)
+	}
+	check(t, os.Remove(project))
+	_, err = launcher.InspectDirect(own)
+	wantError(t, err, "only attested releases", fixtureID)
 }
 
 // The mod in a working copy may ship an empty folder, which Git drops.

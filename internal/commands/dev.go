@@ -53,6 +53,18 @@ func (p *profile) refuseDev(reason string) error {
 	return nil
 }
 
+// refuseInstalledDev stops a launcher that would take over a game folder with a
+// working copy in it.
+func (p *profile) refuseInstalledDev(index ownership.Index) error {
+	if !p.adopts {
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(index.Dev)) {
+		return fmt.Errorf("this installation takes only attested releases, but %s is %s. Remove it with mtpm", id, devMark(index.Dev[id]))
+	}
+	return nil
+}
+
 // allowDev checks the developer switch.
 func (p *profile) allowDev() error {
 	if !p.project.Runtime.HotReload {

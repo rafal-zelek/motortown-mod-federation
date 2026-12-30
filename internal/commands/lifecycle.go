@@ -252,7 +252,7 @@ func loadIndex(p *profile) (ownership.Index, error) {
 	if !p.owns(index) {
 		return index, fmt.Errorf("target ownership belongs to profile %q: %w", index.ProjectPath, ErrOtherProfile)
 	}
-	return index, nil
+	return index, p.refuseInstalledDev(index)
 }
 
 func indexFile(path string, index ownership.Index) (install.MetadataFile, error) {
