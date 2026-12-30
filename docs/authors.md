@@ -90,5 +90,9 @@ cannot be undone. The result becomes part of the release and is shown in its not
 For the next version, raise `version` in the recipe, push, and repeat steps 6
 and 7 with the new number.
 
+A mod for the game client can also have a [catalog](catalog.md): one file with
+the names, descriptions and screenshots that a player's launcher shows.
+`mtmod catalog` writes the release into it when you raise the version.
+
 More: [release workflow](github-actions.md), [mtmod](mtmod.md),
 [error messages](troubleshooting.md).

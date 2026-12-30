@@ -4,7 +4,9 @@ The release workflow packs, attests, checks and publishes your mod. Your reposit
 needs only a short file that calls it.
 
 - [A repository with one mod](#a-repository-with-one-mod)
+- [Several mods in one repository](#several-mods-in-one-repository)
 - [A mod that ships with another product](#a-mod-that-ships-with-another-product)
+- [The mod catalog](#the-mod-catalog)
 - [Channels](#channels)
 - [Inputs, secrets and outputs](#inputs-secrets-and-outputs)
 - [Attestation](#attestation)
@@ -36,6 +38,24 @@ also publish a final release directly: leave out `promote-from`.
 If your mod needs a build, add its steps to the `files` job and upload the finished
 folder. `actions/upload-artifact` leaves out hidden files and forgets which files
 are executable.
+
+## Several mods in one repository
+
+One repository has one release for all its mods: one version, one tag `vX.Y.Z`
+and one `mtmod-federation.zip` with a package for each. Write a
+[`[[mods]]` recipe](recipe.md#several-mods) and upload, as the input artifact,
+a folder with one folder per mod, named by its `id`. The workflow call is the
+same. Do not call the workflow once per mod: the runs would fight over the same
+release.
+
+## The mod catalog
+
+If the repository has a [`mtmod-catalog.json`](catalog.md) in its root, a run
+that publishes checks it first and stops if it is invalid or does not name the
+release being made. Run `mtmod catalog` and commit the file in the same change
+that raises the version, before the test release: the final release made with
+`promote-from` checks the catalog of the test release's commit. With `tag`, the
+catalog must name that tag without `-rc.N`. Without a catalog nothing is checked.
 
 ## A mod that ships with another product
 

@@ -18,6 +18,7 @@ runs it for you, so you need it only to do these steps yourself.
 | --- | --- |
 | [`bundle`](#bundle) | packs a mod |
 | [`publish`](#publish) | uploads an attested bundle to GitHub |
+| [`catalog`](#catalog) | writes and checks the mod catalog |
 | [`reload`](#reload) | reloads a mod on a test server |
 | [`release init`](#release-init) | writes a new recipe |
 | [`release verify`](#release-verify) | checks the files of a bundle |
@@ -54,6 +55,17 @@ mtmod publish dist --to github --create-release
 
 ```text
 published v0.1.0 mtmod-federation.zip sha256:<hash>
+```
+
+### `catalog`
+
+Writes the release from your recipe into `mtmod-catalog.json`, the file a
+player's launcher shows your client mods from. With `--check` it only verifies
+the file. [Mod catalog](catalog.md)
+
+```sh
+mtmod catalog
+mtmod catalog --check
 ```
 
 ### `reload`
