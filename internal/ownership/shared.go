@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -393,8 +394,51 @@ func (doc *SharedFile) Bytes() ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
+// Empty reports whether nothing but blank lines and INI section names is left.
+func (doc *SharedFile) Empty() bool {
+	if doc.kind == JSONKeys {
+		return false
+	}
+	return !slices.ContainsFunc(doc.lines, func(line string) bool {
+		if doc.kind == INIKeys {
+			if _, _, isSection := iniToken(line); isSection {
+				return false
+			}
+		}
+		return strings.TrimSpace(line) != ""
+	})
+}
+
+// How an installed file differs from its claim.
+const (
+	Missing  = "missing"
+	Modified = "modified"
+	Added    = "unowned"
+	badType  = "unexpected file type"
+)
+
+// Change is one difference between the target and the ownership index.
+type Change struct {
+	Package, Path, Key, Kind string
+}
+
+// Drift describes Changes in text.
 func Drift(root string, index Index) ([]string, error) {
+	changes, err := Changes(root, index)
 	var drift []string
+	for _, change := range changes {
+		line := change.Kind + " " + change.Path
+		if change.Kind == Modified {
+			line += " " + change.Key
+		}
+		drift = append(drift, line)
+	}
+	return drift, err
+}
+
+// Changes compares the target with the claims of the index.
+func Changes(root string, index Index) ([]Change, error) {
+	var drift []Change
 	for _, claim := range index.Claims {
 		path, err := SafePath(root, claim.Path)
 		if err != nil {
@@ -402,7 +446,7 @@ func Drift(root string, index Index) ([]string, error) {
 		}
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) {
-			drift = append(drift, "missing "+claim.Path)
+			drift = append(drift, Change{claim.Package, claim.Path, claim.Key, Missing})
 			continue
 		}
 		if err != nil {
@@ -412,7 +456,7 @@ func Drift(root string, index Index) ([]string, error) {
 			continue
 		}
 		if !info.Mode().IsRegular() {
-			drift = append(drift, "unexpected file type "+claim.Path)
+			drift = append(drift, Change{claim.Package, claim.Path, claim.Key, badType})
 			continue
 		}
 		if claim.Kind == File {
@@ -443,14 +487,20 @@ func Drift(root string, index Index) ([]string, error) {
 				continue
 			}
 		}
-		drift = append(drift, "modified "+claim.Path+" "+claim.Key)
+		drift = append(drift, Change{claim.Package, claim.Path, claim.Key, Modified})
 	}
 	unowned, err := Unowned(root, index.Claims)
 	if err != nil {
 		return nil, err
 	}
 	for _, path := range unowned {
-		drift = append(drift, "unowned "+path)
+		change := Change{Path: path, Kind: Added}
+		for _, claim := range index.Claims {
+			if claim.Kind == Directory && strings.HasPrefix(path, claim.Path+"/") {
+				change.Package = claim.Package
+			}
+		}
+		drift = append(drift, change)
 	}
 	return drift, nil
 }

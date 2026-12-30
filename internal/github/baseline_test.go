@@ -134,7 +134,15 @@ func TestFetchBaselineAsVerifiedBundleInput(t *testing.T) {
 		expectFailure("baseline")
 		f.files[1] = envelope
 	}
-	f.releases["mods-v9.0.0"] = release{Tag: "mods-v9.0.0"}
+	// An application release in the same repository says nothing about the mods.
+	f.releases["mods-v9.0.0"] = release{Tag: "mods-v9.0.0", Assets: []asset{{ID: 9, Name: "app.zip"}}}
+	if tag, err := fetch(); err != nil || tag != r.Tag {
+		t.Fatalf("beside an application release = %q, %v", tag, err)
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		t.Fatal(err)
+	}
+	f.releases["mods-v9.0.0"] = release{Tag: "mods-v9.0.0", Assets: []asset{{ID: 9, Name: EnvelopeName}}}
 	expectFailure("predates")
 	delete(f.releases, "mods-v9.0.0")
 	delete(f.releases, r.Tag)
@@ -171,7 +179,7 @@ func TestFetchBaselineReadsWholeHistory(t *testing.T) {
 					return
 				}
 				w.WriteHeader(test.status)
-				_ = json.NewEncoder(w).Encode([]release{{Tag: "v2.0.0"}})
+				_ = json.NewEncoder(w).Encode([]release{{Tag: "v2.0.0", Assets: []asset{{ID: 1, Name: EnvelopeName}}}})
 			}))
 			defer server.Close()
 			c := Client{Trust: f.trust(), APIBaseURL: server.URL}

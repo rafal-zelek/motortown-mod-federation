@@ -124,6 +124,8 @@ target = "dedicated"
 version = "1.0.0"
 [entrypoints]
 lua = "Scripts/main.lua"
+[compatibility]
+mod_loader = "1.x"
 `), 0644); err != nil {
 		t.Fatal(err)
 	}

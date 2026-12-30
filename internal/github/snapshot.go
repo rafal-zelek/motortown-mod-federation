@@ -15,7 +15,10 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 )
 
-const maxEnvelopeSize int64 = 1 << 30
+const (
+	maxEnvelopeSize    int64 = 1 << 30
+	maxEnvelopeEntries       = 10000
+)
 
 // openEnvelope keeps package bytes on disk; all inner reads remain bounded by
 // the attested metadata and package archive verification paths.
@@ -39,7 +42,7 @@ func openEnvelope(body io.Reader) (*os.File, *zip.Reader, error) {
 	if err := archive.ValidateEntries(z); err != nil {
 		return fail(err)
 	}
-	if len(z.File) > 10000 {
+	if len(z.File) > maxEnvelopeEntries {
 		return fail(errors.New("GitHub artifact envelope has too many entries"))
 	}
 	return f, z, nil

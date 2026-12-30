@@ -141,6 +141,9 @@ func Evaluate(pkg manifest.PackageManifest, target manifest.Target) Compatibilit
 	if target.ClientEXESHA256 != "" && len(pkg.TestedClientEXEs) > 0 {
 		return rateEXE()
 	}
+	if len(pkg.TestedBuilds) == 0 && len(pkg.Compatibility) == 0 {
+		return result(Unknown, "this mod declares no tested builds or ranges", target.GameBuild)
+	}
 	for _, raw := range pkg.TestedBuilds {
 		tested, err := ParseBuild(raw)
 		if err == nil && Compare(tested, build) == 0 {

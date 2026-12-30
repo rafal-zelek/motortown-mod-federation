@@ -1,5 +1,10 @@
 package manifest
 
+import (
+	"slices"
+	"strings"
+)
+
 type Project struct {
 	Schema       string                `toml:"schema"`
 	Project      ProjectInfo           `toml:"project"`
@@ -109,6 +114,10 @@ type LockedPackage struct {
 	FilesSHA256  string   `toml:"files_sha256,omitempty"`
 	Replaces     []string `toml:"replaces,omitempty"`
 	KeepReplaced []string `toml:"keep_replaced,omitempty"`
+	// RuntimeMod means that the shared Lua host starts the package.
+	RuntimeMod bool `toml:"runtime_mod,omitempty"`
+	// ClientEXESHA256 is the game client the package was installed for.
+	ClientEXESHA256 string `toml:"client_exe_sha256,omitempty"`
 }
 type PackageManifest struct {
 	Schema                       string             `toml:"schema"`
@@ -130,6 +139,15 @@ type PackageManifest struct {
 	Targets          []string `toml:"targets,omitempty"`
 	TestedClientEXEs []string `toml:"tested_client_exes,omitempty"`
 }
+
+// NeverStarts reports a mod in the Lua host's folder that the host skips,
+// because it names no mod_loader range.
+func (p PackageManifest) NeverStarts() bool {
+	return p.Engine.ModLoader == "" && slices.ContainsFunc(p.ManagedPaths, func(m ManagedPath) bool {
+		return strings.HasPrefix(strings.ToLower(m.Target), "mtmod/mods/")
+	})
+}
+
 type Engine struct {
 	ModLoader     string   `toml:"mod_loader,omitempty"`
 	Game          string   `toml:"game"`

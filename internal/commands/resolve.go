@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,7 +23,7 @@ type resolution struct {
 	lock            manifest.Lock
 	packages        []install.Package
 	restartFeatures map[string][]string
-	runtimeArchive  string
+	runtimeData     []byte
 	// decisions describes the scan results this command records as accepted.
 	decisions []string
 	// origins says who attested the releases that the lock did not hold yet.
@@ -40,9 +39,6 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 	}
 	var result resolution
 	cleanup := func() {
-		if result.runtimeArchive != "" {
-			os.Remove(result.runtimeArchive)
-		}
 		for _, release := range cache {
 			release.Close()
 		}
@@ -170,6 +166,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if err := pkg.CheckTarget(effectiveTarget); err != nil && !findingsOnly {
 				return fmt.Errorf("%s@%s: %w; nothing was installed", pkg.ID, pkg.Version, err)
 			}
+			if pkg.NeverStarts() {
+				s.printf("WARNING: %s@%s will be installed but never started: it declares no mod_loader. Its author must add mod_loader = %q under [compatibility] and publish again\n", pkg.ID, pkg.Version, runtime.Requirement())
+			}
 			rating := compatibility.Evaluate(pkg, effectiveTarget)
 			s.printf("%s@%s compatibility %s: %s\n", pkg.ID, pkg.Version, rating.Status, rating.Reason)
 			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {
@@ -178,14 +177,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			// keep_replaced comes from the profile; lockDisagreement holds the
 			// lock to it.
 			keep := p.project.Dependencies[pkg.ID].KeepReplaced
-			var replaces, kept []string
-			for _, name := range pkg.Replaces {
-				if containsName(keep, name) {
-					kept = append(kept, name)
-				} else {
-					replaces = append(replaces, name)
-				}
-			}
+			replaces, kept := splitReplaced(pkg, keep)
 			if len(replaces) > 0 {
 				s.printf("%s@%s replaces standalone UE4SS mods: %s (refused while UE4SS would load one)\n", pkg.ID, pkg.Version, strings.Join(replaces, ", "))
 			}
@@ -199,10 +191,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if pinned && pin.Version == request.Version && resolver.RepositoryName(pin.Source) == request.Source && pin.CompatibilityContractSHA256 != contract {
 				return fmt.Errorf("%s: compatibility contract differs from lock", pkg.ID)
 			}
-			var dependencies []string
-			for _, id := range slices.Sorted(maps.Keys(pkg.Dependencies)) {
-				dependencies = append(dependencies, id+"@"+pkg.Dependencies[id])
-			}
+			dependencies := exactDependencies(pkg)
 			if locked && !slices.Equal(dependencies, pin.DependsOn) {
 				return fmt.Errorf("%s: released dependency graph differs from lock", pkg.ID)
 			}
@@ -233,11 +222,8 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if err != nil {
 				return err
 			}
-			var enabled []string
+			enabled := enabledFeatures(effective)
 			for _, name := range slices.Sorted(maps.Keys(effective.Features)) {
-				if effective.Features[name] {
-					enabled = append(enabled, name)
-				}
 				if pkg.Features[name].RequiresRestart {
 					if result.restartFeatures == nil {
 						result.restartFeatures = make(map[string][]string)
@@ -272,17 +258,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				if direct {
 					p.project.Dependencies[pkg.ID] = dependency
 				}
-				result.lock.Packages = append(result.lock.Packages, manifest.LockedPackage{
-					ID: pkg.ID, Version: pkg.Version, Source: "github:" + request.Source, PackagePath: release.Artifact.PackagePath,
-					Release: release.Root.Tag, Asset: release.Artifact.Asset, URL: release.ArchiveURL,
-					ReleaseManifestSHA256: release.RootSHA256, PackageManifestSHA256: release.Artifact.PackageManifestSHA256,
-					SHA256: release.Artifact.ArchiveSHA256, Size: release.Artifact.ArchiveSize,
-					SourceRepositoryID: release.Signer.RepositoryID, SignerWorkflow: release.Signer.WorkflowRef, SignerDigest: release.Signer.WorkflowSHA,
-					Features: enabled, FeatureValues: effective.Features, Config: dependency.Config, ConfigSHA256: digest,
-					DependsOn: dependencies, CompatibilityStatus: string(rating.Status), CompatibilityReason: rating.Reason,
-					CompatibilityContractSHA256: contract, AcknowledgedFindings: scan.acknowledged, Scan: scan.scan,
-					Replaces: replaces, KeepReplaced: dependency.KeepReplaced,
-				})
+				result.lock.Packages = append(result.lock.Packages, lockedPackage(release, request.Source, effectiveTarget, rating, dependency, effective, digest, contract, scan))
 			}
 			if origin := attestedBy(release.Signer); writes && !locked && !pinned && !slices.Contains(result.origins, origin) {
 				result.origins = append(result.origins, origin)
@@ -302,6 +278,55 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 	}
 	err := run()
 	return result, cleanup, err
+}
+
+// lockedPackage describes a resolved package for the lock.
+func lockedPackage(release *github.Resolved, source string, target manifest.Target, rating compatibility.CompatibilityResult, dependency manifest.Dependency, settings config.DependencyConfig, digest, contract string, scan verdict) manifest.LockedPackage {
+	pkg := release.Package
+	replaces, _ := splitReplaced(pkg, dependency.KeepReplaced)
+	return manifest.LockedPackage{
+		ID: pkg.ID, Version: pkg.Version, Source: "github:" + source, PackagePath: release.Artifact.PackagePath,
+		Release: release.Root.Tag, Asset: release.Artifact.Asset, URL: release.ArchiveURL,
+		ReleaseManifestSHA256: release.RootSHA256, PackageManifestSHA256: release.Artifact.PackageManifestSHA256,
+		SHA256: release.Artifact.ArchiveSHA256, Size: release.Artifact.ArchiveSize,
+		SourceRepositoryID: release.Signer.RepositoryID, SignerWorkflow: release.Signer.WorkflowRef, SignerDigest: release.Signer.WorkflowSHA,
+		Features: enabledFeatures(settings), FeatureValues: settings.Features, Config: dependency.Config, ConfigSHA256: digest,
+		DependsOn: exactDependencies(pkg), CompatibilityStatus: string(rating.Status), CompatibilityReason: rating.Reason,
+		CompatibilityContractSHA256: contract, AcknowledgedFindings: scan.acknowledged, Scan: scan.scan,
+		Replaces: replaces, KeepReplaced: dependency.KeepReplaced,
+		RuntimeMod: pkg.Engine.ModLoader != "", ClientEXESHA256: target.ClientEXESHA256,
+	}
+}
+
+func enabledFeatures(settings config.DependencyConfig) []string {
+	var enabled []string
+	for _, name := range slices.Sorted(maps.Keys(settings.Features)) {
+		if settings.Features[name] {
+			enabled = append(enabled, name)
+		}
+	}
+	return enabled
+}
+
+func exactDependencies(pkg manifest.PackageManifest) []string {
+	var dependencies []string
+	for _, id := range slices.Sorted(maps.Keys(pkg.Dependencies)) {
+		dependencies = append(dependencies, id+"@"+pkg.Dependencies[id])
+	}
+	return dependencies
+}
+
+// splitReplaced separates the standalone mods that a package replaces from
+// those the operator keeps.
+func splitReplaced(pkg manifest.PackageManifest, keep []string) (replaces, kept []string) {
+	for _, name := range pkg.Replaces {
+		if containsName(keep, name) {
+			kept = append(kept, name)
+		} else {
+			replaces = append(replaces, name)
+		}
+	}
+	return replaces, kept
 }
 
 // attestedBy says in one line who built a release and what released it.

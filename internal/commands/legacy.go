@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -37,7 +36,7 @@ func (s Service) rejectLegacyMods(root string, replaces map[string][]string) err
 	if err != nil {
 		return err
 	}
-	var offenders []string
+	var offenders, paths []string
 	for _, folder := range folders {
 		modsDir, err := ownership.SafePath(root, folder)
 		if err != nil {
@@ -90,6 +89,7 @@ func (s Service) rejectLegacyMods(root string, replaces map[string][]string) err
 						s.printf("Notice: %s/%s, replaced by %s, is still present but disabled\n", folder, entry.Name(), id)
 						continue
 					}
+					paths = append(paths, folder+"/"+entry.Name())
 					offenders = append(offenders, termtext.Line(fmt.Sprintf("  %s replaces %s, enabled by %s", id, entry.Name(), strings.Join(reasons, " and "))))
 				}
 			}
@@ -98,7 +98,7 @@ func (s Service) rejectLegacyMods(root string, replaces map[string][]string) err
 	if len(offenders) == 0 {
 		return nil
 	}
-	return errors.New("UE4SS would load legacy standalone mods next to the packages that replace them, so they would run twice:\n" +
+	return &ConflictError{paths, "UE4SS would load legacy standalone mods next to the packages that replace them, so they would run twice:\n" +
 		strings.Join(offenders, "\n") +
-		"\nStop the server. For each mod listed, remove its directory, or set \"<name> : 0\" in mods.txt and delete its enabled.txt. To run one next to the package on purpose, add keep_replaced = [\"<name>\"] to that package's dependency table in the profile and run install. Then run the command again. mtpm does not change these files.")
+		"\nStop the server. For each mod listed, remove its directory, or set \"<name> : 0\" in mods.txt and delete its enabled.txt. To run one next to the package on purpose, add keep_replaced = [\"<name>\"] to that package's dependency table in the profile and run install. Then run the command again. mtpm does not change these files."}
 }

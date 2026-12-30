@@ -39,6 +39,8 @@ version = "1.0.0"
 repository = "demo/mod"
 [entrypoints]
 lua = "main.lua"
+[compatibility]
+mod_loader = "1.x"
 `
 	write("creator-release.toml", []byte(recipe))
 	commit := strings.Repeat("a", 40)

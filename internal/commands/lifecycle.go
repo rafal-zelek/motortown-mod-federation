@@ -239,8 +239,8 @@ func loadIndex(p *profile) (ownership.Index, error) {
 	if err != nil {
 		return index, err
 	}
-	if index.ProjectPath != "" && index.ProjectPath != p.projectPath {
-		return index, fmt.Errorf("target ownership belongs to profile %q", index.ProjectPath)
+	if !p.owns(index) {
+		return index, fmt.Errorf("target ownership belongs to profile %q: %w", index.ProjectPath, ErrOtherProfile)
 	}
 	return index, nil
 }
@@ -323,8 +323,24 @@ func (s Service) UpdateTo(ctx context.Context, path, id, version string) error {
 	})
 }
 
+// UpdateNotice is one line of update --check. Without Latest the mod has no
+// newer final release to offer.
 type UpdateNotice struct {
 	ID, Current, Latest string
+	// Prerelease is the newest prerelease above Current of a mod without a
+	// final release.
+	Prerelease string
+}
+
+func (n UpdateNotice) String() string {
+	if n.Latest != "" {
+		return fmt.Sprintf("%s %s -> %s", n.ID, n.Current, n.Latest)
+	}
+	line := fmt.Sprintf("%s %s: no newer final release", n.ID, n.Current)
+	if n.Prerelease != "" {
+		line += "; newest prerelease is " + n.Prerelease
+	}
+	return line
 }
 
 func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, error) {
@@ -344,6 +360,15 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 			return nil, errNoSource
 		}
 		release, err := s.Source.Resolve(ctx, selector(repo, id, dep.PackagePath, resolver.Latest), proposedRuntimeTarget(p.project.Target))
+		var noFinal *github.NoFinalReleaseError
+		if errors.As(err, &noFinal) {
+			notice := UpdateNotice{ID: id, Current: dep.Version}
+			if isNewer(noFinal.Newest, dep.Version) {
+				notice.Prerelease = noFinal.Newest
+			}
+			notices = append(notices, notice)
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", id, err)
 		}
