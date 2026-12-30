@@ -241,7 +241,8 @@ file must be exactly `client.UE4SSURL`.
   `Status`, `Apply` and `Remove` fail.
 - A `Client` is safe for concurrent use. One change runs at a time, others get
   `busy`. Use one `Client` per `Dir`.
-- A release is at most 256 MB and is held in memory.
+- A release is at most 256 MB, and a mod with all its dependencies 512 MB, because they
+  are in memory together. More is `too-large`.
 - `Plan` refuses an older version than the installed one.
 - A running game is detected only on Windows.
 - A release that was published under an old repository name can be installed only

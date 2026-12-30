@@ -39,6 +39,9 @@ const (
 	// KindDownloadFailed: the release is not there (HTTPStatus 404), or the
 	// download broke off.
 	KindDownloadFailed Kind = "download-failed"
+	// KindTooLarge: a release is over the limit for one release, or a mod with its
+	// dependencies is over the limit for one change.
+	KindTooLarge Kind = "too-large"
 
 	// Blockers that the player can accept through Decisions.
 

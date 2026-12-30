@@ -26,6 +26,10 @@ const (
 	// maxRelease bounds a release, which is kept in memory from the check to the
 	// extraction.
 	maxRelease = 256 << 20
+	// maxChange bounds all releases of one change together, dependencies included.
+	// They are in memory at the same time, and none is verified yet: what the
+	// first one claims decides how many more are downloaded.
+	maxChange = 512 << 20
 )
 
 type fetcher struct {
@@ -51,7 +55,10 @@ func newFetcher(base *http.Client) fetcher {
 	return fetcher{client, 30 * time.Second}
 }
 
-var errRedirect = errors.New("unexpected redirect")
+var (
+	errRedirect = errors.New("unexpected redirect")
+	errTooLarge = errors.New("the file is too large")
+)
 
 type response struct {
 	data      []byte
@@ -102,7 +109,7 @@ func (f fetcher) get(ctx context.Context, address string, limit int64, etag stri
 	}
 	total := max(resp.ContentLength, 0)
 	if total > limit {
-		return none, fail(KindInvalid, 0, fmt.Errorf("%d bytes, at most %d are allowed", total, limit))
+		return none, fail(KindInvalid, 0, fmt.Errorf("%w: %d bytes, at most %d are allowed", errTooLarge, total, limit))
 	}
 	body := io.LimitReader(resp.Body, limit+1)
 	data := make([]byte, 0, total+1)
@@ -129,7 +136,7 @@ func (f fetcher) get(ctx context.Context, address string, limit int64, etag stri
 		}
 	}
 	if int64(len(data)) > limit {
-		return none, fail(KindInvalid, 0, fmt.Errorf("more than %d bytes", limit))
+		return none, fail(KindInvalid, 0, fmt.Errorf("%w: more than %d bytes", errTooLarge, limit))
 	}
 	return response{data: data, etag: resp.Header.Get("ETag")}, nil
 }

@@ -85,6 +85,7 @@ type Client struct {
 	running      func() (bool, error)
 	runtimeFiles func(ctx context.Context, target, root, archive string) (map[string][]byte, error)
 	loaderReady  func(root string) bool
+	maxChange    int64
 }
 
 // New creates Options.Dir if needed. It uses no network.
@@ -127,10 +128,11 @@ func New(options Options) (*Client, error) {
 	caches := filepath.Join(dir, "cache")
 	c := &Client{
 		dir: dir, archive: archive, reserved: maps.Clone(options.Reserved), fetch: newFetcher(options.HTTPClient),
-		catalogs: &cache{dir: filepath.Join(caches, "catalogs"), limit: 16 << 20},
-		images:   &cache{dir: filepath.Join(caches, "files"), limit: 128 << 20},
-		releases: &cache{dir: filepath.Join(caches, "releases"), limit: 512 << 20},
-		running:  program.Running, runtimeFiles: runtimevendor.Files,
+		catalogs:  &cache{dir: filepath.Join(caches, "catalogs"), limit: 16 << 20},
+		images:    &cache{dir: filepath.Join(caches, "files"), limit: 128 << 20},
+		releases:  &cache{dir: filepath.Join(caches, "releases"), limit: 512 << 20},
+		maxChange: maxChange,
+		running:   program.Running, runtimeFiles: runtimevendor.Files,
 		loaderReady: func(root string) bool { return runtimevendor.Installed(manifest.Client, root) },
 	}
 	c.trust.verifier = attest.NewVerifier(attest.Roots{})

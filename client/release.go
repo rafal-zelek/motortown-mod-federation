@@ -111,7 +111,7 @@ func releaseURL(repository, tag string) string {
 // ReleaseInfo downloads a release, verifies its attestation and describes one
 // mod in it. The download is kept, so that a following Apply does not repeat it.
 //
-// Kinds: InvalidLink, Offline, DownloadFailed, AttestationMissing,
+// Kinds: InvalidLink, Offline, DownloadFailed, TooLarge, AttestationMissing,
 // AttestationInvalid, CatalogMismatch, RepositoryChanged, Canceled, Failed.
 func (c *Client) ReleaseInfo(ctx context.Context, repository, tag, id string) (*ReleaseInfo, error) {
 	name, err := ParseRepository(repository)
@@ -122,7 +122,7 @@ func (c *Client) ReleaseInfo(ctx context.Context, repository, tag, id string) (*
 	if err != nil {
 		return nil, localError(err)
 	}
-	data, err := c.download(ctx, name, tag, nil)
+	data, err := c.download(ctx, name, tag, maxRelease, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -157,14 +157,23 @@ func knownID(installed commands.Installed, repository, id string) string {
 }
 
 // download returns a release, from the cache if GitHub says it did not change
-// or cannot be reached. Who published it is not known yet.
-func (c *Client) download(ctx context.Context, repository, tag string, progress func(done, total int64)) ([]byte, error) {
+// or cannot be reached. Who published it is not known yet. Larger than limit is
+// KindTooLarge.
+func (c *Client) download(ctx context.Context, repository, tag string, limit int64, progress func(done, total int64)) ([]byte, error) {
 	if manifest.ValidateReleaseTag(tag) != nil || strings.ContainsAny(tag, "/%?#") {
 		return nil, &Error{Kind: KindInvalid, Err: errors.New("invalid release tag")}
 	}
 	address := releaseURL(repository, tag)
 	saved, entry, ok := c.releases.load(address)
-	resp, err := c.fetch.get(ctx, address, maxRelease, entry.ETag, progress)
+	large := ok && int64(len(saved)) > limit
+	if large {
+		// What the server has now may be smaller.
+		saved, entry, ok = nil, cached{}, false
+	}
+	resp, err := c.fetch.get(ctx, address, limit, entry.ETag, progress)
+	if errors.Is(err, errTooLarge) || large && KindOf(err) == KindOffline {
+		return nil, &Error{Kind: KindTooLarge, Err: err}
+	}
 	if ok && KindOf(err) == KindOffline {
 		return saved, nil
 	}
@@ -207,6 +216,8 @@ func (c *Client) verify(ctx context.Context, data []byte, want github.Wanted) (*
 		failure.Kind = KindAttestationMissing
 	case errors.As(err, &changed):
 		failure.Kind = KindRepositoryChanged
+	case errors.Is(err, github.ErrTooLarge):
+		failure.Kind = KindTooLarge
 	case errors.Is(err, github.ErrOtherRelease):
 		failure.Kind = KindCatalogMismatch
 	case errors.Is(err, attest.ErrRootUnavailable):

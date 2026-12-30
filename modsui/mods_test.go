@@ -774,7 +774,7 @@ func TestReservationsReachFederation(t *testing.T) {
 
 func TestFailures(t *testing.T) {
 	all := []client.Kind{
-		client.KindModConflict, client.KindManagedElsewhere, client.KindReserved, client.KindNotGameFolder, client.KindIncompatible, client.KindInvalid, client.KindNotInstalled,
+		client.KindModConflict, client.KindManagedElsewhere, client.KindReserved, client.KindNotGameFolder, client.KindIncompatible, client.KindInvalid, client.KindTooLarge, client.KindNotInstalled,
 		client.KindDowngrade, client.KindStateChanged, client.KindBusy, client.KindFailed, client.KindCanceled, client.KindInvalidLink, client.KindNotFound, client.KindTooNew, client.KindServerOnly, "a kind of a later version",
 	}
 	for _, kind := range all {

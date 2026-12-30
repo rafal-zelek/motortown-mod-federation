@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -332,7 +333,11 @@ func (w *installer) fetchRelease(ctx context.Context, p neededPackage) ([]byte, 
 	if data, ok := w.envelopes[w.url(p)]; ok {
 		return data, nil
 	}
-	data, err := w.download(ctx, p.repository, p.tag, w.report)
+	left := w.maxChange - w.done
+	data, err := w.download(ctx, p.repository, p.tag, min(maxRelease, left), w.report)
+	if KindOf(err) == KindTooLarge && left < maxRelease {
+		err = &Error{Kind: KindTooLarge, Err: fmt.Errorf("the mod and what it depends on may have at most %d MB together", w.maxChange>>20)}
+	}
 	if err == nil {
 		w.envelopes[w.url(p)] = data
 		w.done += int64(len(data))

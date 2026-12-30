@@ -42,6 +42,7 @@ var failures = map[client.Kind]string{
 	client.KindReserved:         "This mod needs or is a mod that only another repository may provide. Do not install it.",
 	client.KindIncompatible:     "This version of the mod does not run on your game. Wait for an update of the mod.",
 	client.KindInvalid:          "The release has an error that only the author can fix.",
+	client.KindTooLarge:         "The mod, with everything that it needs, is too large to install.",
 	client.KindNotInstalled:     "The mod is not installed.",
 	client.KindDowngrade:        "A newer version of the mod is already installed.",
 	client.KindStateChanged:     "The game or its mods changed during the check. Try again.",

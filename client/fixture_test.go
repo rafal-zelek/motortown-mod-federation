@@ -161,6 +161,8 @@ type pack struct {
 	unscanned   bool
 	// paths replaces the mapping of payload to the mod's folder.
 	paths []manifest.ManagedPath
+	// padding is zeros behind the package, which almost vanish in the envelope.
+	padding int
 }
 
 func mod(id, version string) pack {
@@ -214,7 +216,7 @@ func (w *world) release(repository, tag string, packs []pack, claims ...func(*at
 		for name, data := range p.files {
 			content["payload/"+name] = []byte(data)
 		}
-		archive := zipped(t, content)
+		archive := append(zipped(t, content), make([]byte, p.padding)...)
 		asset := fmt.Sprintf("package-%d.zip", i)
 		files[asset] = archive
 		sha := digest(archive)

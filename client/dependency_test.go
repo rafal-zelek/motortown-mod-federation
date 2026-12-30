@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
@@ -191,5 +192,54 @@ func TestPackageCannotWriteIntoAnotherMod(t *testing.T) {
 		if failure.Step != StepVerify || !slices.Equal(failure.Files, []string{target}) || w.exists("mtmod") {
 			t.Fatalf("%s: %+v", target, failure)
 		}
+	}
+}
+
+// A small mod can name many large ones. They must not fill the memory before
+// anything is verified.
+func TestDownloadsOfAChangeAreBounded(t *testing.T) {
+	w := newWorld(t)
+	needs, sources := map[string]string{}, map[string]string{}
+	var each int64
+	for _, id := range []string{"other.a", "other.b", "other.c"} {
+		repository := strings.Replace(id, ".", "/", 1)
+		needs[id], sources[id] = "1.0.0", "github:"+repository
+		w.publishAs("8", repository, "v1.0.0", mod(id, "1.0.0"))
+		each = int64(len(w.github.files[releaseURL(repository, "v1.0.0")]))
+	}
+	w.publish(repo, "v1.0.0", needing(modID, "1.0.0", needs, sources))
+	first := int64(len(w.github.files[releaseURL(repo, "v1.0.0")]))
+
+	w.maxChange = first + 2*each + each/2
+	for _, state := range []string{"download", "cache", "offline"} {
+		if state == "offline" {
+			// A file that an earlier look at its release has left counts as well.
+			_, err := w.ReleaseInfo(t.Context(), "other/c", "v1.0.0", "other.c")
+			must(t, err)
+			w.github.offline = true
+		}
+		_, err := w.apply(change(modID, "1.0.0"), Decisions{})
+		failure := wantKind(t, err, KindTooLarge)
+		if failure.Step != StepDownload || !strings.Contains(failure.Error(), "together") || w.exists("mtmod") {
+			t.Fatalf("%s: %v", state, failure)
+		}
+	}
+	w.github.offline = false
+	w.maxChange = first + 4*each
+	_, err := w.apply(change(modID, "1.0.0"), Decisions{})
+	must(t, err)
+}
+
+func TestPackageThatGrowsInMemory(t *testing.T) {
+	w := newWorld(t)
+	p := mod(modID, "1.0.0")
+	p.padding = 32 << 20
+	w.publish(repo, "v1.0.0", p)
+	if size := len(w.github.files[releaseURL(repo, "v1.0.0")]); size > 1<<20 {
+		t.Fatal(size)
+	}
+	_, err := w.apply(change(modID, "1.0.0"), Decisions{})
+	if failure := wantKind(t, err, KindTooLarge); failure.Step != StepVerify || !strings.Contains(failure.Error(), "than the release that holds it") {
+		t.Fatal(failure)
 	}
 }
