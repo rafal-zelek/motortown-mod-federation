@@ -59,7 +59,8 @@ it in the server folder and run `.\mtpm.exe` with the same arguments. These step
 not run on Windows.
 
 **Game client:** the same commands in the game folder, for mods made
-[for the client](docs/recipe.md#target). Not tested in the real game.
+[for the client](docs/recipe.md#target). Or `mtpm ui`, which does it
+[in your browser](docs/mtpm.md#ui). Not tested in the real game.
 
 ## Install by hand
 
@@ -109,7 +110,8 @@ Copy the [example mod](examples/hello-mod/README.md) and follow
 | | [Develop with hot reload](docs/hot-reload.md) |
 
 For work on Federation itself: [the Lua host](runtime/README.md). For launchers: the Go
-[client API](docs/client-api.md).
+[client API](docs/client-api.md), and a
+[ready Mods page](docs/client-api.md#embedding-the-mods-screen).
 
 ## Tools
 

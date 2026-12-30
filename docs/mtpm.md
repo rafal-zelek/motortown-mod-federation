@@ -35,6 +35,7 @@ it is stopped.
 | [`uninstall`, `prune`](#uninstall-and-prune) | removes everything |
 | [`security findings`](#virus-scan-results) | lists scan findings |
 | [`auth`](#github-token) | saves an API key |
+| [`ui`](#ui) | installs mods for the game client in the browser |
 
 `add`, `install`, `plan`, `verify`, `security findings` and `update ID` print notes
 about each mod first:
@@ -48,7 +49,7 @@ Hot reload is off (runtime.hot_reload = false): …
 
 The outputs below leave the notes out.
 
-Options of all commands except `auth`:
+Options of all commands except `auth` and `ui`:
 
 | Option | Meaning |
 | --- | --- |
@@ -181,6 +182,36 @@ the settings file. All three print nothing on success.
 mtpm uninstall
 mtpm prune --profile
 ```
+
+### `ui`
+
+Opens the Mods page in your browser: add an author's GitHub repository, read about its
+mods, install, update, repair and remove them. It is for the game client only, and it
+checks the same as `mtpm install`.
+
+```sh
+mtpm ui --game "/path/to/Motor Town"
+```
+
+```text
+http://127.0.0.1:57831/#…
+Keep this running while you use the page. Ctrl-C stops it.
+```
+
+The address works only on this computer, and only with the part after `#`. Leave the
+command running while you use the page; Ctrl-C stops it.
+
+| Option | Meaning |
+| --- | --- |
+| `--game PATH` | the folder that contains `MotorTown`; on Windows the default is the game in your Steam libraries |
+| `--dir PATH` | records and downloads; default `mtpm/ui` in the user's settings folder. Use one per game folder |
+| `--listen ADDRESS` | a loopback address, default `127.0.0.1:0`, which is any free port |
+| `--no-browser` | only print the address |
+
+It does not use `motortown.toml` of the game folder. Mods in one folder are managed from
+one place: after `mtpm add`, or after another launcher installed mods there, the page
+refuses to change them. A running game is noticed only on Windows. This page was run on
+macOS with a stand-in game folder, not on Windows and not with the real game.
 
 ## Settings file
 
