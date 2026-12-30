@@ -106,8 +106,7 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 		}
 		host := strings.ToLower(next.URL.Hostname())
 		sameOrigin := next.URL.Scheme == s.apiOrigin.Scheme && strings.EqualFold(next.URL.Host, s.apiOrigin.Host)
-		gitHubStorage := next.URL.Scheme == "https" && next.URL.Port() == "" &&
-			(host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" || host == "github-releases.githubusercontent.com" || strings.HasSuffix(host, ".blob.core.windows.net"))
+		gitHubStorage := StorageURL(next.URL)
 		localFixture := s.apiOrigin.Scheme == "http" && next.URL.Scheme == "http" && loopback(host)
 		if next.URL.User != nil || (!sameOrigin && !gitHubStorage && !localFixture) {
 			return errors.New("invalid GitHub asset redirect destination")
@@ -146,6 +145,14 @@ func (s session) get(ctx context.Context, endpoint, accept string, redirects boo
 		return nil, fmt.Errorf("GitHub HTTP status %d", response.StatusCode)
 	}
 	return response.Body, nil
+}
+
+// StorageURL reports whether GitHub keeps release assets at this address. Its
+// downloads redirect there.
+func StorageURL(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && u.Port() == "" && u.User == nil &&
+		(host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com" || host == "github-releases.githubusercontent.com" || strings.HasSuffix(host, ".blob.core.windows.net"))
 }
 
 // rateLimit explains a refusal that only waiting or a token can lift. It returns
