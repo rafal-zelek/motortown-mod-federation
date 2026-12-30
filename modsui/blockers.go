@@ -2,7 +2,10 @@ package modsui
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -36,6 +39,7 @@ var failures = map[client.Kind]string{
 	client.KindModConflict:      "This mod does not fit together with another one that is installed.",
 	client.KindManagedElsewhere: "Another program manages the mods in the game folder. Remove them there first.",
 	client.KindNotGameFolder:    "The game folder does not contain Motor Town. Check the installation in Steam.",
+	client.KindReserved:         "This mod needs or is a mod that only another repository may provide. Do not install it.",
 	client.KindIncompatible:     "This version of the mod does not run on your game. Wait for an update of the mod.",
 	client.KindInvalid:          "The release has an error that only the author can fix.",
 	client.KindNotInstalled:     "The mod is not installed.",
@@ -79,6 +83,9 @@ func (s *Service) stop(op *operation, err error) {
 	if len(first.Mods) > 0 {
 		text += " (" + strings.Join(append([]string{first.Mod}, first.Mods...), ", ") + ")"
 	}
+	for _, refused := range first.Packages {
+		text += " (" + refused.ID + ", " + refused.Repository + ")"
+	}
 	if first.Owner != "" {
 		text += " (" + first.Owner + ")"
 	}
@@ -86,10 +93,43 @@ func (s *Service) stop(op *operation, err error) {
 }
 
 func rank(b client.Blocker) int {
-	if b.Waivable() {
+	switch {
+	case b.Waivable():
+		return 2
+	case acceptable(b):
+		// What comes with the mod is shown before questions about it.
 		return 1
 	}
 	return 0
+}
+
+// acceptable reports whether the player can answer the blocker with yes.
+func acceptable(b client.Blocker) bool { return b.Waivable() || b.Kind == client.KindMorePackages }
+
+// alsoInstalls are the mods that come with the wanted one. The name is that of
+// the catalog of the same repository; any other is only the ID. The caller holds
+// mu.
+func (s *Service) alsoInstalls(op *operation, packages []client.PlannedPackage) []packageView {
+	var result []packageView
+	for _, p := range packages {
+		if p.ID == op.change.Mod {
+			continue
+		}
+		view := packageView{ID: p.ID, Name: p.ID, Repo: strings.ToLower(p.Repository), Version: p.Version}
+		if catalog := s.catalogs[view.Repo]; catalog != nil {
+			if mod, ok := catalog.Find(p.ID); ok {
+				view.Name = mod.Name
+			}
+		}
+		result = append(result, view)
+	}
+	return result
+}
+
+// listDigest identifies the exact files of a list.
+func listDigest(packages []client.PlannedPackage) string {
+	raw, _ := json.Marshal(packages)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
 func (op *operation) fail(reason, message string, files []string) {
@@ -130,6 +170,8 @@ func (s *Service) showBlocker(op *operation) bool {
 		at, view.Kind = stepDownload, "offline"
 	case client.KindDownloadFailed:
 		at, view.Kind = stepDownload, "downloadFailed"
+	case client.KindMorePackages:
+		at, view.Kind, view.Digest, view.Packages = stepVerify, "alsoInstalls", listDigest(blocker.Packages), s.alsoInstalls(op, blocker.Packages)
 	case client.KindFlagged:
 		scan := blocker.Scan
 		if scan == nil {

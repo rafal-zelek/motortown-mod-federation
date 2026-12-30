@@ -1,6 +1,7 @@
 package modsui
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -24,6 +25,9 @@ type operation struct {
 	// pending are the blockers that the player has to answer. The first is shown.
 	pending  []client.Blocker
 	accepted client.Decisions
+	// packages is the list that the player agreed to, if more than one mod is
+	// installed.
+	packages []client.PlannedPackage
 
 	cancel   context.CancelFunc
 	finished chan struct{} // closed at the end of the current run
@@ -125,7 +129,7 @@ func newID() string {
 // mu.
 func (s *Service) install(offer offer) client.Change {
 	change := offer.catalog.Install(offer.mod)
-	change.RepositoryID = s.list.IDs[offer.repo.Repo]
+	change.RepositoryID = cmp.Or(s.options.repositoryID(offer.repo.Repo), s.list.IDs[offer.repo.Repo])
 	return change
 }
 
@@ -188,7 +192,7 @@ func (s *Service) answerOperation(ctx context.Context, id string, answer operati
 		}
 		s.mu.Lock()
 	case "accept":
-		if !blocked || len(op.pending) == 0 || !op.pending[0].Waivable() || answer.Digest == "" || answer.Digest != op.view.Blocker.Digest {
+		if !blocked || len(op.pending) == 0 || !acceptable(op.pending[0]) || answer.Digest == "" || answer.Digest != op.view.Blocker.Digest {
 			return nil, errNotAcceptable
 		}
 		blocker := op.pending[0]
@@ -198,7 +202,9 @@ func (s *Service) answerOperation(ctx context.Context, id string, answer operati
 				return nil, err
 			}
 		}
-		if !op.accepted.Accept(blocker) {
+		if blocker.Kind == client.KindMorePackages {
+			op.packages = blocker.Packages
+		} else if !op.accepted.Accept(blocker) {
 			return nil, errNotAcceptable
 		}
 		if op.pending = op.pending[1:]; len(op.pending) == 0 {
@@ -289,6 +295,9 @@ func (s *Service) apply(ctx context.Context, op *operation) error {
 		return err
 	}
 	s.mu.Lock()
+	if op.packages != nil {
+		plan.Packages = op.packages
+	}
 	decisions := op.accepted
 	decisions.UnknownBuild = append(slices.Clone(decisions.UnknownBuild), s.decisions.Builds...)
 	s.mu.Unlock()

@@ -15,6 +15,9 @@ export const AnotherModLoader: Story = { args: { scenario: "foreignLoader" } };
 export const Offline: Story = { args: { scenario: "offline" } };
 export const DownloadFailed: Story = { args: { scenario: "downloadFailed" } };
 export const VirusTotalDetections: Story = { args: { scenario: "flagged" } };
+export const OtherModsComeWithIt: Story = {
+  args: { scenario: "alsoInstalls" },
+};
 export const NoScan: Story = { args: { scenario: "unscanned" } };
 export const AttestationMissing: Story = {
   args: { scenario: "attestationMissing" },

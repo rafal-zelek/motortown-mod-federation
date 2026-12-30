@@ -11,6 +11,7 @@ test("the blockers table: buttons, the highlighted one last", () => {
     gameRunning: "cancel recheck*",
     foreignLoader: "cancel folder recheck*",
     unknownBuild: "anyway cancel*",
+    alsoInstalls: "cancel all*",
     offline: "cancel retry*",
     downloadFailed: "cancel retry*",
     attestationMissing: "github close*",
@@ -41,6 +42,11 @@ test("the texts follow what is known about the blocker", () => {
   assert.deepEqual(blockerTextKeys({ ...unknown, testedBuilds: [] }), [
     "bl.build.h",
     "bl.build.untested",
+  ]);
+  const list = { kind: "alsoInstalls", digest: "x", packages: [] } as const;
+  assert.deepEqual(blockerTextKeys({ ...list, packages: [] }), [
+    "bl.also.h",
+    "bl.also.p",
   ]);
   assert.deepEqual(blockerTextKeys({ kind: "downloadFailed" }), [
     "bl.download.h",

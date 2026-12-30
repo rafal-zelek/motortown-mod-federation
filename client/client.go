@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,12 +45,33 @@ type Options struct {
 	// UE4SSArchive is a local copy of UE4SSURL to use instead of downloading
 	// it. New refuses any other file.
 	UE4SSArchive string
+	// Reserved maps mod IDs to the only repository that may provide each, also as
+	// a dependency of another mod. Reserve the IDs of the launcher's own mods.
+	Reserved map[string]Reservation
+}
+
+// Reservation is the one repository of a mod.
+type Reservation struct {
+	// Repository is "owner/name". It is required.
+	Repository string
+	// RepositoryID is its number on GitHub, which alone decides if it is set: a
+	// name can be given up and registered by somebody else.
+	// gh api repos/OWNER/NAME --jq .id
+	RepositoryID string
+}
+
+func (r Reservation) allows(repository, id string) bool {
+	if r.RepositoryID != "" {
+		return r.RepositoryID == id
+	}
+	return strings.EqualFold(r.Repository, repository)
 }
 
 // Client is safe for concurrent use. Only one change runs at a time; another
 // one fails with KindBusy.
 type Client struct {
 	dir, archive string
+	reserved     map[string]Reservation
 	fetch        fetcher
 	catalogs     *cache
 	images       *cache
@@ -69,6 +91,15 @@ type Client struct {
 func New(options Options) (*Client, error) {
 	if options.Dir == "" {
 		return nil, errors.New("client: Options.Dir is empty")
+	}
+	for id, reservation := range options.Reserved {
+		repository, err := ParseRepository(reservation.Repository)
+		if err == nil {
+			err = manifest.ValidatePackageID(id)
+		}
+		if err != nil || repository != reservation.Repository {
+			return nil, fmt.Errorf("client: Options.Reserved[%q] names no mod and owner/name: %w", id, err)
+		}
 	}
 	dir, err := filepath.Abs(options.Dir)
 	if err == nil {
@@ -95,7 +126,7 @@ func New(options Options) (*Client, error) {
 	}
 	caches := filepath.Join(dir, "cache")
 	c := &Client{
-		dir: dir, archive: archive, fetch: newFetcher(options.HTTPClient),
+		dir: dir, archive: archive, reserved: maps.Clone(options.Reserved), fetch: newFetcher(options.HTTPClient),
 		catalogs: &cache{dir: filepath.Join(caches, "catalogs"), limit: 16 << 20},
 		images:   &cache{dir: filepath.Join(caches, "files"), limit: 128 << 20},
 		releases: &cache{dir: filepath.Join(caches, "releases"), limit: 512 << 20},

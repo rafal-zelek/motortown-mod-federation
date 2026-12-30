@@ -45,6 +45,11 @@ const (
 	KindFlagged      Kind = "flagged"
 	KindUnscanned    Kind = "unscanned"
 
+	// KindMorePackages: other mods come with this one. Packages is the full list,
+	// which the player has not seen yet. Show it, call Plan.Confirm and then Apply
+	// again.
+	KindMorePackages Kind = "more-packages"
+
 	// Blockers of the release. Nothing can waive them.
 
 	KindAttestationMissing Kind = "attestation-missing"
@@ -57,6 +62,9 @@ const (
 	// KindRepositoryChanged: another repository has the name, or offers the mod,
 	// of the one that was trusted first.
 	KindRepositoryChanged Kind = "repository-changed"
+	// KindReserved: only another repository may provide this mod; see
+	// Options.Reserved. Packages is what was refused.
+	KindReserved Kind = "reserved-mod"
 	// KindIncompatible: the mod does not run on this game or loader at all.
 	KindIncompatible Kind = "incompatible"
 
@@ -160,9 +168,11 @@ type Blocker struct {
 	Mods []string `json:"mods,omitempty"`
 	// Owner is the settings file of KindManagedElsewhere.
 	Owner string `json:"owner,omitempty"`
+	// Packages are those of KindMorePackages and KindReserved.
+	Packages []PlannedPackage `json:"packages,omitempty"`
 }
 
-// Waivable reports whether the player may accept it.
+// Waivable reports whether the player may accept it through Decisions.
 func (b Blocker) Waivable() bool {
 	return b.Kind == KindFlagged || b.Kind == KindUnscanned || b.Kind == KindUnknownBuild
 }

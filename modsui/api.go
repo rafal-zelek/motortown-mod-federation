@@ -214,6 +214,15 @@ type blockerView struct {
 	ReportURL    string       `json:"reportUrl,omitempty"`
 	Missing      bool         `json:"missing,omitempty"`
 	ModID        *string      `json:"modId,omitempty"`
+	// Packages are the mods that come with the wanted one.
+	Packages []packageView `json:"packages,omitempty"`
+}
+
+type packageView struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Repo    string `json:"repo"`
+	Version string `json:"version"`
 }
 
 // apiError is an answer other than 2xx.

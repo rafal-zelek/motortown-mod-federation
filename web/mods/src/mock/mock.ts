@@ -25,6 +25,7 @@ type Fault =
   | "vt"
   | "vtMany"
   | "noscan"
+  | "also"
   | "later"
   | "download"
   | "interrupted"
@@ -117,6 +118,7 @@ type Run = {
   step: number;
   generation: number;
   buildAccepted: boolean;
+  listAccepted: boolean;
 };
 
 export function createMockApi(
@@ -333,6 +335,25 @@ export function createMockApi(
         const hardKind = hardKinds[fault!];
         if (hardKind)
           return block(run, { kind: hardKind, releaseUrl: releaseUrl(key) });
+        if (fault === "also" && !run.listAccepted)
+          return block(run, {
+            kind: "alsoInstalls",
+            digest: digest(key),
+            packages: [
+              {
+                id: "example-garage.light-library",
+                name: "Light Library",
+                repo: "example-garage/motortown-mods",
+                version: "2.1.0",
+              },
+              {
+                id: "example-rally.shared-maps",
+                name: "example-rally.shared-maps",
+                repo: "example-rally/co-driver",
+                version: "0.3.0",
+              },
+            ],
+          });
         if (!s.accepted[key + m.version]) {
           if (fault === "vt" || fault === "vtMany") {
             const found = detections.slice(0, fault === "vt" ? 3 : 9);
@@ -456,6 +477,7 @@ export function createMockApi(
         step: 0,
         generation: 0,
         buildAccepted: false,
+        listAccepted: false,
         op: {
           id,
           action,
@@ -494,6 +516,7 @@ export function createMockApi(
         )
           throw new ApiError(409, "notAcceptable");
         if (kind === "unknownBuild") run.buildAccepted = true;
+        else if (kind === "alsoInstalls") run.listAccepted = true;
         else if (kind === "flagged" || kind === "unscanned") {
           const key = keyOf(op.mods[0].id);
           s.accepted[key + mods[key].version] = true;

@@ -74,7 +74,11 @@ type Repository struct {
 	Repo string
 	// Name is shown until the first download of the catalog.
 	Name string
-	// Reserved are IDs of mods that no other repository can offer.
+	// ID is the repository's number on GitHub, which nobody can take over with its
+	// name: gh api repos/OWNER/NAME --jq .id
+	ID string
+	// Reserved are IDs of mods that no other repository can provide, neither in
+	// its catalog nor as a dependency of a mod. Set ID too.
 	Reserved []string
 }
 
@@ -117,6 +121,29 @@ func (o *Options) complete() error {
 		o.OpenFolder = openFolder
 	}
 	return nil
+}
+
+// reservations tells Federation who may provide the reserved mods.
+func (o *Options) reservations() map[string]client.Reservation {
+	result := map[string]client.Reservation{}
+	for _, repo := range o.Repositories {
+		for _, id := range repo.Reserved {
+			if _, taken := result[id]; !taken {
+				result[id] = client.Reservation{Repository: repo.Repo, RepositoryID: repo.ID}
+			}
+		}
+	}
+	return result
+}
+
+// repositoryID is the number that the program knows for a repository, or empty.
+func (o *Options) repositoryID(repo string) string {
+	for _, known := range o.Repositories {
+		if known.Repo == repo {
+			return known.ID
+		}
+	}
+	return ""
 }
 
 // reservedBy returns the only repository that can offer a mod, if there is one.

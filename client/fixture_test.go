@@ -260,7 +260,16 @@ func (w *world) planFor(change Change) *Plan {
 
 func (w *world) apply(change Change, decisions Decisions) (*Result, error) {
 	w.t.Helper()
-	return w.Apply(w.t.Context(), w.planFor(change), decisions, nil)
+	plan := w.planFor(change)
+	result, err := w.Apply(w.t.Context(), plan, decisions, nil)
+	if KindOf(err) == KindMorePackages {
+		// The player agrees to the dependencies.
+		var stopped *Error
+		errors.As(err, &stopped)
+		plan.Confirm(stopped.Blockers[0])
+		result, err = w.Apply(w.t.Context(), plan, decisions, nil)
+	}
+	return result, err
 }
 
 func (w *world) install(id, version string) *Result {

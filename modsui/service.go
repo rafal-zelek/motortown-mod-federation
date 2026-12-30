@@ -58,7 +58,9 @@ func New(options Options) (*Service, error) {
 	if err := options.complete(); err != nil {
 		return nil, err
 	}
-	federation, err := client.New(client.Options{Dir: options.Dir, HTTPClient: &http.Client{Transport: options.Transport}})
+	federation, err := client.New(client.Options{
+		Dir: options.Dir, HTTPClient: &http.Client{Transport: options.Transport}, Reserved: options.reservations(),
+	})
 	if err != nil {
 		return nil, err
 	}

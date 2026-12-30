@@ -134,7 +134,7 @@ type Operation = {
 
 type OperationAnswer =
   | { answer: "continue" }                  // check again / try again
-  | { answer: "accept"; digest: string }    // only unknownBuild, flagged, unscanned
+  | { answer: "accept"; digest: string }    // unknownBuild, alsoInstalls, flagged, unscanned
   | { answer: "cancel" };
 ```
 
@@ -164,6 +164,7 @@ cancellable is `409`.
 | `attestationInvalid` | verify | `releaseUrl` | cancel |
 | `catalogMismatch` | verify | `releaseUrl` | cancel |
 | `releaseReplaced` | verify | `releaseUrl` | cancel |
+| `alsoInstalls` | verify | `packages: {id, name, repo, version}[]` that come with the mod, `digest` of the list | accept, cancel |
 | `flagged` | verify | `digest`, `flagged`, `total`, `detections: {engine, name}[]`, `reportUrl` | accept, cancel |
 | `unscanned` | verify | `digest` | accept, cancel |
 | `interrupted` | install | `modId` | cancel (the page starts a `repair`) |

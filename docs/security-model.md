@@ -51,6 +51,12 @@ command compares the repository's GitHub ID, also for a new version. So someone 
 takes over the name of a deleted repository is refused, until you remove the mod and add
 it again.
 
+A mod can bring other mods. Each comes from the repository that the signed manifest of the
+first one names, and is checked in the same way. `mtpm plan` and the Mods page list them
+with their repositories; the page does so before it installs. A mod that is installed
+from one repository is never replaced by one from another. A launcher can also
+[reserve](client-api.md#reserved-mods) the IDs of its own mods.
+
 `mtpm` installs only from public repositories.
 
 ## Sigstore keys

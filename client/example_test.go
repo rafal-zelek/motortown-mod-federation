@@ -39,11 +39,14 @@ func installFirst(ctx context.Context, mods *client.Client, game, link string, a
 			return err
 		}
 		for _, blocker := range stopped.Blockers {
-			// A missing attestation, for one, is never waivable.
-			if !blocker.Waivable() || !accept(blocker) {
+			// The other mods that come with it, or a risk of one file. A missing
+			// attestation, for one, is never waivable.
+			if blocker.Kind != client.KindMorePackages && !blocker.Waivable() || !accept(blocker) {
 				return err
 			}
-			decisions.Accept(blocker)
+			if !plan.Confirm(blocker) {
+				decisions.Accept(blocker)
+			}
 		}
 	}
 }

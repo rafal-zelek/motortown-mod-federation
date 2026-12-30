@@ -50,6 +50,7 @@ type fake struct {
 	stops     []error
 	decisions []client.Decisions
 	changes   []client.Change
+	packages  [][]client.PlannedPackage
 	conflict  map[string]string // a mod that has to be removed before
 	calls     []string
 	repaired  *client.Status
@@ -107,6 +108,7 @@ func (f *fake) Apply(ctx context.Context, plan *client.Plan, d client.Decisions,
 	f.mu.Lock()
 	f.decisions = append(f.decisions, d)
 	f.changes = append(f.changes, plan.Change)
+	f.packages = append(f.packages, plan.Packages)
 	var stop error
 	if len(f.stops) > 0 {
 		stop, f.stops = f.stops[0], f.stops[1:]
@@ -718,9 +720,55 @@ func TestGameRunning(t *testing.T) {
 	}
 }
 
+// Mods that come with another one are listed before anything is installed.
+func TestAlsoInstalls(t *testing.T) {
+	e := setup(t)
+	e.add()
+	list := []client.PlannedPackage{
+		{ID: radio, Version: "2.0.0", Repository: "Author/Mods", RepositoryID: "42", SHA256: gameSum},
+		{ID: "evil.lib", Version: "9.9.9", Repository: "evil/skin", RepositoryID: "666", SHA256: fileSum},
+		{ID: lights, Version: "1.2.0", Repository: author, RepositoryID: "42", SHA256: fileSum},
+	}
+	more := client.Blocker{Kind: client.KindMorePackages, Mod: lights, Version: "1.2.0", Packages: list}
+	unscanned := client.Blocker{Kind: client.KindUnscanned, Mod: lights, Version: "1.2.0", SHA256: fileSum}
+	e.stops = []error{stopAt(unscanned, more)}
+	op := e.finish(e.start(actionInstall, lights), opBlocked)
+	want := []packageView{{radio, "Name of " + radio, author, "2.0.0"}, {"evil.lib", "evil.lib", "evil/skin", "9.9.9"}}
+	if b := op.Blocker; b.Kind != "alsoInstalls" || op.Step != stepVerify || !slices.Equal(b.Packages, want) || len(b.Digest) != 64 {
+		t.Fatalf("%+v", b)
+	}
+	e.refused(op, "accept", fileSum)
+	e.refused(op, "continue", "")
+	op = e.answer(op, "accept", op.Blocker.Digest)
+	if op.State != opBlocked || op.Blocker.Kind != "unscanned" {
+		t.Fatalf("%+v", op)
+	}
+	e.answer(op, "accept", fileSum)
+	e.finish(op, opDone)
+	if len(e.packages) != 2 || len(e.packages[0]) != 0 || !slices.Equal(e.packages[1], list) {
+		t.Fatalf("%+v", e.packages)
+	}
+	// A release that cannot be installed at all asks nothing.
+	e.stops = []error{stopAt(more, client.Blocker{Kind: client.KindReserved, Mod: gps, Packages: list[1:2]})}
+	if op = e.finish(e.start(actionInstall, lights), opFailed); !strings.Contains(op.Error.Message, "evil.lib, evil/skin") {
+		t.Fatalf("%+v", op.Error)
+	}
+}
+
+func TestReservationsReachFederation(t *testing.T) {
+	options := Options{Repositories: []Repository{{Repo: house, ID: "7", Reserved: []string{gps}}}}
+	if got := options.reservations(); len(got) != 1 || got[gps] != (client.Reservation{Repository: house, RepositoryID: "7"}) {
+		t.Fatalf("%+v", got)
+	}
+	options.Dir, options.Token = t.TempDir(), token
+	if _, err := New(options); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFailures(t *testing.T) {
 	all := []client.Kind{
-		client.KindModConflict, client.KindManagedElsewhere, client.KindNotGameFolder, client.KindIncompatible, client.KindInvalid, client.KindNotInstalled,
+		client.KindModConflict, client.KindManagedElsewhere, client.KindReserved, client.KindNotGameFolder, client.KindIncompatible, client.KindInvalid, client.KindNotInstalled,
 		client.KindDowngrade, client.KindStateChanged, client.KindBusy, client.KindFailed, client.KindCanceled, client.KindInvalidLink, client.KindNotFound, client.KindTooNew, client.KindServerOnly, "a kind of a later version",
 	}
 	for _, kind := range all {

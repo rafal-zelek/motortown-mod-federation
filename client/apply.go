@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -60,10 +61,35 @@ type Plan struct {
 	From string `json:"from,omitempty"`
 	// Blockers found so far. Apply finds those of the release itself.
 	Blockers []Blocker `json:"blockers,omitempty"`
+	// Packages are what will be installed, dependencies first. Plan knows only the
+	// mod itself. If more comes with it, Apply stops with KindMorePackages, and
+	// Confirm puts the full list here.
+	Packages []PlannedPackage `json:"packages"`
 	// GameSHA256 and State identify the game and the installed mods that this
 	// plan is for. Apply refuses with KindStateChanged if they differ.
 	GameSHA256 string `json:"gameSha256"`
 	State      string `json:"state"`
+}
+
+// PlannedPackage is one mod to install and the repository that it comes from.
+// Before the download, RepositoryID and SHA256 can be empty.
+type PlannedPackage struct {
+	ID           string `json:"id"`
+	Version      string `json:"version"`
+	Repository   string `json:"repository"`
+	RepositoryID string `json:"repositoryId,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+}
+
+// Confirm records that the player saw the packages of KindMorePackages. Apply
+// then installs exactly these files. It returns false, and records nothing, for
+// another blocker.
+func (p *Plan) Confirm(b Blocker) bool {
+	if b.Kind != KindMorePackages || len(b.Packages) == 0 {
+		return false
+	}
+	p.Packages = slices.Clone(b.Packages)
+	return true
 }
 
 // Plan checks a change against the game folder. It changes nothing and uses no
@@ -101,6 +127,8 @@ func (c *Client) plan(ctx context.Context, root string, change Change) (*Plan, *
 		return fail(&Error{Kind: KindBusy})
 	}
 	plan := &Plan{Root: root, Change: change, Action: ActionInstall, GameSHA256: status.GameSHA256, State: status.index.IndexSHA256, Blockers: status.folderBlockers()}
+	known := knownID(status.index, name, change.Mod)
+	plan.Packages = []PlannedPackage{{ID: change.Mod, Version: change.Version, Repository: name, RepositoryID: cmp.Or(known, change.RepositoryID)}}
 	if len(status.ForeignFiles) > 0 {
 		plan.Blockers = append(plan.Blockers, Blocker{Kind: KindForeignLoader, Files: status.ForeignFiles})
 	}
@@ -127,7 +155,7 @@ func (c *Client) plan(ctx context.Context, root string, change Change) (*Plan, *
 	if len(modified) > 0 {
 		plan.Blockers = append(plan.Blockers, Blocker{Kind: KindChangedFiles, Files: modified, Mod: change.Mod, Version: plan.From})
 	}
-	if known := knownID(status.index.Lock, name, change.Mod); known != "" && change.RepositoryID != "" && known != change.RepositoryID {
+	if known != "" && change.RepositoryID != "" && known != change.RepositoryID {
 		plan.Blockers = append(plan.Blockers, Blocker{Kind: KindRepositoryChanged, Mod: change.Mod, Version: change.Version})
 	}
 	if change.GameBuild != "" && len(change.TestedBuilds) > 0 && !slices.Contains(change.TestedBuilds, change.GameBuild) {
@@ -168,8 +196,9 @@ type Result struct {
 // takes seconds, is not cancellable, and leaves either the old or the new state.
 //
 // If it stops, Error.Blockers says why. For those that are Waivable, ask the
-// player, record it with Decisions.Accept and call Apply with the same plan. The
-// download is not repeated. progress may be nil. It is called from the calling
+// player, record it with Decisions.Accept and call Apply with the same plan. For
+// KindMorePackages, show the list and record it with Plan.Confirm. The download
+// is not repeated. progress may be nil. It is called from the calling
 // goroutine and must return quickly.
 func (c *Client) Apply(ctx context.Context, plan *Plan, decisions Decisions, progress func(Progress)) (*Result, error) {
 	if progress == nil {
@@ -196,7 +225,7 @@ func (c *Client) Apply(ctx context.Context, plan *Plan, decisions Decisions, pro
 	}
 
 	progress(Progress{Step: StepDownload})
-	work := &installer{Client: c, plan: now, status: status, decisions: decisions, progress: progress, envelopes: make(map[string][]byte)}
+	work := &installer{Client: c, plan: now, status: status, decisions: decisions, confirmed: plan.Packages, progress: progress, envelopes: make(map[string][]byte)}
 	if err := work.downloadAll(ctx); err != nil {
 		return nil, at(StepDownload, err)
 	}
@@ -280,6 +309,7 @@ type installer struct {
 	plan      *Plan
 	status    *Status
 	decisions Decisions
+	confirmed []PlannedPackage
 	progress  func(Progress)
 
 	envelopes map[string][]byte // by URL
@@ -335,10 +365,14 @@ func (w *installer) downloadAll(ctx context.Context) error {
 			loader = loader || pkg.Engine.ModLoader != ""
 			for _, id := range slices.Sorted(maps.Keys(pkg.Dependencies)) {
 				version := pkg.Dependencies[id]
-				if seen[id] || w.has(id, version) {
+				repository, err := provider(p.repository, pkg.DependencySources[id])
+				if err != nil {
+					return err
+				}
+				if seen[id] || w.has(id, version, repository) {
 					continue
 				}
-				dependency, data, err := w.locate(ctx, p, id, version, pkg.DependencySources[id])
+				dependency, data, err := w.locate(ctx, p, id, version, repository)
 				if err != nil {
 					return err
 				}
@@ -365,29 +399,36 @@ func (w *installer) downloadAll(ctx context.Context) error {
 	return nil
 }
 
-func (w *installer) has(id, version string) bool {
+// has reports whether a dependency is installed from the repository that the
+// other mod names. Under another name it may still be the same repository, which
+// only its release can tell.
+func (w *installer) has(id, version, repository string) bool {
 	mod, ok := w.status.Mod(id)
-	return ok && (mod.Version == version && mod.State != FilesMissing || mod.State == FilesUnrecorded)
+	return ok && mod.Version == version && mod.State != FilesMissing && strings.EqualFold(mod.Repository, repository)
+}
+
+// provider returns the repository of a dependency: the source that the manifest
+// names, or that of the mod itself.
+func provider(parent, source string) (string, error) {
+	if source == "" {
+		return parent, nil
+	}
+	name := resolver.RepositoryName(strings.TrimSuffix(source, "/"))
+	// A source can also name a package path behind the repository.
+	if parts := strings.Split(name, "/"); len(parts) > 2 {
+		name = parts[0] + "/" + parts[1]
+	}
+	repository, err := ParseRepository(name)
+	if err != nil {
+		return "", &Error{Kind: KindInvalid, Err: err}
+	}
+	return repository, nil
 }
 
 // locate finds the release of a dependency: the one that needs it, or a release
-// under a usual tag for that version.
-func (w *installer) locate(ctx context.Context, parent neededPackage, id, version, source string) (neededPackage, []byte, error) {
-	p := neededPackage{id, version, parent.repository, parent.tag}
-	if source != "" {
-		repository, err := ParseRepository(resolver.RepositoryName(strings.TrimSuffix(source, "/")))
-		if err != nil {
-			// A source can also name a package path behind the repository.
-			parts := strings.Split(resolver.RepositoryName(source), "/")
-			if len(parts) > 2 {
-				repository, err = ParseRepository(parts[0] + "/" + parts[1])
-			}
-			if err != nil {
-				return p, nil, &Error{Kind: KindInvalid, Err: err}
-			}
-		}
-		p.repository = repository
-	}
+// of its repository under a usual tag for that version.
+func (w *installer) locate(ctx context.Context, parent neededPackage, id, version, repository string) (neededPackage, []byte, error) {
+	p := neededPackage{id, version, repository, parent.tag}
 	if strings.EqualFold(p.repository, parent.repository) {
 		data := w.envelopes[w.url(parent)]
 		if _, err := github.Peek(data, id, version); err == nil {
@@ -457,15 +498,40 @@ func (w *installer) runtime(ctx context.Context, target, root, _ string) (map[st
 	return w.runtimeFiles(ctx, target, "", w.loader)
 }
 
+// expected reports whether the player has seen a dependency: it was confirmed, or
+// exactly these bytes are recorded already.
+func (w *installer) expected(p PlannedPackage) bool {
+	old, ok := w.status.index.Locked(p.ID)
+	return slices.Contains(w.confirmed, p) || ok && old.SourceRepositoryID == p.RepositoryID && strings.EqualFold(old.SHA256, p.SHA256)
+}
+
+// checkProviders holds the dependencies that were found to the verified manifest:
+// each comes from the repository that it names.
+func (w *installer) checkProviders(p neededPackage, pkg manifest.PackageManifest) ([]Blocker, error) {
+	var blockers []Blocker
+	for _, id := range slices.Sorted(maps.Keys(pkg.Dependencies)) {
+		repository, err := provider(p.repository, pkg.DependencySources[id])
+		if err != nil {
+			return nil, err
+		}
+		found := slices.ContainsFunc(w.needed, func(n neededPackage) bool { return n.id == id && strings.EqualFold(n.repository, repository) })
+		if !found && !w.has(id, pkg.Dependencies[id], repository) {
+			blockers = append(blockers, Blocker{Kind: KindModConflict, Mod: id, Version: pkg.Dependencies[id], Mods: []string{p.id}})
+		}
+	}
+	return blockers, nil
+}
+
 // verifyAll verifies each package and collects all decisions that are missing.
 func (w *installer) verifyAll(ctx context.Context) ([]commands.DirectPackage, error) {
 	var packages []commands.DirectPackage
 	var final, open []Blocker
-	lock := w.status.index.Lock
+	var all []PlannedPackage
+	more := false
 	service := w.service(w.plan.Root)
 	for _, p := range w.needed {
 		wanted := p.id == w.plan.Change.Mod
-		known := knownID(lock, p.repository, p.id)
+		known := knownID(w.status.index, p.repository, p.id)
 		if known == "" && strings.EqualFold(p.repository, w.plan.Change.Repository) {
 			known = w.plan.Change.RepositoryID
 		}
@@ -479,7 +545,20 @@ func (w *installer) verifyAll(ctx context.Context) ([]commands.DirectPackage, er
 		if old, ok := w.status.index.Locked(p.id); ok && old.Version == p.version && !strings.EqualFold(old.SHA256, sha) {
 			final = append(final, Blocker{Kind: KindReleaseReplaced, Mod: p.id, Version: p.version, SHA256: sha})
 		}
-		pkg := release.Package
+		pkg, signer := release.Package, release.Signer
+		planned := PlannedPackage{p.id, p.version, strings.TrimPrefix(signer.Repository, "https://github.com/"), signer.RepositoryID, sha}
+		all = append(all, planned)
+		if reservation, ok := w.reserved[p.id]; ok && !reservation.allows(planned.Repository, planned.RepositoryID) {
+			final = append(final, Blocker{Kind: KindReserved, Mod: p.id, Version: p.version, Packages: []PlannedPackage{planned}})
+		}
+		blockers, err := w.checkProviders(p, pkg)
+		if err != nil {
+			return nil, err
+		}
+		final = append(final, blockers...)
+		if !wanted && !w.expected(planned) {
+			more = true
+		}
 		w.usesLoader = w.usesLoader || pkg.Engine.ModLoader != ""
 		rating := compatibility.Evaluate(pkg, clientTarget(w.plan.GameSHA256, w.plan.Change.GameBuild))
 		switch rating.Status {
@@ -517,6 +596,9 @@ func (w *installer) verifyAll(ctx context.Context) ([]commands.DirectPackage, er
 			open = append(open, blocker)
 		}
 		packages = append(packages, item)
+	}
+	if more {
+		final = append(final, Blocker{Kind: KindMorePackages, Mod: w.plan.Change.Mod, Version: w.plan.Change.Version, Packages: all})
 	}
 	// What cannot be accepted comes first, so that nobody is asked in vain.
 	return packages, blocked(StepVerify, append(final, open...))

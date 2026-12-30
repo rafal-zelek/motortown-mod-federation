@@ -182,6 +182,7 @@ export const scenarios = {
   offline: install("dimmer", { offline: true }),
   downloadFailed: install("dimmer", { fault: { dimmer: "download" } }),
   flagged: install("cargo", { fault: { cargo: "vt" } }),
+  alsoInstalls: install("dimmer", { fault: { dimmer: "also" } }),
   unscanned: install("cargo", { fault: { cargo: "noscan" } }),
   attestationMissing: install("cargo", { fault: { cargo: "attMissing" } }),
   attestationInvalid: install("cargo", { fault: { cargo: "attInvalid" } }),

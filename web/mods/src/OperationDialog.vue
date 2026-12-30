@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FolderOpen,
   Gamepad2,
+  Package,
   RefreshCw,
   ShieldQuestion,
   ShieldX,
@@ -88,6 +89,7 @@ const box = computed(() => {
     gameRunning: Gamepad2,
     foreignLoader: FolderOpen,
     unknownBuild: TriangleAlert,
+    alsoInstalls: Package,
     offline: WifiOff,
     downloadFailed: ArrowDownToLine,
     attestationMissing: ShieldX,
@@ -126,13 +128,14 @@ const looks = {
   folder: ["act.folder", FolderOpen],
   retry: ["act.retry", RefreshCw],
   anyway: ["act.anyway"],
+  all: ["act.all"],
   github: ["act.github", ExternalLink],
   repair: ["act.repair", Wrench],
   done: ["act.done"],
 } as const;
 function disabled(id: ButtonId) {
   if (id === "cancel") return !op.value.cancellable;
-  if (id === "anyway")
+  if (id === "anyway" || id === "all")
     return (
       props.dialog.sending ||
       (needsConsent(blocker.value!.kind) && !props.dialog.consent)
@@ -144,7 +147,7 @@ function disabled(id: ButtonId) {
 function press(id: ButtonId) {
   const b = blocker.value;
   if (id === "cancel" || id === "close" || id === "done") props.store.close();
-  else if (id === "anyway") props.store.acceptRisk();
+  else if (id === "anyway" || id === "all") props.store.acceptRisk();
   else if (id === "folder") props.store.openFolder(op.value.id);
   else if (id === "github" && b && "releaseUrl" in b)
     props.store.openLink(b.releaseUrl);
@@ -250,6 +253,17 @@ const detections = computed(() =>
           </li>
           <li v-if="detections.length > 3">
             {{ store.t("bl.vt.more", { n: detections.length - 3 }) }}
+          </li>
+        </ul>
+        <ul v-if="blocker.kind === 'alsoInstalls'">
+          <li v-for="p in blocker.packages" :key="p.id">
+            {{
+              store.t("bl.also.item", {
+                name: p.name,
+                v: p.version,
+                repo: p.repo,
+              })
+            }}
           </li>
         </ul>
         <p>{{ box.text }}</p>

@@ -144,8 +144,11 @@ mtpm plan
 ```
 
 ```text
-install rafal.production-export@1.0.0-rc.5 (dedicated.zip)
+install rafal.production-export@1.0.0-rc.5 from rafal-zelek/motortown-companion (dedicated.zip)
 ```
+
+A mod that comes only because another one needs it ends with `, needed by <mod>`. Check its
+repository too: a dependency runs with the same rights.
 
 `verify` prints only the notes. No error means that all is well.
 

@@ -123,7 +123,7 @@ func (c *Client) ReleaseInfo(ctx context.Context, repository, tag, id string) (*
 	if err != nil {
 		return nil, err
 	}
-	want := github.Wanted{Repository: "https://github.com/" + name, RepositoryID: knownID(installed.Lock, name, id), Tag: tag, PackageID: id}
+	want := github.Wanted{Repository: "https://github.com/" + name, RepositoryID: knownID(installed, name, id), Tag: tag, PackageID: id}
 	release, err := c.verify(ctx, data, want)
 	if err != nil {
 		return nil, err
@@ -137,13 +137,15 @@ func (c *Client) ReleaseInfo(ctx context.Context, repository, tag, id string) (*
 
 // knownID returns the GitHub ID that a repository had when a mod was first
 // installed from it, or empty.
-func knownID(lock manifest.Lock, repository, id string) string {
-	for _, entry := range lock.Packages {
-		if entry.ID == id {
-			return entry.SourceRepositoryID
-		}
+func knownID(installed commands.Installed, repository, id string) string {
+	if entry, ok := installed.Locked(id); ok {
+		return entry.SourceRepositoryID
 	}
-	for _, entry := range lock.Packages {
+	// The game folder remembers it too, if Options.Dir was lost.
+	if known := installed.Index.Repositories[id]; known != "" {
+		return known
+	}
+	for _, entry := range installed.Lock.Packages {
 		if resolver.RepositoryName(entry.Source) == strings.ToLower(repository) {
 			return entry.SourceRepositoryID
 		}
