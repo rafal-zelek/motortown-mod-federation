@@ -1,0 +1,3 @@
+## 1.4.0 - 2026-12-21
+
+- Brightness slider

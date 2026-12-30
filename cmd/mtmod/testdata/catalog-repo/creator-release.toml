@@ -1,0 +1,26 @@
+# Two client mods released together. Fixture of the mtmod catalog tests.
+version = "1.4.0"
+repository = "example-garage/motortown-mods"
+
+[[mods]]
+id = "example.dash-dimmer"
+name = "Dash Dimmer"
+target = "client"
+
+[mods.compatibility]
+mod_loader = "1.x"
+game_builds = ["0.7.20-B1171", "0.7.21-B1194"]
+
+[mods.entrypoints]
+lua = "Scripts/main.lua"
+
+[[mods]]
+id = "example.cargo-checklist"
+name = "Cargo Checklist"
+target = "client"
+
+[mods.compatibility]
+mod_loader = "1.x"
+
+[mods.entrypoints]
+lua = "Scripts/main.lua"
