@@ -136,7 +136,7 @@ func (c *Client) verifyForPublish(ctx context.Context, directory string) (fedrel
 	name := filepath.Join(directory, fedrelease.AttestationName)
 	info, err := os.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return verified, errNoAttestation
+		return verified, ErrNoAttestation
 	}
 	if err != nil {
 		return verified, err
@@ -152,7 +152,7 @@ func (c *Client) verifyForPublish(ctx context.Context, directory string) (fedrel
 	if err != nil {
 		return verified, err
 	}
-	_, err = c.verifyAttestation(ctx, bundle, verified.Root.Repository, verified.Root, payload)
+	_, err = c.verifyAttestation(ctx, bundle, verified.Root.Repository, "", verified.Root, payload)
 	return verified, err
 }
 

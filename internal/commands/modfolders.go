@@ -142,7 +142,7 @@ func rejectDebugMods(root string) error {
 	for _, mod := range debugMods {
 		for _, list := range lists {
 			if len(modsTxtLines(list.data, mod)) > 0 {
-				return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s enabled in %s; set it to %s : 0", mod, list.name, mod)
+				return &ConflictError{[]string{list.name}, fmt.Sprintf("the shared runtime refuses the UE4SS built-in mod %s enabled in %s; set it to %s : 0", mod, list.name, mod)}
 			}
 		}
 		for _, folder := range folders {
@@ -150,7 +150,7 @@ func rejectDebugMods(root string) error {
 			if _, exists, err := readSmallFile(root, marker); err != nil {
 				return err
 			} else if exists {
-				return fmt.Errorf("the shared runtime refuses the UE4SS built-in mod %s; remove %s", mod, marker)
+				return &ConflictError{[]string{marker}, fmt.Sprintf("the shared runtime refuses the UE4SS built-in mod %s; remove %s", mod, marker)}
 			}
 		}
 	}

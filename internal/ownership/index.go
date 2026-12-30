@@ -37,6 +37,16 @@ func claimsData(path, kind string) bool {
 	return !Shared(kind) && strings.HasPrefix(DataRoot, folded+"/")
 }
 
+// ConflictError means that two packages want the same path or setting.
+type ConflictError struct {
+	Path     string
+	Packages []string
+}
+
+func (e *ConflictError) Error() string {
+	return fmt.Sprintf("ownership conflict at %q (%s)", e.Path, strings.Join(e.Packages, " and "))
+}
+
 type Claim struct {
 	Package  string `json:"package"`
 	Path     string `json:"path"`
@@ -152,7 +162,7 @@ func CheckConflict(index Index, claims []Claim) error {
 		if claim.Package == "" || (Shared(claim.Kind) && claim.Key == "") || (!Shared(claim.Kind) && claim.Kind != Directory && claim.Kind != File) {
 			return fmt.Errorf("invalid ownership claim for %q", claim.Path)
 		}
-		conflict := func() error { return fmt.Errorf("ownership conflict at %q (%s)", claim.Path, claim.Package) }
+		conflict := func() error { return &ConflictError{claim.Path, []string{claim.Package}} }
 		current := root
 		for _, part := range strings.Split(claim.Path, "/") {
 			if other := current.claim; other != nil && (other.Kind != Directory || claim.Kind != File || other.Package != claim.Package) {

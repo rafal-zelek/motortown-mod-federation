@@ -46,6 +46,13 @@ Mod you.hello-mod: loaded, 1 registrations, reloaded and unloaded cleanly
 It loads, reloads and unloads the mod in an empty world. It does not tell you what the
 mod does in the game.
 
+## Add a DLL
+
+A mod can ship one DLL for code that Lua cannot do. Copy
+[Hello Native](../examples/hello-native/README.md) instead: it builds, loads and calls a
+small one. What Lua and a DLL can pass to each other is limited, see
+[`package.loadlib`](lua-api.md#packageloadlibpath-symbol).
+
 ## Publish
 
 The repository must be public. These `gh` commands were not run for this page.

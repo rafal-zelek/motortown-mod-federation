@@ -2,6 +2,7 @@ package commands
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,16 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
+// ConflictError refuses to install UE4SS next to files of another mod loader.
+// Files are relative to the game root.
+type ConflictError struct {
+	Files []string
+	text  string
+}
+
+func (e *ConflictError) Error() string { return e.text }
+
+const runtimeIndexPath = "mtmod/runtime-index.json"
 const runtimePackageID = "mtmod.runtime"
 const runtimePrefix = "MotorTown/Binaries/Win64/ue4ss/"
 
@@ -65,21 +76,27 @@ func runtimeMods(packages []install.Package) []string {
 // runtimeDependencies maps each runtime mod to the runtime mods it needs, also
 // through packages the host does not start.
 func runtimeDependencies(packages []install.Package) map[string][]string {
-	manifests := make(map[string]manifest.PackageManifest, len(packages))
+	needs := make(map[string][]string, len(packages))
 	for _, pkg := range packages {
-		manifests[pkg.Archive.Manifest.ID] = pkg.Archive.Manifest
+		needs[pkg.Archive.Manifest.ID] = slices.Sorted(maps.Keys(pkg.Archive.Manifest.Dependencies))
 	}
+	return runtimeNeeds(runtimeMods(packages), needs)
+}
+
+// runtimeNeeds is runtimeDependencies for the sorted dependencies of each
+// package.
+func runtimeNeeds(mods []string, needs map[string][]string) map[string][]string {
 	result := make(map[string][]string)
-	for _, mod := range runtimeMods(packages) {
+	for _, mod := range mods {
 		seen := make(map[string]bool)
 		var visit func(string)
 		visit = func(id string) {
-			for _, dependency := range slices.Sorted(maps.Keys(manifests[id].Dependencies)) {
+			for _, dependency := range needs[id] {
 				if seen[dependency] {
 					continue
 				}
 				seen[dependency] = true
-				if manifests[dependency].Engine.ModLoader != "" {
+				if slices.Contains(mods, dependency) {
 					result[mod] = append(result[mod], dependency)
 				} else {
 					visit(dependency)
@@ -107,7 +124,7 @@ func rejectHostConflict(root string) error {
 		for _, line := range strings.Split(string(existing), "\n") {
 			name, value, ok := strings.Cut(strings.TrimSpace(line), ":")
 			if ok && strings.EqualFold(strings.TrimSpace(name), "MTModHost") && strings.TrimSpace(value) != "1" {
-				return fmt.Errorf("existing MTModHost registration in %s conflicts with required MTModHost : 1; resolve that operator setting first", filepath.ToSlash(registrationPath))
+				return &ConflictError{[]string{runtimePrefix + "Mods/mods.txt"}, fmt.Sprintf("existing MTModHost registration in %s conflicts with required MTModHost : 1; resolve that operator setting first", filepath.ToSlash(registrationPath))}
 			}
 		}
 	} else if !os.IsNotExist(err) {
@@ -128,11 +145,61 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	if locked && (p.lock.Runtime == nil || p.lock.Runtime.Version != runtime.Version || p.lock.Runtime.Protocol != runtime.Protocol || p.lock.Runtime.HotReload != hotReload || p.lock.Target.ModLoaderVersion != runtime.Version) {
 		return errors.New("bundled runtime version, protocol or hot_reload setting differs from lock; regenerate the lock with install")
 	}
-	if err := rejectHostConflict(p.target.Root); err != nil {
+	built, err := s.buildRuntime(ctx, p, runtimeMods(result.packages), runtimeDependencies(result.packages))
+	if err != nil {
 		return err
 	}
+	// FilesSHA256 is added from the prepared install, after this comparison.
+	var locks manifest.LockedRuntime
+	if locked {
+		locks = *p.lock.Runtime
+		locks.FilesSHA256 = ""
+	}
+	if locked && locks != built.pin {
+		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock: the lock is from another mtpm version. This folder gets %s. Run mtpm install without --locked once, and keep the new lock", built.loader)
+	}
+	result.runtimeData = built.data
+	result.packages = append(result.packages, built.pkg)
+	result.lock.Runtime = &built.pin
+	if hotReload {
+		s.printf("Hot reload is on (runtime.hot_reload = true): the host accepts local mtmod reload requests. UE4SS %s consoles and its own reload triggers stay disabled. Mods run with the game's full privileges.\n", runtimevendor.Version)
+	} else {
+		s.printf("Hot reload is off (runtime.hot_reload = false): official UE4SS %s with its reload triggers and consoles disabled by configuration. The reload code remains in the DLL, and mods run with the game's full privileges.\n", runtimevendor.Version)
+	}
+	return nil
+}
+
+// builtRuntime is the package of UE4SS and the Lua host for one set of mods.
+type builtRuntime struct {
+	pkg    install.Package
+	pin    manifest.LockedRuntime
+	data   []byte
+	loader string
+}
+
+// runtimeIndex is the file that tells the Lua host which mods to start.
+func (p *profile) runtimeIndex(mods []string, dependencies map[string][]string) ([]byte, error) {
+	data, err := json.Marshal(struct {
+		Version      int                 `json:"version"`
+		Target       string              `json:"target"`
+		Mods         []string            `json:"mods"`
+		Dependencies map[string][]string `json:"dependencies,omitempty"`
+	}{1, p.project.Target.Kind(), mods, dependencies})
+	return append(data, '\n'), err
+}
+
+// buildRuntime checks that the target can take the shared runtime and packs it.
+// It writes nothing.
+func (s Service) buildRuntime(ctx context.Context, p *profile, mods []string, dependencies map[string][]string) (*builtRuntime, error) {
+	hotReload := p.project.Runtime.HotReload
+	if slices.Contains(mods, runtimePackageID) {
+		return nil, errors.New("package ID mtmod.runtime is reserved for the shared runtime")
+	}
+	if err := rejectHostConflict(p.target.Root); err != nil {
+		return nil, err
+	}
 	if err := rejectDebugMods(p.target.Root); err != nil {
-		return err
+		return nil, err
 	}
 	provider := s.RuntimeFiles
 	if provider == nil {
@@ -140,15 +207,15 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	}
 	files, err := provider(ctx, p.project.Target.Kind(), p.target.Root, os.Getenv("MTMOD_UE4SS_ARCHIVE"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := p.checkProgram(files); err != nil {
-		return err
+		return nil, err
 	}
 	if program, err := p.program(); err != nil {
-		return err
+		return nil, err
 	} else if present, err := program.Present(p.target.Root); err != nil {
-		return err
+		return nil, err
 	} else if !present {
 		s.printf("WARNING: %s is not in this folder, so nothing checked that it can start UE4SS\n", program.Path)
 	}
@@ -156,31 +223,20 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 	files = maps.Clone(files)
 	host, err := runtime.Files(hotReload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for name, data := range host {
 		files[runtimePrefix+name] = data
 	}
-	for _, pkg := range result.packages {
-		if pkg.Archive.Manifest.ID == runtimePackageID {
-			return errors.New("package ID mtmod.runtime is reserved for the shared runtime")
-		}
-	}
-	mods := runtimeMods(result.packages)
-	index, err := json.Marshal(struct {
-		Version      int                 `json:"version"`
-		Target       string              `json:"target"`
-		Mods         []string            `json:"mods"`
-		Dependencies map[string][]string `json:"dependencies,omitempty"`
-	}{1, p.project.Target.Kind(), mods, runtimeDependencies(result.packages)})
+	index, err := p.runtimeIndex(mods, dependencies)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	files["mtmod/runtime-index.json"] = append(index, '\n')
+	files[runtimeIndexPath] = index
 	files["mtmod/control/.keep"] = []byte{}
 	owned, err := loadIndex(p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ownedFiles := make(map[string]bool)
 	for _, claim := range owned.Claims {
@@ -188,15 +244,15 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 			ownedFiles[claim.Path] = true
 		}
 	}
-	for name := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		target, err := ownership.SafePath(p.target.Root, name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err = os.Lstat(target); err == nil && !ownedFiles[name] {
-			return fmt.Errorf("runtime path %s belongs to an unmanaged installation; move that existing installation aside before mtpm installs its owned runtime", name)
+			return nil, &ConflictError{[]string{name}, fmt.Sprintf("runtime path %s belongs to an unmanaged installation; move that existing installation aside before mtpm installs its owned runtime", name)}
 		} else if err != nil && !os.IsNotExist(err) {
-			return err
+			return nil, err
 		}
 	}
 	// Shared operator files are merged through owned entries, never overwritten.
@@ -216,74 +272,41 @@ func (s Service) resolveRuntime(ctx context.Context, p *profile, locked, needed 
 			continue
 		}
 		if err := manifest.ValidateRelativePath(name); err != nil {
-			return err
+			return nil, err
 		}
 		mappings = append(mappings, manifest.ManagedPath{Source: name, Target: name, Strategy: "file"})
 	}
 	pkg := manifest.PackageManifest{Schema: "motortown/package/v1", ID: runtimePackageID, Version: runtime.Version, Engine: manifest.Engine{Game: p.project.Target.Game}, ManagedPaths: mappings}
 	raw, err := manifest.CanonicalPackage(pkg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	files["meta/mod.toml"] = raw
-	archive, err := os.CreateTemp("", "mtpm-runtime-*.zip")
-	if err != nil {
-		return err
-	}
-	filename := archive.Name()
-	ok := false
-	defer func() {
-		archive.Close()
-		if !ok {
-			os.Remove(filename)
-		}
-	}()
-	writer := zip.NewWriter(archive)
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		header := &zip.FileHeader{Name: name, Method: zip.Store}
 		header.SetMode(0644)
 		header.SetModTime(time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC))
 		entry, err := writer.CreateHeader(header)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err = entry.Write(files[name]); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err = writer.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	if err = archive.Close(); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		return err
-	}
+	data := archive.Bytes()
 	digest := manifest.SHA256(data)
-	pin := &manifest.LockedRuntime{Version: runtime.Version, Protocol: runtime.Protocol, HotReload: hotReload, SHA256: digest, VendorVersion: runtimevendor.Version, VendorSHA256: runtimevendor.ArchiveSHA256}
-	// FilesSHA256 is added from the prepared install, after this comparison.
-	var locks manifest.LockedRuntime
-	if locked {
-		locks = *p.lock.Runtime
-		locks.FilesSHA256 = ""
-	}
-	if locked && locks != *pin {
-		return fmt.Errorf("bundled runtime files or pinned UE4SS archive differ from lock: the lock is from another mtpm version. This folder gets %s. Run mtpm install without --locked once, and keep the new lock", loaderDLL(slices.Collect(maps.Keys(files))))
-	}
-	verified, err := install.VerifyArchive(filename, manifest.ReleaseArtifact{PackageID: pkg.ID, Version: pkg.Version, Asset: "runtime.zip", ManifestPath: "meta/mod.toml", PackageManifestSize: int64(len(raw)), PackageManifestSHA256: manifest.SHA256(raw), ArchiveSize: int64(len(data)), ArchiveSHA256: digest})
+	verified, err := install.VerifyArchiveData(data, manifest.ReleaseArtifact{PackageID: pkg.ID, Version: pkg.Version, Asset: "runtime.zip", ManifestPath: "meta/mod.toml", PackageManifestSize: int64(len(raw)), PackageManifestSHA256: manifest.SHA256(raw), ArchiveSize: int64(len(data)), ArchiveSHA256: digest})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	result.runtimeArchive = filename
-	result.packages = append(result.packages, install.Package{Archive: verified})
-	result.lock.Runtime = pin
-	if hotReload {
-		s.printf("Hot reload is on (runtime.hot_reload = true): the host accepts local mtmod reload requests. UE4SS %s consoles and its own reload triggers stay disabled. Mods run with the game's full privileges.\n", runtimevendor.Version)
-	} else {
-		s.printf("Hot reload is off (runtime.hot_reload = false): official UE4SS %s with its reload triggers and consoles disabled by configuration. The reload code remains in the DLL, and mods run with the game's full privileges.\n", runtimevendor.Version)
-	}
-	ok = true
-	return nil
+	return &builtRuntime{
+		pkg: install.Package{Archive: verified}, data: data, loader: loaderDLL(slices.Collect(maps.Keys(files))),
+		pin: manifest.LockedRuntime{Version: runtime.Version, Protocol: runtime.Protocol, HotReload: hotReload, SHA256: digest, VendorVersion: runtimevendor.Version, VendorSHA256: runtimevendor.ArchiveSHA256},
+	}, nil
 }

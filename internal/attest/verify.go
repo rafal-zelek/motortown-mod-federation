@@ -40,10 +40,28 @@ type Subject struct {
 	Repository string
 	// ManifestRepository is the repository named in the release manifest.
 	ManifestRepository string
-	ManifestSHA256     string
+	// RepositoryID is the GitHub ID that Repository had when it was first
+	// trusted, or empty. With it the ID decides, not the name: a renamed
+	// repository is accepted, and another one under the old name is not.
+	RepositoryID   string
+	ManifestSHA256 string
 	// PackageSHA256 lists the digests of the package ZIPs in the manifest.
 	PackageSHA256 []string
 }
+
+// RepositoryChangedError means that the attestation is valid, but for another
+// repository than the one that was first trusted.
+type RepositoryChangedError struct {
+	Repository, RepositoryID, WantID string
+}
+
+func (e *RepositoryChangedError) Error() string {
+	return fmt.Sprintf("%s is another repository than the one trusted first (GitHub ID %s, expected %s)", e.Repository, e.RepositoryID, e.WantID)
+}
+
+// ErrRootUnavailable means that the attestation needs newer Sigstore keys, which
+// could not be downloaded. It says nothing about the release.
+var ErrRootUnavailable = errors.New("current Sigstore trusted root unavailable")
 
 // Signer is the verified origin of a release, for the lock file.
 type Signer struct {
@@ -61,7 +79,7 @@ type Signer struct {
 // Verify checks a Sigstore bundle against the trusted root and the policy. It
 // uses no network.
 func (t *TrustedRoot) Verify(bundleJSON []byte, subject Subject) (Signer, error) {
-	if !strings.EqualFold(subject.Repository, subject.ManifestRepository) {
+	if subject.RepositoryID == "" && !strings.EqualFold(subject.Repository, subject.ManifestRepository) {
 		return Signer{}, fmt.Errorf("the release manifest names the repository %q, not %q", subject.ManifestRepository, subject.Repository)
 	}
 	if len(subject.PackageSHA256) == 0 {
@@ -71,7 +89,14 @@ func (t *TrustedRoot) Verify(bundleJSON []byte, subject Subject) (Signer, error)
 	if err != nil {
 		return Signer{}, err
 	}
-	return checkPolicy(result, subject.Repository)
+	signer, err := checkPolicy(result, subject.ManifestRepository)
+	if err != nil {
+		return Signer{}, err
+	}
+	if subject.RepositoryID != "" && signer.RepositoryID != subject.RepositoryID {
+		return Signer{}, &RepositoryChangedError{signer.Repository, signer.RepositoryID, subject.RepositoryID}
+	}
+	return signer, nil
 }
 
 // verifyBundle checks everything except who signed: the certificate chain, its
@@ -235,10 +260,18 @@ func (t *TrustedRoot) unknownError(unknown string) error {
 		message += fmt.Sprintf(". This version cannot read %d entries of that root; a newer version may", t.skipped)
 	}
 	if t.refreshErr != nil {
-		return fmt.Errorf("%s: %w", message, t.refreshErr)
+		return &rootError{message, t.refreshErr}
 	}
 	return errors.New(message)
 }
+
+type rootError struct {
+	message string
+	cause   error
+}
+
+func (e *rootError) Error() string   { return e.message + ": " + e.cause.Error() }
+func (e *rootError) Unwrap() []error { return []error{ErrRootUnavailable, e.cause} }
 
 var sctExtension = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 2}
 

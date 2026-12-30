@@ -32,6 +32,11 @@ type verdict struct {
 	// newFindings and newUnscanned are decisions the profile does not hold yet.
 	newFindings  []string
 	newUnscanned bool
+	// report and findings are what the decision is based on, and open the
+	// fingerprints that nobody accepted.
+	report   *vt.VTReport
+	findings []security.Finding
+	open     []string
 	// refusal explains why the package may not be installed, and allow is the
 	// --allow value that accepts it.
 	refusal, allow string
@@ -141,7 +146,7 @@ func (s Service) review(ctx context.Context, global, local manifest.SecurityPoli
 		}
 	}
 
-	result := verdict{scan: scanNone}
+	result := verdict{scan: scanNone, report: shown, findings: active}
 	if shown != nil {
 		result.scan = scanClean
 		if len(active) > 0 {
@@ -209,6 +214,7 @@ func (s Service) review(ctx context.Context, global, local manifest.SecurityPoli
 	if len(open) == 0 {
 		return result, nil
 	}
+	result.open = open
 	all := security.Combined(open)
 	if slices.Contains(s.Allow, all) || !slices.ContainsFunc(open, func(f string) bool { return !slices.Contains(s.Allow, f) }) {
 		result.newFindings = append(result.newFindings, open...)

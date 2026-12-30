@@ -114,6 +114,10 @@ type LockedPackage struct {
 	FilesSHA256  string   `toml:"files_sha256,omitempty"`
 	Replaces     []string `toml:"replaces,omitempty"`
 	KeepReplaced []string `toml:"keep_replaced,omitempty"`
+	// RuntimeMod means that the shared Lua host starts the package.
+	RuntimeMod bool `toml:"runtime_mod,omitempty"`
+	// ClientEXESHA256 is the game client the package was installed for.
+	ClientEXESHA256 string `toml:"client_exe_sha256,omitempty"`
 }
 type PackageManifest struct {
 	Schema                       string             `toml:"schema"`
