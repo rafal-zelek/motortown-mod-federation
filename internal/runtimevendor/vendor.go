@@ -121,6 +121,27 @@ func filesOf(target string) (gameexe.Program, []pinnedFile, error) {
 	return program, pinnedFiles, nil
 }
 
+// Paths lists the files that Files returns, relative to the game root.
+func Paths(target string) ([]string, error) {
+	program, pinned, err := filesOf(target)
+	if err != nil {
+		return nil, err
+	}
+	paths := []string{path.Join(Win64Path, program.Loader)}
+	for _, file := range pinned {
+		if name := path.Join(Win64Path, file.name); name != paths[0] {
+			paths = append(paths, name)
+		}
+	}
+	entries, err := signatures.ReadDir("signatures")
+	for _, entry := range entries {
+		if path.Ext(entry.Name()) == ".lua" {
+			paths = append(paths, path.Join(Win64Path, "ue4ss/UE4SS_Signatures", entry.Name()))
+		}
+	}
+	return paths, err
+}
+
 // Installed reports whether the target already holds every pinned file, so that
 // Files needs no archive.
 func Installed(target, targetRoot string) bool {

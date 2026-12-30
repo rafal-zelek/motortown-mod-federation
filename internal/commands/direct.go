@@ -20,6 +20,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/lockfile"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/runtimevendor"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/vt"
 	"github.com/rafal-zelek/motortown-mod-federation/runtime"
@@ -563,4 +564,65 @@ func (p *profile) replaceRuntimeIndex(index *ownership.Index, plan *directPlan) 
 		}
 	}
 	return install.MetadataFile{Path: name, Data: data, ExpectedSHA256: &expected}, nil
+}
+
+// Recover finishes or undoes an interrupted change.
+func (s Service) Recover(ctx context.Context, path string) error {
+	return s.mutate(ctx, path, false, func(*profile, *install.Transaction, ownership.Index) error { return nil })
+}
+
+// ForeignLoader lists files of another mod loader in the game folder, or of a
+// UE4SS that no index owns. The runtime cannot be installed next to them.
+func ForeignLoader(root string, index ownership.Index) ([]string, error) {
+	names, err := runtimevendor.Paths(manifest.Client)
+	if err != nil {
+		return nil, err
+	}
+	host, err := runtime.Files(false)
+	if err != nil {
+		return nil, err
+	}
+	for name := range host {
+		names = append(names, runtimePrefix+name)
+	}
+	const win64 = runtimevendor.Win64Path + "/"
+	// Places where older UE4SS versions and other proxies live.
+	names = append(names, win64+"xinput1_3.dll", win64+"UE4SS.dll", win64+"UE4SS-settings.ini", win64+"Mods/mods.txt", runtimeIndexPath)
+	owned := make(map[string]bool)
+	for _, claim := range index.Claims {
+		owned[ownership.Fold(claim.Path)] = true
+	}
+	found := make(map[string]bool)
+	for _, name := range names {
+		// These two are merged with what the player wrote, never replaced.
+		if owned[ownership.Fold(name)] || name == runtimePrefix+"UE4SS-settings.ini" || name == runtimePrefix+"Mods/mods.txt" {
+			continue
+		}
+		file, err := ownership.SafePath(root, name)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := os.Lstat(file); err == nil {
+			found[name] = true
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	for _, check := range []func(string) error{rejectHostConflict, rejectDebugMods} {
+		var conflict *ConflictError
+		if err := check(root); errors.As(err, &conflict) {
+			for _, name := range conflict.Files {
+				found[name] = true
+			}
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	// A whole foreign UE4SS folder is one thing to move away.
+	inside := func(name string) bool { return strings.HasPrefix(name, runtimePrefix) }
+	if found[runtimePrefix+"UE4SS.dll"] {
+		maps.DeleteFunc(found, func(name string, _ bool) bool { return inside(name) })
+		found[strings.TrimSuffix(runtimePrefix, "/")] = true
+	}
+	return slices.Sorted(maps.Keys(found)), nil
 }

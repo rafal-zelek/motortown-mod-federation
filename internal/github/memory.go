@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 
@@ -102,4 +103,46 @@ func (c candidate) read(ctx context.Context, session session) (*Resolved, error)
 	}
 	result.Scan, err = c.scan(ctx, session)
 	return result, err
+}
+
+// Peek reads what a package in a release asks for, without verifying anything.
+// It only serves to decide what else to download; ReadEnvelope decides the rest.
+func Peek(envelope []byte, id, version string) (manifest.PackageManifest, error) {
+	var none manifest.PackageManifest
+	zipped, err := zip.NewReader(bytes.NewReader(envelope), int64(len(envelope)))
+	if err != nil {
+		return none, err
+	}
+	data, err := archive.ReadEntry(zipped, manifestAsset)
+	if err != nil {
+		return none, err
+	}
+	root, err := manifest.ParseRelease(data)
+	if err != nil {
+		return none, err
+	}
+	for _, artifact := range root.Artifacts {
+		if artifact.PackageID != id || artifact.Version != version {
+			continue
+		}
+		file, err := zipped.Open(artifact.Asset)
+		if err != nil {
+			return none, err
+		}
+		defer file.Close()
+		inner, err := io.ReadAll(io.LimitReader(file, min(artifact.ArchiveSize, int64(len(envelope))*8)))
+		if err != nil {
+			return none, err
+		}
+		pkg, err := zip.NewReader(bytes.NewReader(inner), int64(len(inner)))
+		if err != nil {
+			return none, err
+		}
+		raw, err := archive.ReadEntry(pkg, artifact.ManifestPath)
+		if err != nil {
+			return none, err
+		}
+		return manifest.ParsePackage(raw)
+	}
+	return none, resolver.ErrPackageNotFound
 }

@@ -276,7 +276,7 @@ func (p *plan) collect(pkg Package, number int) error {
 		switch mapping.Strategy {
 		case ownership.Directory, ownership.File:
 			if other, exists := p.binaries[mapping.Target]; exists {
-				return fmt.Errorf("ownership conflict at %q (%s and %s)", mapping.Target, m.ID, other.claim.Package)
+				return &ownership.ConflictError{Path: mapping.Target, Packages: []string{m.ID, other.claim.Package}}
 			}
 			binary := binaryPlan{claim: claim, files: make(map[string]ownership.Claim)}
 			if p.work != "" {
