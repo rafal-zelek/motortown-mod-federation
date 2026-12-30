@@ -1,5 +1,5 @@
 # distroless/static ships CA certificates, tzdata and /tmp. mtpm runs no external
-# program and needs no home directory or credential store. With a read-only root
+# program, except a browser for `mtpm ui`, and needs no home directory or credential store. With a read-only root
 # filesystem, mount a writable volume on /tmp (or point TMPDIR at one).
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG TARGETARCH
