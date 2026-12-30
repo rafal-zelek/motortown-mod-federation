@@ -36,6 +36,11 @@ type Transaction struct {
 	kept      []string
 	// Label is stored in the journal: what this transaction changes.
 	Label string
+	// InPlace replaces only the changed files of an owned directory, not the
+	// whole directory. A running game may keep another file in it open, which on
+	// Windows stops a move of the directory. Prepare fails with InUseError if a
+	// file that has to change is open itself.
+	InPlace bool
 }
 
 // ErrBusy means that another process changes the same target.
@@ -194,6 +199,7 @@ func (tx *Transaction) Prepare(packages []Package, remove []string, index owners
 		return ownership.Index{}, nil, err
 	}
 	p := newPlan(tx.ctx, tx.root, tx.work)
+	p.inPlace = tx.InPlace
 	updated, warnings, err := p.prepare(packages, remove, index)
 	if err == nil {
 		tx.plan, tx.kept = p, p.kept
@@ -204,6 +210,20 @@ func (tx *Transaction) Prepare(packages []Package, remove []string, index owners
 // Kept lists the changed or unowned files that the prepared removal leaves in
 // the target.
 func (tx *Transaction) Kept() []string { return tx.kept }
+
+// Changed lists what the prepared transaction writes or deletes, relative to the
+// target. A replaced directory is one entry.
+func (tx *Transaction) Changed() []string {
+	var names []string
+	if tx.plan != nil {
+		for _, change := range tx.plan.changes {
+			if relative, err := filepath.Rel(tx.root, change.Path); err == nil {
+				names = append(names, filepath.ToSlash(relative))
+			}
+		}
+	}
+	return names
+}
 
 // Interruption is a transaction that did not finish.
 type Interruption struct {
@@ -319,6 +339,14 @@ func (tx *Transaction) Commit(metadata []MetadataFile) error {
 	if tx.lock == nil || tx.plan == nil {
 		return fmt.Errorf("missing prepared transaction")
 	}
+	var deleted []string
+	if tx.InPlace {
+		for _, change := range tx.plan.changes {
+			if relative, err := filepath.Rel(tx.root, change.Path); err == nil && change.Delete {
+				deleted = append(deleted, filepath.ToSlash(relative))
+			}
+		}
+	}
 	if err := tx.ctx.Err(); err != nil {
 		return err
 	}
@@ -352,7 +380,11 @@ func (tx *Transaction) Commit(metadata []MetadataFile) error {
 		}
 		return commitErr
 	}
-	return tx.recover()
+	if err := tx.recover(); err != nil {
+		return err
+	}
+	tx.RemoveEmptyParents(deleted)
+	return nil
 }
 
 func (tx *Transaction) checkScope(path string) error {

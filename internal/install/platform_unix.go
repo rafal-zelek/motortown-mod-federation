@@ -41,3 +41,6 @@ func privateControl(path string) error {
 }
 
 func makePrivateDir(path string) error { return os.Mkdir(path, 0700) }
+
+// Unix replaces a file under a program that has it open.
+var inUse = func(string) bool { return false }

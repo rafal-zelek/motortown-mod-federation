@@ -53,6 +53,8 @@ type plan struct {
 	// kept lists the changed files a removal leaves behind.
 	kept    []string
 	changes []change
+	// inPlace is explained at Transaction.InPlace.
+	inPlace bool
 }
 
 // ModifiedError refuses to overwrite a file or setting that the packages do not
@@ -97,7 +99,7 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 
 	next := index
 	next.Claims = nil
-	next.Replaces = nil
+	next.Replaces, next.Dev = nil, nil
 	keepReplaces := func(id string, names []string) {
 		if len(names) == 0 {
 			return
@@ -112,8 +114,23 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 			keepReplaces(id, names)
 		}
 	}
+	keepDev := func(id, source string) {
+		if source == "" {
+			return
+		}
+		if next.Dev == nil {
+			next.Dev = make(map[string]string)
+		}
+		next.Dev[id] = source
+	}
+	for id, source := range index.Dev {
+		if !replacing[id] {
+			keepDev(id, source)
+		}
+	}
 	for _, pkg := range packages {
 		keepReplaces(pkg.Archive.artifact.PackageID, pkg.Archive.Manifest.Replaces)
+		keepDev(pkg.Archive.artifact.PackageID, pkg.Dev)
 	}
 	for _, claim := range index.Claims {
 		if !replacing[claim.Package] {
@@ -489,6 +506,10 @@ func (p *plan) reconcileBinary(relative string, previous binaryPlan, hadPrevious
 		return err
 	}
 	info, err := os.Lstat(target)
+	if p.inPlace && err == nil && info.IsDir() && hadPrevious && hasCurrent &&
+		previous.claim.Kind == ownership.Directory && current.claim.Kind == ownership.Directory {
+		return p.reconcileFiles(relative, previous, current)
+	}
 	missing := os.IsNotExist(err)
 	if err != nil && !missing {
 		return err
@@ -566,6 +587,13 @@ func (p *plan) reconcileDirectory(target string, previous, current binaryPlan, r
 		claimPath := previous.claim.Path + "/" + filepath.ToSlash(rel)
 		if entry.IsDir() {
 			if !ownedDirs[claimPath] {
+				if replacing {
+					if empty, err := ownership.HasNoFiles(file); err != nil {
+						return err
+					} else if empty {
+						return filepath.SkipDir
+					}
+				}
 				if err := p.keep(claimPath, replacing); err != nil {
 					return err
 				}
@@ -633,6 +661,60 @@ func (p *plan) reconcileDirectory(target string, previous, current binaryPlan, r
 		return err
 	}
 	p.changes = append(p.changes, change{Path: target, Source: stage, ExpectedSnapshot: &snapshot})
+	return nil
+}
+
+// InUseError means that another program, such as the game, keeps a file open
+// that has to change.
+type InUseError struct{ Path string }
+
+func (e *InUseError) Error() string { return e.Path + " is in use by another program" }
+
+// reconcileFiles updates an owned directory file by file. Files that nobody
+// owns stay, unless the package brings one with the same name.
+func (p *plan) reconcileFiles(relative string, previous, current binaryPlan) error {
+	for _, name := range unionKeys(previous.files, current.files) {
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
+		target, err := ownership.SafePath(p.root, name)
+		if err != nil {
+			return err
+		}
+		old, owned := previous.files[name]
+		wanted, wants := current.files[name]
+		info, err := os.Lstat(target)
+		exists := err == nil
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		digest := ""
+		if exists && info.Mode().IsRegular() {
+			if digest, err = ownership.HashFile(target); err != nil {
+				return err
+			}
+			if wants && digest == wanted.SHA256 {
+				continue
+			}
+		}
+		if exists && (!owned || digest != old.SHA256) {
+			return p.keep(name, true)
+		}
+		if exists && inUse(target) {
+			return &InUseError{name}
+		}
+		snapshot, err := snapshotPath(target)
+		if err != nil {
+			return err
+		}
+		item := change{Path: target, Delete: !wants, ExpectedSnapshot: &snapshot}
+		if wants {
+			item.Source = filepath.Join(current.source, filepath.FromSlash(strings.TrimPrefix(name, relative+"/")))
+		} else if !exists {
+			continue
+		}
+		p.changes = append(p.changes, item)
+	}
 	return nil
 }
 
