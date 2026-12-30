@@ -1,0 +1,49 @@
+# Run it by hand: Actions > Release > Run workflow.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: v0.1.0-rc.1 for a test release, v0.1.0 for the final one
+        required: true
+      promote-from:
+        description: Final release only. The test release to publish, such as v0.1.0-rc.1
+
+permissions:
+  contents: read
+
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run build.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mod
+          path: mod
+          if-no-files-found: error
+
+  # GitHub attests the mod here, and mtpm checks that. Call this workflow by its
+  # release tag, not by a commit or a branch: mtpm accepts nothing else.
+  release:
+    needs: files
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    uses: rafal-zelek/motortown-mod-federation/.github/workflows/mod-release.yml@v0.0.1-rc.8
+    with:
+      channel: ${{ contains(inputs.tag, '-rc.') && 'rc' || 'stable' }}
+      tag: ${{ inputs.tag }}
+      promote-from: ${{ inputs.promote-from }}
+      input-artifact: ${{ !inputs.promote-from && 'mod' || '' }}
+      create-release: true
+    secrets:
+      # Optional. With this secret, VirusTotal scans the mod before each release.
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}
