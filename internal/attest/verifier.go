@@ -40,10 +40,15 @@ func (v *Verifier) open(ctx context.Context) error {
 	return err
 }
 
-// Warning is one line for the user if a refreshed root could not be stored, or
-// empty.
+// Warning is one line for the user if a refreshed root could not be stored, or if
+// it replaced a stored one that Sigstore does not know. It is empty otherwise.
 func (v *Verifier) Warning() string {
-	if v.root == nil || v.root.storeErr == nil {
+	switch {
+	case v.root == nil:
+		return ""
+	case v.root.replaced != 0:
+		return fmt.Sprintf("ignored the stored Sigstore trusted root: it claims version %d, which Sigstore does not offer. If you did not change that file, find out who did", v.root.replaced)
+	case v.root.storeErr == nil:
 		return ""
 	}
 	return fmt.Sprintf("could not keep the refreshed Sigstore trusted root for --locked: %v", v.root.storeErr)

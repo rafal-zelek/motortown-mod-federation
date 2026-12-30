@@ -2,6 +2,7 @@ package attest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -129,7 +130,6 @@ func TestRefreshRejects(t *testing.T) {
 		name, want string
 		change     func(*attesttest.TUF)
 	}{
-		{"older version", "older than the known version", func(s *attesttest.TUF) { s.PublishVersion(1, old.TrustedRoot(), later) }},
 		{"changed target", "", func(s *attesttest.TUF) {
 			for name := range s.Files {
 				if strings.HasPrefix(name, "targets/") {
@@ -168,6 +168,51 @@ func TestRefreshRejects(t *testing.T) {
 				t.Fatalf("stored root changed: %v", err)
 			}
 		})
+	}
+}
+
+// Whoever can write the state directory can plant a root that claims a version no
+// refresh will ever reach. It must not outlive the next contact with Sigstore.
+func TestPlantedRootIsReplaced(t *testing.T) {
+	embedded, current, forged := attesttest.New(t, "embedded"), attesttest.New(t, "current"), attesttest.New(t, "forged")
+	claims := goodClaims(testSubject())
+	later := time.Now().Add(time.Hour)
+	server := attesttest.NewTUF(t)
+	server.PublishVersion(5, current.TrustedRoot(), later)
+	roots := oldBinary(t, server, embedded)
+	roots.Source.Version = 3
+	plant := func() {
+		t.Helper()
+		if err := roots.store(snapshot{data: forged.TrustedRoot(), version: 1 << 60}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plant()
+	verifier := NewVerifier(roots)
+	if _, err := verifier.Verify(t.Context(), forged.Attest(claims), testSubject()); err == nil {
+		t.Fatal("the planted root still verifies")
+	}
+	if !strings.Contains(verifier.Warning(), "ignored the stored") {
+		t.Fatalf("warning %q", verifier.Warning())
+	}
+	if _, err := roots.verify(t, current.Attest(claims)); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := roots.stored(); err != nil || stored.version != 5 {
+		t.Fatalf("stored version %d, %v", stored.version, err)
+	}
+	// The mirror has nothing that the embedded root would accept.
+	plant()
+	server.PublishVersion(2, current.TrustedRoot(), later)
+	if _, err := roots.Open(t.Context()); err == nil || !strings.Contains(err.Error(), "older than the built-in version 3") || !strings.Contains(err.Error(), roots.Dir) || !errors.Is(err, ErrRootUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+	// Without a planted root that is only a stale mirror.
+	if err := os.RemoveAll(roots.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roots.verify(t, embedded.Attest(claims)); err != nil {
+		t.Fatal(err)
 	}
 }
 

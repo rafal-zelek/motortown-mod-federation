@@ -73,6 +73,10 @@ keeps the records honest; it does not limit what the mod does once the game runs
 - `add`, `install`, `update`, `plan` and `verify` refresh it from
   `tuf-repo-cdn.sigstore.dev`. Commands that install keep it in `.mtpm/sigstore/`.
   Without access to that host they use the last known list.
+- A stored list that claims to be newer than what Sigstore offers is replaced, with a
+  warning. If Sigstore offers less than `mtpm` was built with, the command stops. While
+  the host cannot be reached, a list that somebody put into `.mtpm/sigstore/` is trusted:
+  whoever can write there can also change the installed mods.
 - `install --locked` never downloads it. It uses the stored list or the one built into
   `mtpm`.
 - `--trusted-root FILE` replaces every other list. Take the file only from a computer
