@@ -1,16 +1,18 @@
-# mtmod reference
+# mtmod
 
-`mtmod` packs and publishes mods. The [release workflow](github-actions.md)
-runs it for you, so you need it only to do these steps yourself.
+Pack, check and publish a mod by hand. The [release workflow](github-actions.md) does
+this for you, so you need `mtmod` mainly to try things locally and to reload a mod on a
+test server.
 
 - [Commands](#commands)
-- [Pack a mod](#pack-a-mod)
+- [bundle](#bundle)
 - [Versions and tags](#versions-and-tags)
-- [Compare with the previous release](#compare-with-the-previous-release)
-- [Publish](#publish-1)
 - [VirusTotal](#virustotal)
-- [Work offline or in a container](#work-offline-or-in-a-container)
-- [Older formats](#older-formats)
+- [publish](#publish)
+- [catalog](#catalog)
+- [reload](#reload)
+- [Inspect and compare](#inspect-and-compare)
+- [Other recipe formats](#other-recipe-formats)
 
 ## Commands
 
@@ -20,18 +22,12 @@ runs it for you, so you need it only to do these steps yourself.
 | [`publish`](#publish) | uploads an attested bundle to GitHub |
 | [`catalog`](#catalog) | writes and checks the mod catalog |
 | [`reload`](#reload) | reloads a mod on a test server |
-| [`release init`](#release-init) | writes a new recipe |
-| [`release verify`](#release-verify) | checks the files of a bundle |
-| [`release inspect`](#release-inspect) | shows what is in a bundle |
-| [`release baseline`](#release-baseline) | downloads the previous release |
-| [`release diff`](#release-diff) | compares two releases |
-| [`compatibility check`](#compatibility-check) | compares `[compatibility]` of two versions |
-| [`release validate`, `build`](#single-steps) | the steps of `bundle`, one at a time |
-| [`init`, `validate`, `pack`](#single-packages) | for the [older formats](#older-formats) |
+| [`release …`, `compatibility check`](#inspect-and-compare) | checks and compares bundles |
+| [`init`, `validate`, `pack`](#other-recipe-formats) | single packages |
 
-`mtmod COMMAND --help` lists the options.
+## bundle
 
-### `bundle`
+Run it where `creator-release.toml` is, in a Git repository with a commit.
 
 ```sh
 mtmod bundle ./mod --output dist
@@ -42,72 +38,145 @@ vt_status=skipped_no_credentials
 /home/you/hello-mod/dist/release-manifest.json
 ```
 
-[More](#pack-a-mod)
+(`/home/you/hello-mod` stands for your folder.)
 
-### `publish`
+The output folder must be new or empty; the default is `release` inside the packed
+folder. It holds:
 
-Uploads the output of `bundle`. Needs `GH_TOKEN`.
-[More](#publish-1)
+| File | What it is |
+| --- | --- |
+| `dedicated.zip` | the mod |
+| `release-manifest.json` | the list of release files with their hashes |
+| `sbom.spdx.json`, `provenance.json` | contents and source commit |
+| `registry-entry.json`, `SHA256SUMS` | index entry and checksums |
+
+It has no `release-manifest.sigstore.json`, the
+[attestation](security-model.md#the-attestation), so `mtpm` does not install it. Only
+the release workflow adds that file.
+
+Options:
+
+| Option | Effect |
+| --- | --- |
+| `--file RECIPE` | another recipe file |
+| `--tag v0.1.0-rc.1` | [test or final release](#versions-and-tags) |
+| `--snapshot` | a CI build of the commit |
+| `--previous-release auto` | compare with the newest final release on GitHub |
+| `--previous-release DIR` | compare with a local bundle |
+| `--from-candidate v0.1.0-rc.1` | repack a published test release as the final one |
+| `--commit SHA` | the source commit, outside a Git checkout |
+| `--vt MODE` | see [VirusTotal](#virustotal) |
+
+With a previous release, changed files under an already used version are refused:
+
+```text
+package you.hello-mod version 0.1.0 differs from the published package; bump [mod].version
+```
+
+`SOURCE_DATE_EPOCH` sets the timestamps in the ZIP.
+
+### In a container
+
+Not run for this page.
+
+```sh
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+  ghcr.io/rafal-zelek/motortown-mod-federation/mtmod:v0.0.1-rc.8 \
+  bundle ./mod --vt off --output dist
+```
+
+## Versions and tags
+
+`version` in the recipe is `X.Y.Z`. The tag decides the kind of release.
+
+| Option | Release tag | Mod version, for `version = "0.1.0"` |
+| --- | --- | --- |
+| none | `v0.1.0` | `0.1.0` |
+| `--tag v0.1.0-rc.1` | `v0.1.0-rc.1` | `0.1.0-rc.1` |
+| `--snapshot` | `ci-<commit>` | `0.1.0-snapshot.g<commit>` |
+
+The number in the tag can differ from the recipe, for a mod that ships with a product.
+
+`--from-candidate` takes the files of a published test release. Check out its commit
+first, with the recipe committed, and name the final tag and an output folder:
+
+```sh
+mtmod bundle --from-candidate v0.1.0-rc.5 --tag v0.1.0 --output dist
+```
+
+## VirusTotal
+
+With a key in `MOTORTOWN_VT_API_KEY` or in the system's password store, **`bundle`
+uploads your mod** unless VirusTotal already has it. Uploads are public and cannot be
+undone.
+
+| `--vt` | Effect |
+| --- | --- |
+| not given | scan if there is a key, else skip |
+| `lookup-only` | ask by hash, never upload |
+| `required` | fail without a key or if the request fails |
+| `off` | do nothing |
+
+The result is stored in `virustotal.attestation.json`. If the scan does not finish
+within 10 minutes, `vt_status` is `pending_analysis` and the bundle counts as not
+scanned.
+
+## publish
+
+The release workflow runs it. Run it yourself only if its last job failed: download the
+`mtmod-attested-…` artifact of the run into `dist`, set `GH_TOKEN` with write access to
+the contents, and:
 
 ```sh
 mtmod publish dist --to github --create-release
 ```
 
+A successful upload was not run for this page. `publish` checks the files and the
+attestation before it sends anything. Without an attestation it stops:
+
 ```text
-published v0.1.0 mtmod-federation.zip sha256:<hash>
+verify release before publishing: no GitHub attestation (release-manifest.sigstore.json), so nothing proves who built it. Only releases made by the Federation release workflow in a public repository are accepted
 ```
 
-### `catalog`
+| Option | Effect |
+| --- | --- |
+| `--create-release` | make the tag and release; without it they must exist |
+| `--make-latest=false` | do not make it the repository's latest release |
 
-Writes the release from your recipe into `mtmod-catalog.json`, the file a
-player's launcher shows your client mods from. With `--check` it only verifies
-the file. [Mod catalog](catalog.md)
+## catalog
+
+Writes the release from your recipe into `mtmod-catalog.json`, the file a player's
+launcher shows your client mods from. With `--check` it only verifies the file.
+[Mod catalog](catalog.md)
 
 ```sh
 mtmod catalog
 mtmod catalog --check
 ```
 
-### `reload`
+## reload
 
-Run it in the server folder. Needs `hot_reload = true`.
-[More](lua-api.md#reload-while-you-develop)
+Loads changed Lua files into a running test server, without a restart. It needs
+[`hot_reload = true`](lua-api.md#start-and-reload). Run it in the server folder:
 
 ```sh
-mtmod reload you.hello-mod
+mtmod reload rafal.production-export
 ```
 
 ```text
-you.hello-mod reloaded
+rafal.production-export reloaded
 ```
 
-### `release init`
-
-Writes `creator-release.toml`. Copying the
-[example mod](../examples/hello-mod/README.md) is easier.
-
-```sh
-mtmod release init --package-id you.hello-mod --repository you/hello-mod --lua Scripts/main.lua
-```
+This was run against the installed host in a test process, not against the game. If the
+new code fails, the old code keeps running:
 
 ```text
-Created creator-release.toml. Put finished files in dist/ and run mtmod bundle ./dist ...
+runtime refused reload: …/mtmod/mods/rafal.production-export/Scripts/main.lua:1: boom
 ```
 
-For a mod that runs in the game itself, add `--target client`. For both, use
-`--target dedicated,client`.
+`--root DIR` names the server folder, `--timeout 30s` waits longer than 10 seconds.
 
-Then add this to the file, or the mod never starts:
-
-```toml
-[compatibility]
-mod_loader = "1.x"
-```
-
-### `release verify`
-
-Compares the files with `release-manifest.json`. It does not check the attestation;
-[`publish`](#publish-1) does.
+## Inspect and compare
 
 ```sh
 mtmod release verify --directory dist
@@ -117,61 +186,18 @@ mtmod release verify --directory dist
 PASS https://github.com/you/hello-mod v0.1.0 (1 packages)
 ```
 
-### `release inspect`
+`verify` compares the files with `release-manifest.json`. It does not check an
+attestation.
 
-Does not check the files.
+| Command | What it does |
+| --- | --- |
+| `mtmod release inspect --directory dist` | prints the manifest |
+| `mtmod release registry-entry --directory dist` | prints the index entry |
+| `mtmod release baseline --output previous` | downloads and verifies the newest final release before your recipe's version |
+| `mtmod release diff --old A/release-manifest.json --new B/release-manifest.json` | compares two releases |
+| `mtmod compatibility check new.toml --previous old.toml` | says which version a `[compatibility]` change needs |
 
-```sh
-mtmod release inspect --directory dist
-```
-
-```text
-{
-  "schema": 1,
-  "release": "0.1.0",
-  "repository": "https://github.com/you/hello-mod",
-  "tag": "v0.1.0",
-...
-```
-
-### `release baseline`
-
-Downloads the last release before the version in your recipe and
-checks its files and attestation. The folder must not exist yet.
-
-```sh
-mtmod release baseline --output previous
-```
-
-```text
-Verified previous release v0.1.0 in previous
-```
-
-For a first release it prints `No earlier published release`.
-
-### `release diff`
-
-```sh
-mtmod release diff --old previous/release-manifest.json --new dist/release-manifest.json
-```
-
-```text
-{
-  "old": "0.1.0",
-  "new": "0.2.0",
-  "packages": [
-    {
-      "packageId": "you.hello-mod",
-      "previousVersion": "0.1.0",
-      "candidateVersion": "0.2.0",
-      "archiveChanged": true,
-...
-```
-
-### `compatibility check`
-
-Tells you if a change to `[compatibility]` needs a higher version. It reads the
-`mod.toml` files inside two `dedicated.zip` files.
+`compatibility check` takes the `mod.toml` files from inside two package ZIPs:
 
 ```sh
 unzip -p previous/dedicated.zip mod.toml > old.toml
@@ -181,36 +207,41 @@ mtmod compatibility check new.toml --previous old.toml
 
 ```text
 {
-  "PreviousSHA256": "1c3a...",
-  "CandidateSHA256": "1c3a...",
+  "PreviousSHA256": "1c3a…",
+  "CandidateSHA256": "1c3a…",
   "ChangedFields": null,
   "RequiredVersion": ""
 }
 ```
 
-An empty `RequiredVersion` means that any version is fine.
+`bundle` does the work of `release validate --input mod` and
+`release build --input mod --output dist`. `release attest --virustotal` adds a report to
+a bundle that is not attested yet, and `release ack` adds your comment on a finding.
+These two were not run here; they need a VirusTotal key.
 
-### Single steps
+## Other recipe formats
 
-`bundle` does all of these. Use them only if your build has to do something in
-between.
+Use a [`[mod]` recipe](recipe.md) unless you need several packages, dependencies or
+other install paths.
+
+- `motortown/creator/v1` with `[release]` and `[[packages]]`.
+  `mtmod release init --target Mods/Hello --package-id you.hello-mod --repository you/hello-mod`
+  writes one.
+- `motortown/release/v1`, which lists finished packages. See the
+  [test fixture](../tests/e2e/testdata/inert-mod/creator-release.toml).
+
+`release init` without a folder as `--target` writes a `[mod]` recipe. **Add
+`[compatibility] mod_loader = "1.x"` to it**, or the mod never starts:
 
 ```sh
-mtmod release validate --input mod
-mtmod release build --input mod --output dist
+mtmod release init --package-id you.hello-mod --repository you/hello-mod --lua Scripts/main.lua
 ```
 
-The first prints `v0.1.0 release valid (1 assets)`, the second the path of
-`release-manifest.json`.
+```text
+Created creator-release.toml. Put finished files in dist/ and run mtmod bundle ./dist.
+```
 
-`release registry-entry --directory dist` prints the index entry.
-`release attest --virustotal --directory dist` adds a VirusTotal report, and
-`release ack` adds your comment on one of its findings. Both work only before the
-release is attested.
-
-### Single packages
-
-For the [older formats](#older-formats) only.
+A single package can be made without a recipe:
 
 ```sh
 mtmod init --package-id you.hello-mod --directory package
@@ -221,158 +252,5 @@ mtmod pack --manifest package/mod.toml --root package --output hello-mod.zip
 ```text
 package/mod.toml
 you.hello-mod@0.1.0 valid
-<hash>  hello-mod.zip
+8d6a…  hello-mod.zip
 ```
-
-## Pack a mod
-
-```sh
-mtmod bundle ./mod --output dist
-```
-
-- Run it where `creator-release.toml` is, in a Git repository with at least one
-  commit.
-- The output folder must be new or empty. The default is `release` inside the
-  packed folder.
-- `mtpm` does not install this bundle, because it has no attestation.
-
-The output:
-
-| File | What it is |
-| --- | --- |
-| `dedicated.zip` | the mod |
-| `release-manifest.json` | list of all files with their hashes; this is what gets attested |
-| `release-manifest.sigstore.json` | the [attestation](trust.md); the release workflow adds it |
-| `sbom.spdx.json`, `provenance.json` | what is inside and which commit it came from |
-| `registry-entry.json`, `SHA256SUMS` | index entry and checksums |
-
-Set `SOURCE_DATE_EPOCH` to a Unix time to choose the timestamps in the ZIP.
-
-## Versions and tags
-
-`version` in the recipe is always `X.Y.Z`. The tag decides what kind of release it
-is.
-
-| Option | Release | Mod version, for `version = "0.1.0"` |
-| --- | --- | --- |
-| none | final, tag `v0.1.0` | `0.1.0` |
-| `--tag v0.1.0-rc.1` | test release | `0.1.0-rc.1` |
-| `--tag v0.1.0` | final | `0.1.0` |
-| `--snapshot` | none, for CI | `0.1.0-snapshot.g<commit>` |
-
-```sh
-mtmod bundle ./mod --tag v0.1.0-rc.1 --output dist
-```
-
-The number in the tag may differ from the recipe, for example if the mod ships as
-part of a bigger product.
-
-To turn a published test release into the final one, with the same files:
-
-```sh
-mtmod bundle --from-candidate v0.1.0-rc.1 --tag v0.1.0 --output dist
-```
-
-Check out the commit of the test release first. The recipe must be committed.
-
-## Compare with the previous release
-
-Downloads the last release and compares:
-
-```sh
-mtmod bundle ./mod --previous-release auto --output dist
-```
-
-- Changed files under an existing version are refused. Raise `version`.
-- A mod that did not change keeps its version and its exact files, also in a new
-  test release.
-- The first release has nothing to compare with, and that is fine.
-
-Give a folder instead of `auto` to compare with a local copy from
-[`release baseline`](#release-baseline). The previous release must have a
-valid [attestation](trust.md). Without access to `tuf-repo-cdn.sigstore.dev`, pass
-`--trusted-root` to `publish` and `release baseline`, or to `bundle`
-([where to get the file](trust.md#when-githubs-signing-keys-change)).
-
-## Publish
-
-`mtpm` installs only releases that the [release workflow](github-actions.md) attested,
-so a bundle that you pack yourself is for trying things out. The workflow runs
-`publish` for you. If its last job failed, you can also run it yourself: download
-`mtmod-attested-...` from the run and unpack it to `dist`.
-
-```sh
-mtmod publish dist --to github --create-release
-```
-
-Set `GH_TOKEN` with write access to the repository's contents. The commit must be on
-GitHub.
-
-- Before it sends anything, `publish` checks the files and the
-  [attestation](trust.md#what-is-checked) as `mtpm` would. If the attestation is
-  missing or wrong, it stops.
-- `--create-release` makes the tag and the release. Without it the release must
-  already exist, with its tag on the same commit.
-- `--make-latest=false` stops the release from becoming the repository's latest
-  release. The default is `true`.
-- If it fails halfway, run `publish` again with the same `dist`.
-- `publish` uploads one file, `mtmod-federation.zip`.
-- It adds a line to the release notes: the [VirusTotal](#virustotal) result with its
-  link, or `Not scanned by VirusTotal`. The rest of the notes stays.
-
-## VirusTotal
-
-If `mtmod` finds a VirusTotal key, in `MOTORTOWN_VT_API_KEY` or the system's
-password store, **`bundle` uploads your mod** unless VirusTotal already has it.
-Uploads cannot be undone.
-
-```sh
-mtmod bundle ./mod --vt off --output dist
-```
-
-| Option | Effect |
-| --- | --- |
-| none | scan if there is a key and wait up to 10 minutes for the result, otherwise skip |
-| `--vt lookup-only` | ask by hash, never upload |
-| `--vt required` | scan, and fail if there is no key or the scan request fails |
-| `--vt off` | do nothing |
-
-The result is stored in the bundle, in `virustotal.attestation.json`, which the attestation
-covers: the date, the number of engines and what they found. `mtpm` shows it and stops
-if an engine flagged the mod or if there is no result. If the scan did not finish in
-time, `vt_status` is `pending_analysis` and the bundle counts as not scanned: delete
-the output and run `bundle` again later.
-
-The release workflow [scans when you give it a key](github-actions.md#virustotal).
-
-## Work offline or in a container
-
-`bundle` needs no network without `--previous-release auto` and with `--vt off`.
-Outside a Git checkout, add `--commit <full SHA>`.
-
-```sh
-docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" \
-  ghcr.io/rafal-zelek/motortown-mod-federation/mtmod:v0.0.1-rc.7 \
-  bundle ./mod --vt off --output dist
-```
-
-For real releases, pin the image by digest. See
-[Containers](containers.md#images).
-
-## Older formats
-
-New mods should use a `[mod]` recipe. Two older formats still work.
-
-**`motortown/creator/v1` with `[release]` and `[[packages]]`.** For several
-packages in one release, packages that depend on each other, or files installed
-elsewhere. `mtmod release init --target DIR --repository OWNER/REPO --package-id ID`
-writes one. It also accepts `[bundle] vt`, which a `[mod]`
-recipe does not.
-
-**`motortown/release/v1`.** Lists finished packages, each with its own `mod.toml`.
-The [test fixture](../tests/e2e/testdata/inert-mod/creator-release.toml) shows its
-shape.
-
-`mtmod pack` builds a single package ZIP. Folders and files that start with `#!`
-become executable. Mark others with `--executable bin/tool`, or with
-`executables = ["bin/tool"]` under `[[artifacts]]`.
