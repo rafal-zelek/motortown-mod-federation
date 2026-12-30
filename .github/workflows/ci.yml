@@ -47,15 +47,19 @@ jobs:
         with:
           persist-credentials: false
       # lupa embeds Lua 5.4; native.lua builds its fixture libraries with the
-      # runner's c++. The example mod is the payload of the smoke test, which
-      # only prints a note when a timer callback fails.
+      # runner's c++. The example mods are the payloads of the smoke test, which
+      # only prints a note when a timer callback fails. The harness stands in for
+      # loadlib, so hello-native's DLL is built but not executed.
       - run: |
           set -o pipefail
           python3 -m venv "$RUNNER_TEMP/lua-tests"
-          "$RUNNER_TEMP/lua-tests/bin/pip" install --only-binary=:all: lupa==2.9
-          "$RUNNER_TEMP/lua-tests/bin/python" runtime/tests/run.py \
-            --mod-dist examples/hello-mod/mod \
-            --mod-recipe examples/hello-mod/creator-release.toml | tee "$RUNNER_TEMP/lua-tests.log"
+          "$RUNNER_TEMP/lua-tests/bin/pip" install --only-binary=:all: lupa==2.9 uv==0.11.6
+          "$RUNNER_TEMP/lua-tests/bin/uv" run examples/hello-native/build.py
+          for example in hello-mod hello-native; do
+            "$RUNNER_TEMP/lua-tests/bin/python" runtime/tests/run.py \
+              --mod-dist "examples/$example/mod" \
+              --mod-recipe "examples/$example/creator-release.toml" | tee -a "$RUNNER_TEMP/lua-tests.log"
+          done
           ! grep 'callback error' "$RUNNER_TEMP/lua-tests.log"
 
   proxy:

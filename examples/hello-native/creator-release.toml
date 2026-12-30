@@ -1,0 +1,22 @@
+# The recipe: everything mtmod needs to know about your mod.
+# All fields: https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/recipe.md
+
+[mod]
+id = "you.hello-native"            # unique, lowercase; also the install directory name
+name = "Hello Native"
+version = "0.1.0"
+target = "dedicated"               # "client" works too, see README.md
+repository = "you/hello-native"    # your GitHub owner/repository
+license = "MIT"
+
+[compatibility]
+mod_loader = ">=1.1.0 <2.0.0"      # mtmod_context.native_path needs host 1.1.0
+# game_builds = ["0.7.21-B1194"]   # game builds you have tested
+
+[entrypoints]
+lua = "Scripts/main.lua"           # path inside mod/
+native = "native/hello.dll"        # made by build.py
+
+[config]                           # settings for the server owner
+name = { type = "string", default = "Motor Town" }
+interval_seconds = { type = "integer", default = 60, min = 1, max = 3600 }
