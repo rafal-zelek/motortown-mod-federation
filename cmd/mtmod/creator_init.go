@@ -14,6 +14,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	hostruntime "github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
 const creatorRecipeTemplate = `schema = "motortown/creator/v1"
@@ -121,6 +122,7 @@ func releaseInit(args []string, out, stderr io.Writer) error {
 			entrypoints["native"] = *native
 		}
 		document["entrypoints"] = entrypoints
+		document["compatibility"] = map[string]string{"mod_loader": hostruntime.Requirement()}
 		content, err = toml.Marshal(document)
 		if err != nil {
 			return err

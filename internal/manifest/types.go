@@ -1,5 +1,10 @@
 package manifest
 
+import (
+	"slices"
+	"strings"
+)
+
 type Project struct {
 	Schema       string                `toml:"schema"`
 	Project      ProjectInfo           `toml:"project"`
@@ -130,6 +135,15 @@ type PackageManifest struct {
 	Targets          []string `toml:"targets,omitempty"`
 	TestedClientEXEs []string `toml:"tested_client_exes,omitempty"`
 }
+
+// NeverStarts reports a mod in the Lua host's folder that the host skips,
+// because it names no mod_loader range.
+func (p PackageManifest) NeverStarts() bool {
+	return p.Engine.ModLoader == "" && slices.ContainsFunc(p.ManagedPaths, func(m ManagedPath) bool {
+		return strings.HasPrefix(strings.ToLower(m.Target), "mtmod/mods/")
+	})
+}
+
 type Engine struct {
 	ModLoader     string   `toml:"mod_loader,omitempty"`
 	Game          string   `toml:"game"`

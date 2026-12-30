@@ -18,6 +18,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/release"
+	hostruntime "github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
 const usage = "usage: mtmod <init|validate|pack|bundle|publish|release|catalog|compatibility|reload>"
@@ -110,6 +111,9 @@ func packageCommand(command string, args []string, out, stderr io.Writer) error 
 		pkg, err := readPackage(positional[0])
 		if err != nil {
 			return err
+		}
+		if pkg.NeverStarts() {
+			return fmt.Errorf("%s %s", pkg.ID, hostruntime.MissingRequirement())
 		}
 		if *root != "" {
 			dir, err := os.MkdirTemp("", "mtmod-validate-")

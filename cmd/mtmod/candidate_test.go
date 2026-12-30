@@ -51,6 +51,8 @@ target = "dedicated"
 version = "1.0.0"
 [entrypoints]
 lua = "Scripts/main.lua"
+[compatibility]
+mod_loader = "1.x"
 `
 	folders := []string{""}
 	if list {
@@ -59,7 +61,7 @@ lua = "Scripts/main.lua"
 repository = "acme/game-mod"
 `
 		for _, id := range folders {
-			content += "[[mods]]\nid = \"" + id + "\"\nname = \"Test\"\n[mods.entrypoints]\nlua = \"Scripts/main.lua\"\n"
+			content += "[[mods]]\nid = \"" + id + "\"\nname = \"Test\"\n[mods.entrypoints]\nlua = \"Scripts/main.lua\"\n[mods.compatibility]\nmod_loader = \"1.x\"\n"
 		}
 	}
 	if err := os.WriteFile(recipe, []byte(content), 0600); err != nil {
