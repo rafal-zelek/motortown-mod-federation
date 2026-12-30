@@ -171,7 +171,7 @@ func TestDeclarativeRecipeRejectsInvalidInputs(t *testing.T) {
 		{"target = \"dedicated\"", "target = []", "mod.target"},
 		{"target = \"dedicated\"", "target = 1", "mod.target"},
 		{"mod_loader =", "client_exes = [\"" + strings.Repeat("a", 64) + "\"]\nmod_loader =", "only for a mod with target \"client\""},
-		{"native = \"native/production.dll\"\n", "", "undeclared DLL \"native/production.dll\""},
+		{"native = \"native/production.dll\"\n", "", "undeclared DLL or program \"native/production.dll\""},
 		{"license = \"MIT\"", "replaces = [\"../Old\"]", "mod.replaces[0]"},
 		{"license = \"MIT\"", "replaces = [\"Old\", \"OLD\"]", "mod.replaces[1]: duplicate"},
 		{"license = \"MIT\"", "replaces = [\"Keybinds\"]", "mod.replaces[0]"},
@@ -194,6 +194,12 @@ func TestDeclarativeRecipeRejectsInvalidInputs(t *testing.T) {
 	mustWrite(t, filepath.Join(input, "MTMOD-RUNTIME.JSON"), nil)
 	if _, _, err := LoadCreatorRecipe(filename, input, opts); err == nil || !strings.Contains(err.Error(), "collides with reserved runtime descriptor") {
 		t.Fatalf("accepted reserved file collision: %v", err)
+	}
+	// A program under another name.
+	filename, input, opts = compactRecipeFixture(t)
+	mustWrite(t, filepath.Join(input, "skin.pak"), []byte("MZ\x90"))
+	if _, _, err := LoadCreatorRecipe(filename, input, opts); err == nil || !strings.Contains(err.Error(), `undeclared DLL or program "skin.pak"`) {
+		t.Fatalf("accepted a hidden program: %v", err)
 	}
 }
 

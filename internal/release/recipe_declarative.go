@@ -391,8 +391,23 @@ func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) err
 	}
 	for _, name := range slices.Sorted(maps.Keys(inputs.usedInput)) {
 		name, own := strings.CutPrefix(name, r.prefix)
-		if own && strings.EqualFold(path.Ext(name), ".dll") && (entrypoints.Native == nil || *entrypoints.Native != name) {
-			return fmt.Errorf("undeclared DLL %q: name it in [entrypoints] native, or keep it out of the build; a mod can have one DLL", name)
+		if !own || entrypoints.Native != nil && *entrypoints.Native == name {
+			continue
+		}
+		native := archive.NativeName(name)
+		if !native {
+			file, err := inputs.input.Open(filepath.FromSlash(r.prefix + name))
+			if err != nil {
+				return err
+			}
+			native, err = archive.NativeContent(file)
+			file.Close()
+			if err != nil {
+				return err
+			}
+		}
+		if native {
+			return fmt.Errorf("undeclared DLL or program %q: name it in [entrypoints] native, or keep it out of the build; a mod can have one DLL", name)
 		}
 	}
 	var target any = r.targets[0]

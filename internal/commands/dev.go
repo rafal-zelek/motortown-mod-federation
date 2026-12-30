@@ -7,11 +7,11 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/config"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
@@ -337,7 +337,7 @@ func (s Service) SyncDev(ctx context.Context, root, id string) (DevSync, error) 
 		tx.InPlace = true
 		updated, _, err := tx.Prepare([]install.Package{pkg}, nil, index)
 		var busy *install.InUseError
-		if errors.As(err, &busy) && strings.EqualFold(path.Ext(busy.Path), ".dll") {
+		if errors.As(err, &busy) && archive.NativeName(busy.Path) {
 			return fmt.Errorf("restart required: the game has %s loaded. Stop it, run mtpm install and start it again", busy.Path)
 		}
 		if err != nil {

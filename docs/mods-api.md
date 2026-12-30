@@ -96,7 +96,7 @@ type ModDetails = ModSummary & {
   screenshots: { image: string; caption: Localized }[];
   versions: { version: string; date?: string; notes: string[] }[]; // newest first
   testedBuilds: string[];
-  nativeCode: boolean | null;                  // null until the package was inspected
+  nativeCode: boolean | null;                  // a DLL, EXE or other Windows program code, under any name; null until the package was inspected
   provenance: {
     status: "verified" | "rejected" | "notChecked" | "offline"; // rejected = attestation only
     virusTotal?: { status: "clean" | "flagged" | "none"; flagged: number; total: number; date?: string; url?: string };

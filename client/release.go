@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
@@ -91,7 +92,9 @@ type ReleaseInfo struct {
 	TestedBuilds []string `json:"testedBuilds"`
 	// TestedGames are the SHA-256 of the tested game programs.
 	TestedGames []string `json:"testedGames"`
-	// HasDLL means that it holds a program library, not only scripts.
+	// HasDLL means that it holds program code for Windows, such as a DLL, a plugin
+	// or an EXE, and not only scripts and data. The names that files get in the game
+	// folder count, and what is in them.
 	HasDLL bool `json:"hasDll"`
 	// UsesLoader means that it needs UE4SS.
 	UsesLoader   bool         `json:"usesLoader"`
@@ -243,7 +246,9 @@ func describe(release *github.Resolved, scan commands.ScanResult) (*ReleaseInfo,
 	if err != nil {
 		return nil, &Error{Kind: KindAttestationInvalid, Err: err}
 	}
-	info.HasDLL = slices.ContainsFunc(zipped.File, func(f *zip.File) bool { return strings.HasSuffix(strings.ToLower(f.Name), ".dll") })
+	if info.HasDLL, err = archive.HasNativeCode(zipped, pkg); err != nil {
+		return nil, &Error{Kind: KindAttestationInvalid, Err: err}
+	}
 	return info, nil
 }
 

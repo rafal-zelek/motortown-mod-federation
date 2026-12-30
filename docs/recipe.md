@@ -101,8 +101,9 @@ package you.hello-mod: compatibility contract changed (supportedRanges), require
 | `lua` | required; the file that starts first, as a path inside the mod folder. Case counts |
 | `native` | a DLL that your Lua code loads with [`package.loadlib`](lua-api.md#packageloadlibpath-symbol) |
 
-No part of a path may start with a dot. A mod can have one DLL; any other `.dll` in the
-folder is refused.
+No part of a path may start with a dot. A mod can have one DLL. Any other
+program file in the folder is refused, such as a `.dll`, `.exe` or `.asi`, or a file with
+another name that starts like one.
 
 ```toml
 [entrypoints]
