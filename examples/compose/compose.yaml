@@ -1,0 +1,148 @@
+# A Motor Town dedicated server with mods, in this one file. For x86-64 Linux.
+#
+#   1. Set STEAM_USER, STEAM_PASSWORD and the server settings below.
+#   2. docker compose run --rm download     (first time: asks for the Steam Guard code)
+#   3. docker compose up -d
+#
+# Mods are listed at the end of the file. After a change:
+#   docker compose down && docker compose up -d
+#
+# Not yet run with the real game files. What was and was not run:
+# https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/containers.md#whole-server-in-one-file
+#
+# This file holds your Steam password once you fill it in. Keep it private.
+
+name: motortown
+
+services:
+  # 1. Downloads or updates the dedicated server with SteamCMD, then exits.
+  download:
+    image: steamcmd/steamcmd@sha256:bdba71d788136f98d5661b83aa970112e440fcf9473493358ef15fe1380d256e
+    platform: linux/amd64
+    environment:
+      STEAM_USER: "your-steam-login" # your own account; see the docs on anonymous login
+      STEAM_PASSWORD: "your-steam-password" # write a $ as $$
+      STEAM_GUARD_CODE: ""
+      STEAM_BRANCH: "test" # the server's Steam branch and its public password
+      STEAM_BRANCH_PASSWORD: "motortowndedi"
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        if [ "$$STEAM_USER" = your-steam-login ]; then
+          echo "Set STEAM_USER and STEAM_PASSWORD in compose.yaml" >&2
+          exit 1
+        fi
+        steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir /game \
+          +login "$$STEAM_USER" "$$STEAM_PASSWORD" $${STEAM_GUARD_CODE:+"$$STEAM_GUARD_CODE"} \
+          +app_update 2223650 -beta "$$STEAM_BRANCH" -betapassword "$$STEAM_BRANCH_PASSWORD" validate \
+          +quit
+        if [ ! -f /game/MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe ]; then
+          echo "SteamCMD did not deliver the server program" >&2
+          exit 1
+        fi
+        chown -R 1000:1000 /game
+    volumes:
+      - game:/game
+      - steam:/root/.local/share/Steam # keeps the Steam login
+
+  # 2. Installs UE4SS and the listed mods into the server folder, then exits.
+  mtpm:
+    image: ghcr.io/rafal-zelek/motortown-mod-federation/mtpm:v0.0.1-rc.8@sha256:707aac73b804514121786fe9f028371470e2254e4731d0c99bdacac5b606d98a
+    user: "1000:1000"
+    command: [install, --file=/profile/motortown.toml, --lockfile=/game/motortown.lock]
+    environment:
+      # Optional. Taken from your shell, empty if unset.
+      MOTORTOWN_GITHUB_TOKEN: "${MOTORTOWN_GITHUB_TOKEN:-}"
+    configs:
+      - source: mods
+        target: /profile/motortown.toml
+    volumes:
+      - game:/game
+    depends_on:
+      download:
+        condition: service_completed_successfully
+
+  # 3. The game server, under Wine.
+  server:
+    image: motortown-wine:11.0
+    platform: linux/amd64
+    build:
+      dockerfile_inline: |
+        FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+        RUN dpkg --add-architecture i386 \
+         && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+         && curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /usr/share/keyrings/winehq.asc \
+         && echo 'deb [arch=amd64,i386 signed-by=/usr/share/keyrings/winehq.asc] https://dl.winehq.org/wine-builds/debian bookworm main' > /etc/apt/sources.list.d/winehq.list \
+         && apt-get update \
+         && apt-get install -y --no-install-recommends winehq-stable=11.0.0.0~bookworm-1 wine-stable=11.0.0.0~bookworm-1 \
+            wine-stable-amd64=11.0.0.0~bookworm-1 wine-stable-i386=11.0.0.0~bookworm-1 jq
+        RUN useradd --uid 1000 --user-group --create-home --home-dir /wine steam
+        USER 1000:1000
+    environment:
+      SERVER_NAME: "My Motor Town server"
+      SERVER_MESSAGE: "Welcome"
+      SERVER_PASSWORD: "change-me-please" # players type this to join
+      MAX_PLAYERS: "10"
+      HOME: /wine
+      WINEPREFIX: /wine/prefix
+      WINEDEBUG: "-all,err+all"
+      WINEDLLOVERRIDES: "mscoree,mshtml=;version=n,b" # version=n,b starts the mods
+      SteamAppId: "1369670"
+      SteamGameId: "1369670"
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        cd /game
+        if [ ! -f DedicatedServerConfig.json ]; then
+          cp DedicatedServerConfig_Sample.json DedicatedServerConfig.json 2>/dev/null || echo '{}' > DedicatedServerConfig.json
+        fi
+        jq '.ServerName = env.SERVER_NAME | .ServerMessage = env.SERVER_MESSAGE
+            | .Password = env.SERVER_PASSWORD | .MaxPlayers = (env.MAX_PLAYERS | tonumber)' \
+          DedicatedServerConfig.json > /tmp/config.json
+        cat /tmp/config.json > DedicatedServerConfig.json
+        cp -u ./*.dll MotorTown/Binaries/Win64/ # Steam libraries, next to the program
+        /opt/wine-stable/bin/wine MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe \
+          'Jeju_World?listen?' -server -log -useperfthreads -unattended -nullrhi -nosound -stdout \
+          -Port=7777 -QueryPort=27015 &
+        game=$$!
+        # bash is PID 1: pass the stop signal on, then wait for the game to exit.
+        trap 'kill -TERM "$$game" 2>/dev/null || :' TERM INT
+        rc=0
+        wait "$$game" || rc=$$?
+        while kill -0 "$$game" 2>/dev/null; do rc=0; wait "$$game" || rc=$$?; done
+        exit "$$rc"
+    ports:
+      - "7777:7777/udp"
+      - "27015:27015/udp"
+    volumes:
+      - game:/game
+      - wine:/wine
+    stop_grace_period: 30s
+    restart: unless-stopped
+    depends_on:
+      mtpm:
+        condition: service_completed_successfully
+
+volumes:
+  game: # server files, mods, their data and your world saves
+  steam:
+  wine:
+
+configs:
+  # The mod list: one line per mod. Exact versions only.
+  mods:
+    content: |
+      schema = "motortown/v1"
+
+      [project]
+      name = "motortown"
+
+      [target]
+      game = "MotorTown"
+      type = "dedicated"
+      root = "/game"
+
+      [dependencies]
+      "rafal.production-export" = { version = "1.0.0-rc.5", source = "github:rafal-zelek/motortown-companion", package_path = "dedicated" }
