@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/config"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
@@ -50,7 +49,7 @@ func dependencyClaims(pkg manifest.PackageManifest, versions map[string]map[stri
 	defer delete(visiting, identity)
 	var claims []ownership.Claim
 	for _, mapping := range pkg.ManagedPaths {
-		if err := archive.ValidatePath(mapping.Target); err != nil {
+		if err := ownership.Territory(pkg.ID, mapping.Target, mapping.Strategy); err != nil {
 			return nil, err
 		}
 		claim := ownership.Claim{Package: pkg.ID, Path: mapping.Target, Kind: mapping.Strategy}

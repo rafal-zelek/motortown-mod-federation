@@ -459,7 +459,7 @@ func (s Service) PreviewDirect(ctx context.Context, path string, change DirectCh
 	if err != nil {
 		return err
 	}
-	_, _, err = install.Preview(ctx, p.target, plan.packages, plan.remove, index)
+	_, _, err = install.Preview(ctx, p.target, plan.packages, plan.remove, index, p.projectPath, p.lockPath)
 	return err
 }
 

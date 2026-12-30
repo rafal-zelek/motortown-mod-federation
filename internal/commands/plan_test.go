@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 )
@@ -28,7 +29,8 @@ func publish(t *testing.T, registry *fixtureRegistry, version string, packages .
 	files := []fixtureAsset{{base, "release-manifest.json"}, {base + 1, "release-manifest.sigstore.json"}}
 	change(registry, func(r *fixtureRegistry) {
 		for i, p := range packages {
-			raw, err := manifest.CanonicalPackage(manifest.PackageManifest{
+			// Not CanonicalPackage: tests also publish invalid manifests.
+			raw, err := toml.Marshal(manifest.PackageManifest{
 				Schema: "motortown/package/v1", ID: p.id, Version: p.version, Engine: manifest.Engine{Game: "MotorTown"},
 				Dependencies: p.needs, ManagedPaths: p.paths,
 			})

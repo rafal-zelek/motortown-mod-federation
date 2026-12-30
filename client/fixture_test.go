@@ -159,6 +159,8 @@ type pack struct {
 	exes        []string
 	flagged     bool
 	unscanned   bool
+	// paths replaces the mapping of payload to the mod's folder.
+	paths []manifest.ManagedPath
 }
 
 func mod(id, version string) pack {
@@ -191,6 +193,9 @@ func (w *world) release(repository, tag string, packs []pack, claims ...func(*at
 			Schema: "motortown/package/v1", ID: p.id, Version: p.version, Engine: manifest.Engine{Game: "MotorTown", ModLoader: "1.x"},
 			TestedBuilds: []string{"0.7.21-B1194"}, TestedClientEXEs: p.exes, Dependencies: p.needs, DependencySources: p.sources, Targets: []string{manifest.Client},
 			ManagedPaths: []manifest.ManagedPath{{Source: "payload", Target: "mtmod/packages/" + p.id, Strategy: "directory"}},
+		}
+		if p.paths != nil {
+			pkg.ManagedPaths = p.paths
 		}
 		if p.noLoader {
 			pkg.Engine.ModLoader = ""

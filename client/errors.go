@@ -24,7 +24,8 @@ const (
 	// KindNotFound: there is no such repository, it is private, or it has no
 	// such file. GitHub answers the same for all three.
 	KindNotFound Kind = "not-found"
-	// KindInvalid: the catalog or one of its files breaks the rules.
+	// KindInvalid: the catalog or one of its files breaks the rules, or a mod
+	// wants to write Files that are not its own.
 	KindInvalid Kind = "invalid"
 	// KindTooNew: the catalog has a later format.
 	KindTooNew Kind = "too-new"
@@ -265,6 +266,7 @@ func localError(err error) error {
 		conflict     *ownership.ConflictError
 		incompatible *commands.IncompatibleError
 		repository   *commands.RepositoryError
+		territory    *ownership.TerritoryError
 		file         *fs.PathError
 	)
 	refuse := func(b Blocker) error {
@@ -289,6 +291,8 @@ func localError(err error) error {
 		return refuse(Blocker{Kind: KindModConflict, Mod: dependency.Needs, Version: dependency.Version, Mods: []string{dependency.Package}})
 	case errors.As(err, &conflict):
 		return refuse(Blocker{Kind: KindModConflict, Files: []string{conflict.Path}, Mods: conflict.Packages})
+	case errors.As(err, &territory):
+		return refuse(Blocker{Kind: KindInvalid, Mod: territory.Package, Files: []string{territory.Path}})
 	case errors.As(err, &repository):
 		return refuse(Blocker{Kind: KindRepositoryChanged, Mod: repository.Mod})
 	case errors.As(err, &incompatible), errors.As(err, &program):

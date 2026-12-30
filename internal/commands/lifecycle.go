@@ -515,7 +515,7 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 			return err
 		}
 		remove := removed(index, resolved.packages)
-		next, warnings, err := install.Preview(ctx, p.target, resolved.packages, remove, index)
+		next, warnings, err := install.Preview(ctx, p.target, resolved.packages, remove, index, p.projectPath, p.lockPath)
 		if err != nil {
 			return err
 		}

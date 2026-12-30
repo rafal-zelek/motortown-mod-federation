@@ -54,6 +54,8 @@ A failed `mtpm` command leaves the installed mods as they were.
 | `bundled runtime files or pinned UE4SS archive differ from lock: …` | the lock is from another `mtpm` version: run `mtpm install` once |
 | `refusing to overwrite modified or unowned file "…"` | someone edited or added that file: move it away and run again |
 | `refusing to overwrite modified setting "…" …` | undo the edit, and set the value in `motortown.toml` |
+| `… may not write "…": it belongs to …` | the mod wants to change your settings, UE4SS or another mod. Do not use it; tell the author |
+| `unsafe path "…"` | a file name in the mod does not work on Windows, or can mean another file there, such as `NAME~1`; tell the author |
 | `secret environment variable is unavailable` | set the variable that `[secrets]` names |
 | `target ownership belongs to profile "…"` | this folder was set up with another settings file: pass it with `--file` |
 | `symlink at "…"` | use the real path of the folder |

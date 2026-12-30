@@ -439,6 +439,8 @@ func ValidatePackageID(id string) error {
 	return nil
 }
 
+var shortName = regexp.MustCompile(`~[0-9]`)
+
 // ValidateRelativePath accepts a relative path portable across target filesystems.
 func ValidateRelativePath(name string) error {
 	if !utf8.ValidString(name) || !norm.NFC.IsNormalString(name) || name == "." ||
@@ -447,7 +449,9 @@ func ValidateRelativePath(name string) error {
 		return fmt.Errorf("unsafe path %q", name)
 	}
 	for component := range strings.SplitSeq(name, "/") {
-		if strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
+		// Windows can open MTPM~1 as .mtpm, so a short name is another spelling of
+		// some other path.
+		if strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") || shortName.MatchString(component) {
 			return fmt.Errorf("unsafe path %q", name)
 		}
 		base, _, _ := strings.Cut(strings.ToUpper(component), ".")

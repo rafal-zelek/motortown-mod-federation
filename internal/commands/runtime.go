@@ -306,7 +306,7 @@ func (s Service) buildRuntime(ctx context.Context, p *profile, mods []string, de
 		return nil, err
 	}
 	return &builtRuntime{
-		pkg: install.Package{Archive: verified}, data: data, loader: loaderDLL(slices.Collect(maps.Keys(files))),
+		pkg: install.Package{Archive: verified, Runtime: true}, data: data, loader: loaderDLL(slices.Collect(maps.Keys(files))),
 		pin: manifest.LockedRuntime{Version: runtime.Version, Protocol: runtime.Protocol, HotReload: hotReload, SHA256: digest, VendorVersion: runtimevendor.Version, VendorSHA256: runtimevendor.ArchiveSHA256},
 	}, nil
 }

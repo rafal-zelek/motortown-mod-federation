@@ -57,6 +57,12 @@ with their repositories; the page does so before it installs. A mod that is inst
 from one repository is never replaced by one from another. A launcher can also
 [reserve](client-api.md#reserved-mods) the IDs of its own mods.
 
+A mod can put files into the game folder, but not everywhere. Refused are your settings
+and lock file, the installer's `.mtpm`, the files of UE4SS and the Lua host,
+`mtmod/control`, `mtmod/data`, and everything of another mod in `mtmod/mods` and
+`mtmod/config`. So are names like `NAME~1`, which Windows can open as another file. This
+keeps the records honest; it does not limit what the mod does once the game runs.
+
 `mtpm` installs only from public repositories.
 
 ## Sigstore keys

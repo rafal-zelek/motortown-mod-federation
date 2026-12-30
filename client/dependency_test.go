@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 )
 
 const (
@@ -176,4 +177,19 @@ func TestDependencyFromAnotherRepository(t *testing.T) {
 			t.Fatalf("%+v", failure)
 		}
 	})
+}
+
+// The launcher holds a package to the same territory as mtpm does.
+func TestPackageCannotWriteIntoAnotherMod(t *testing.T) {
+	for _, target := range []string{"mtmod/mods/" + companion, "mtmod/config/" + companion, "mtmod/control", win64 + "ue4ss/Mods/MTModHost"} {
+		w := newWorld(t)
+		skin := mod(modID, "1.0.0")
+		skin.paths = []manifest.ManagedPath{{Source: "payload", Target: target, Strategy: "directory"}}
+		w.publish(repo, "v1.0.0", skin)
+		_, err := w.apply(change(modID, "1.0.0"), Decisions{})
+		failure := wantKind(t, err, KindInvalid)
+		if failure.Step != StepVerify || !slices.Equal(failure.Files, []string{target}) || w.exists("mtmod") {
+			t.Fatalf("%s: %+v", target, failure)
+		}
+	}
 }
