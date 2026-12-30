@@ -6,7 +6,6 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -21,9 +20,6 @@ func main() {
 		panic("usage: prepare fixture temporary-directory")
 	}
 	src, dst := os.Args[1], os.Args[2]
-	head, err := exec.Command("git", "rev-parse", "--verify", "HEAD").Output()
-	must(err)
-	commit := strings.TrimSpace(string(head))
 	must(filepath.WalkDir(filepath.Join(src, "dist"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -47,6 +43,8 @@ func main() {
 	var spec map[string]any
 	must(toml.Unmarshal(b, &spec))
 	release := spec["release"].(map[string]any)
+	// Nothing here looks the commit up, so the test needs no Git checkout.
+	commit := strings.Repeat("c", 40)
 	release["commit"] = commit
 	release["source_snapshot"] = commit
 	b, err = toml.Marshal(spec)
