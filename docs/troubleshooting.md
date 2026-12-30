@@ -45,7 +45,8 @@ A failed `mtpm` command leaves the installed mods as they were.
 | `open motortown.toml: file exists` | skip `init` |
 | `… is already declared; use update --to …` | the mod is installed; change its version with `update` |
 | `unknown feature "…" in …`, `validate config for …` | the mod has no such switch or setting, or the value is not allowed |
-| `…: compatibility unknown: …` | a note. It stops you only with `--strict`; set `target.game_build`, or drop `--strict` |
+| `… compatibility unknown: target game build is unavailable` | a note. It stops you only with `--strict`: set `target.game_build`, or drop `--strict` |
+| `… compatibility unknown: the mod was not tested with this client EXE, …` | a note. It stops you only with `--strict`: look for a newer version of the mod, or accept this one with [`--allow unknown-build`](mtpm.md#untested-game-client). `target.game_build` does not help if the mod lists client EXEs |
 | `profile and lock disagree, …` | you edited `motortown.toml`: run `mtpm install` without `--locked` |
 | `install --locked requires an existing lockfile` | run `mtpm install` |
 | `written by an older mtpm, …` | run `mtpm install` once and keep the new lock file |
@@ -113,5 +114,7 @@ These need a running game and were not reproduced for this page. Start with
 | --- | --- |
 | `reload requires [runtime] hot_reload = true …` | run it in the game or server folder; or turn hot reload on, run `mtpm install`, restart |
 | `reload acknowledgement unavailable; …` | the server did not answer: is it running? Try `--timeout 30s` |
+| `restart required: …` | stop the game, run `mtpm install`, start it. [When](hot-reload.md#when-you-must-restart) |
+| `refusing to overwrite modified or unowned file …` | someone edited the file in the game folder: move it away and reload |
 | `runtime refused reload: …` | the new code failed, the old code still runs. The rest is the error |
 | `… exact mod id is not active` | wrong id, or the mod did not start. See `mtmod/runtime-index.json` |

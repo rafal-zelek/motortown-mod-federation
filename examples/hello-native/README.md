@@ -22,7 +22,19 @@ Build the DLL. [uv](https://docs.astral.sh/uv/) fetches the compiler (Zig); run 
 uv run build.py
 ```
 
-Then pack it, in a Git repository with a commit:
+Try it in a game or server folder that has
+[hot reload](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/hot-reload.md)
+on:
+
+```sh
+mtpm add --dev ../hello-native   # once, then start the game or server
+mtmod reload you.hello-native    # after every edit of Lua or the recipe
+```
+
+After a new `build.py` run, stop the game, run `mtpm install` and start it again: the
+reload of a changed DLL ends with `restart required`.
+
+Pack it, in a Git repository with a commit:
 
 ```sh
 mtmod bundle ./mod --output dist

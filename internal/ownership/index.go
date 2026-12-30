@@ -68,6 +68,9 @@ type Index struct {
 	// Replaces keeps each installed package's signed replaces list, so that
 	// doctor can check it without the release.
 	Replaces map[string][]string `json:"replaces,omitempty"`
+	// Dev names the installed packages that come from an author's working copy,
+	// with its path. Nothing attests them.
+	Dev map[string]string `json:"dev,omitempty"`
 }
 
 func Load(path string) (Index, error) {

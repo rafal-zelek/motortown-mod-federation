@@ -7,12 +7,13 @@ trust.
 - [The attestation](#the-attestation)
 - [Sigstore keys](#sigstore-keys)
 - [Scan results](#scan-results)
+- [DEV mods](#dev-mods)
 - [Tokens and secrets](#tokens-and-secrets)
 - [Tests](#tests)
 
 ## In short
 
-- A mod is installed only if GitHub attests that the Federation release workflow built
+- A released mod is installed only if GitHub attests that the Federation release workflow built
   it from the repository you named, and no file changed since.
 - **This does not make a mod safe.** A mod can do anything the game process can. The
   Lua host keeps mods apart from each other; it is not a sandbox.
@@ -82,6 +83,25 @@ flags the mod. Otherwise [you decide, file by file](mtpm.md#virus-scan-results).
 
 `mtmod` and the release workflow can upload a mod to VirusTotal, where others can
 download it. [When](mtmod.md#virustotal)
+
+## DEV mods
+
+[`mtpm add --dev`](mtpm.md#add---dev) installs an author's working copy. It is not a release
+with a check left out, but something else: **nobody attests it, and nothing scans it.** It
+is whatever is in that folder at the moment of the install or the reload.
+
+- It needs `[runtime] hot_reload = true`. No flag replaces that.
+- `add`, `install`, `plan`, `verify`, `doctor` and `mtmod reload` print
+  `DEV (unverified, from <folder>)`.
+- `--locked` refuses it. The lock holds its name in `dev = […]`, without version, hash or
+  attestation.
+- `security.require_independent` refuses it, because it has no scan report.
+- The [client API](client-api.md) cannot install one, and does not take over a game folder that holds one.
+- Releases next to it are checked as always. There is no way to install a release without
+  its attestation.
+
+Whoever can write to the working copy decides what runs in the game after the next reload.
+Do not use it on a server that others play on.
 
 ## Tokens and secrets
 

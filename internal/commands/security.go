@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/compatibility"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/security"
@@ -17,6 +18,10 @@ import (
 
 // NoScan is the --allow value that accepts packages without a scan result.
 const NoScan = "no-scan"
+
+// UnknownBuild is the --allow value that accepts packages which were not tested
+// with the installed game client, where strict compatibility refuses them.
+const UnknownBuild = "unknown-build"
 
 // Scan results recorded in the lock.
 const (
@@ -70,6 +75,20 @@ func (b *blocked) err(writes bool) error {
 		rerun = "run mtpm install" + flags + "\nThat records the decision in the settings file and the lock file, and this command then passes"
 	}
 	return fmt.Errorf("%s\nNothing was installed. To accept this anyway, %s", strings.Join(b.reasons, "\n"), rerun)
+}
+
+// reviewBuild decides if a package may be installed for a client EXE that it was
+// not tested with. It returns the decision to record, if there is a new one.
+func (s Service) reviewBuild(global, local manifest.SecurityPolicy, strict bool, name, sha string, rating compatibility.CompatibilityResult) (string, verdict) {
+	decision := strings.ToLower(sha) + ":" + rating.UntestedEXE
+	switch {
+	case slices.Contains(global.AllowUnknownBuild, decision) || slices.Contains(local.AllowUnknownBuild, decision):
+	case slices.Contains(s.Allow, UnknownBuild):
+		return decision, verdict{}
+	case strict:
+		return "", verdict{allow: UnknownBuild, refusal: fmt.Sprintf("%s: compatibility %s: %s.\n  Look for a version of the mod that was tested with it", termtext.Line(name), rating.Status, rating.Reason)}
+	}
+	return "", verdict{}
 }
 
 // review shows the scan result of one package and decides if it may be

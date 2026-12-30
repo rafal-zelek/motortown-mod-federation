@@ -9,6 +9,7 @@ file and scan results. For a first install, see the
 - [Versions](#versions)
 - [Lock file and `--locked`](#lock-file-and---locked)
 - [Virus scan results](#virus-scan-results)
+- [Untested game client](#untested-game-client)
 - [UE4SS](#ue4ss)
 - [Old copies of a mod](#old-copies-of-a-mod)
 - [Mod data](#mod-data)
@@ -54,7 +55,7 @@ Options of all commands except `auth`:
 | --- | --- |
 | `--file PATH` | settings file, default `motortown.toml` |
 | `--lockfile PATH` | default: the settings file's name with `.lock` |
-| `--strict` | refuse a mod that was not tested with your game build |
+| `--strict` | refuse a mod that was not tested with your game build or [client EXE](#untested-game-client) |
 | `--trusted-root PATH` | use this [Sigstore root](security-model.md#sigstore-keys) |
 | `--vt-key-stdin` | read a VirusTotal key from standard input |
 
@@ -89,8 +90,32 @@ Restart required: package files changed
 | `--feature NAME=true` | turn a switch of the mod on or off |
 | `--config KEY=VALUE` | a setting of the mod; `a.b=1` for a nested one |
 | `--allow FINGERPRINT`, `--allow no-scan` | accept a [scan result](#virus-scan-results), or that there is none |
+| `--allow unknown-build` | accept a mod that was not tested with your [client EXE](#untested-game-client) |
 
-All three can repeat. The mod's page lists its switches and settings.
+All can repeat. The mod's page lists its switches and settings.
+
+#### `add --dev`
+
+For authors: installs your own working copy, without a release. It needs
+[`hot_reload = true`](#settings-file).
+
+```sh
+mtpm add --dev ../hello-mod
+```
+
+```text
+you.hello-mod@0.1.0-dev DEV (unverified, from /home/you/hello-mod)
+Restart required: package files changed
+```
+
+The path is the folder with `creator-release.toml`, or a recipe file. `--build FOLDER` names
+the folder with the finished files, relative to the recipe; the default is `mod`.
+`--feature` and `--config` work, `--allow` does not. `mtpm install` packs the folder again;
+[`mtmod reload`](mtmod.md#reload) does it while the game runs.
+
+`add` with a GitHub address replaces the working copy, and `add --dev` replaces the release.
+Settings and data stay. All commands mark the mod as `DEV (unverified, from …)`, and
+[`--locked`](#lock-file-and---locked) refuses it. [The whole loop](hot-reload.md)
 
 ### `install`
 
@@ -169,7 +194,8 @@ MotorTown/Binaries/Win64/ue4ss/UE4SS.log is missing or older than the last insta
 modified mtmod/mods/rafal.production-export/Scripts/main.lua
 ```
 
-It ends with `No recorded drift` if nothing differs.
+It ends with `No recorded drift` if nothing differs. A [DEV mod](#add---dev) gets its own
+line.
 
 ### `uninstall` and `prune`
 
@@ -216,7 +242,7 @@ When `mtpm` writes to this file, it changes only the lines it must. Your comment
 | `target.type` | `"dedicated"` (default) or `"client"` |
 | `target.root` | the server or game folder; a relative path starts at the settings file |
 | `target.game_build` | your game build, such as `"0.7.21-B1194"`; lets `mtpm` say if a mod was tested with it |
-| `runtime.hot_reload` | `true` allows [`mtmod reload`](mtmod.md#reload) |
+| `runtime.hot_reload` | `true` allows [`mtmod reload`](mtmod.md#reload) and [`add --dev`](#add---dev) |
 | `install.strict_compatibility` | the same as `--strict` |
 | `install.restart_policy` | `"none"` hides the `Restart required` line |
 | `security.require_independent` | refuse a mod without a report from [your own lookup](#virus-scan-results) |
@@ -227,13 +253,14 @@ Per mod, in `[dependencies."<id>"]`:
 
 | Key | Meaning |
 | --- | --- |
-| `version` | required, exact |
+| `version` | required, exact; not with `dev` |
 | `source` | `"github:owner/repository"` |
 | `package_path` | which package of the release; `add` sets it |
 | `features`, `config` | your choices; the rest keeps the mod's defaults |
 | `keep_replaced` | see [Old copies of a mod](#old-copies-of-a-mod) |
 | `security` | the `security` keys, for this mod only |
 | `commit`, `asset` | pin a build of a commit, or a file name |
+| `dev`, `build` | a [working copy](#add---dev) instead of `version` and `source`; a relative path starts at the settings file |
 
 ## Versions
 
@@ -273,8 +300,11 @@ Installation is already current
 | a file was edited, or added to a mod's folder | refuses |
 | settings and lock disagree | refuses and lists the differences |
 | no lock file | refuses |
+| a [DEV mod](#add---dev) in the settings or the lock | refuses |
 | a secret has a new value | writes it, no network |
 | another `mtpm` program, or `--strict` changed | checks everything again over the network |
+
+For a DEV mod the lock holds only its name, in `dev = […]`.
 
 The download of locked releases does not use the GitHub API, so it needs no token and
 has no hourly limit. Commit snapshots are the exception. "No network" also means no
@@ -322,6 +352,30 @@ the newer result. Save the key with `mtpm auth vt`, or set `MOTORTOWN_VT_API_KEY
 
 `mtpm security findings` lists each finding, the author's comment and the fingerprint.
 It takes `--locked`.
+
+## Untested game client
+
+For the game client, `mtpm` compares the SHA-256 of the game's EXE with the list of the
+mod. `--strict` refuses a mod that does not list yours, for example after a game update:
+
+```text
+you.hello-mod@0.1.0: compatibility unknown: the mod was not tested with this client EXE, sha256 0b4c….
+  Look for a version of the mod that was tested with it
+Nothing was installed. To accept this anyway, run the same command again with --allow unknown-build
+```
+
+`--allow unknown-build` records your decision for exactly this package and this EXE:
+
+```toml
+[dependencies."<id>".security]
+allow_unknown_build = ["<SHA-256 of the package>:<SHA-256 of the EXE>"]
+```
+
+`install --locked --strict` then passes until the game or the mod changes. It covers every
+mod that one command installs. It accepts nothing else: not a mod that is known not to
+work, not a server's unknown `target.game_build`, and never a missing attestation.
+
+This ran only in tests, with stand-in releases and a stand-in EXE.
 
 ## UE4SS
 

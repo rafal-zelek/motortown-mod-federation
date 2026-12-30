@@ -50,7 +50,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	case "release":
 		return releaseCommand(ctx, args, out, stderr)
 	case "catalog":
-		return catalogCommand(args, out, stderr)
+		return catalogCommand(ctx, args, out, stderr)
 	case "reload":
 		return reloadCommand(ctx, args, out, stderr)
 	case "compatibility":

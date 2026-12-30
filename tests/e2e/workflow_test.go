@@ -51,6 +51,8 @@ func TestWorkflowChecksTheCatalog(t *testing.T) {
 	for _, release := range [][2]string{{"v1.4.0-rc.1", ""}, {"v1.4.0", ""}, {"", "1.4.0"}} {
 		if out, err := step(release[0], release[1]); err != nil {
 			t.Fatalf("%q: %v\n%s", release, err, out)
+		} else if strings.Contains(out, "::notice::"+release[0]+" is a pre-release") != strings.Contains(release[0], "-rc") {
+			t.Fatalf("%q: %s", release, out)
 		}
 	}
 	if out, err := step("v1.5.0", ""); err == nil || !strings.Contains(out, "mtmod catalog --tag v1.5.0") {

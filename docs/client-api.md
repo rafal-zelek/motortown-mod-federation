@@ -99,6 +99,9 @@ file must be exactly `client.UE4SSURL`.
 
 ## Limits
 
+- Only attested releases. A game folder with a [DEV mod](security-model.md#dev-mods) stays
+  `ManagedBy` its `mtpm` settings. If those are gone, or `Options.Dir` names a DEV mod,
+  `Status`, `Apply` and `Remove` fail.
 - A `Client` is safe for concurrent use. One change runs at a time, others get
   `busy`. Use one `Client` per `Dir`.
 - A release is at most 256 MB and is held in memory.

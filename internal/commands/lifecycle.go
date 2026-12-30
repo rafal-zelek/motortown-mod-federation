@@ -62,6 +62,11 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 	if err := initial.checkRoot(); err != nil {
 		return err
 	}
+	if locked {
+		if err := initial.refuseDev(lockedDev); err != nil {
+			return err
+		}
+	}
 	return s.mutate(ctx, path, true, func(p *profile, tx *install.Transaction, index ownership.Index) error {
 		state, err := loadState(p)
 		if err != nil {
@@ -70,6 +75,11 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		s.useRoot(p, !locked, locked)
 		if locked && p.oldLock != nil {
 			return p.oldLock
+		}
+		if locked {
+			if err := p.refuseDev(lockedDev); err != nil {
+				return err
+			}
 		}
 		if locked && edit == nil && p.lockBytes != nil {
 			if done, err := s.keepCurrent(p, tx, index, state); done || err != nil {
@@ -94,7 +104,7 @@ func (s Service) apply(ctx context.Context, path string, locked bool, edit editP
 		if s.Trust != nil && s.Trust.Warning() != "" {
 			s.printf("WARNING: %s\n", s.Trust.Warning())
 		}
-		updated, warnings, err := tx.Prepare(resolved.packages, removed(index, resolved.lock), index)
+		updated, warnings, err := tx.Prepare(resolved.packages, removed(index, resolved.packages), index)
 		for _, warning := range warnings {
 			s.printf("WARNING: %s\n", warning)
 		}
@@ -242,7 +252,7 @@ func loadIndex(p *profile) (ownership.Index, error) {
 	if !p.owns(index) {
 		return index, fmt.Errorf("target ownership belongs to profile %q: %w", index.ProjectPath, ErrOtherProfile)
 	}
-	return index, nil
+	return index, p.refuseInstalledDev(index)
 }
 
 func indexFile(path string, index ownership.Index) (install.MetadataFile, error) {
@@ -250,13 +260,11 @@ func indexFile(path string, index ownership.Index) (install.MetadataFile, error)
 	return install.MetadataFile{Path: path, Data: append(data, '\n')}, err
 }
 
-func removed(index ownership.Index, lock manifest.Lock) []string {
+// removed lists the installed packages that are not among the wanted ones.
+func removed(index ownership.Index, wanted []install.Package) []string {
 	kept := make(map[string]bool)
-	if lock.Runtime != nil {
-		kept[runtimePackageID] = true
-	}
-	for _, pkg := range lock.Packages {
-		kept[pkg.ID] = true
+	for _, pkg := range wanted {
+		kept[pkg.Archive.Manifest.ID] = true
 	}
 	result := make(map[string]bool)
 	for _, c := range index.Claims {
@@ -288,7 +296,12 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 			commit = source.Selector
 		}
 		id := release.Package.ID
-		if previous, exists := p.project.Dependencies[id]; exists {
+		previous, exists := p.project.Dependencies[id]
+		if exists && previous.Dev != "" {
+			// Back to a release. The settings of the working copy stay.
+			s.printf("%s: the release replaces %s\n", id, devMark(previous.Dev))
+			over = keepSettings(previous, over)
+		} else if exists {
 			if previous.Version != release.Package.Version {
 				release.Close()
 				return nil, fmt.Errorf("%s is already declared; use update --to for an exact version change", id)
@@ -299,6 +312,7 @@ func (s Service) Add(ctx context.Context, path string, source resolver.SourceSel
 		p.project.Dependencies[id] = manifest.Dependency{
 			Commit: commit, Version: release.Package.Version, Source: "github:" + resolver.RepositoryName(source.RepositoryURL),
 			PackagePath: release.Artifact.PackagePath, Features: over.Features, Config: over.Config,
+			KeepReplaced: previous.KeepReplaced, Security: previous.Security,
 		}
 		return release, nil
 	})
@@ -316,6 +330,9 @@ func (s Service) UpdateTo(ctx context.Context, path, id, version string) error {
 		dep, exists := p.project.Dependencies[id]
 		if !exists {
 			return nil, fmt.Errorf("%s is not a direct dependency", id)
+		}
+		if dep.Dev != "" {
+			return nil, fmt.Errorf("%s is %s; switch to a release with mtpm add <its GitHub address>@%s", id, devMark(dep.Dev), version)
 		}
 		dep.Version, dep.Asset, dep.Commit = version, "", ""
 		p.project.Dependencies[id] = dep
@@ -352,6 +369,10 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 	var notices []UpdateNotice
 	for _, id := range slices.Sorted(maps.Keys(p.project.Dependencies)) {
 		dep := p.project.Dependencies[id]
+		if dep.Dev != "" {
+			s.printf("%s %s: no release to compare\n", id, devMark(dep.Dev))
+			continue
+		}
 		repo := resolver.RepositoryName(dep.Source)
 		if repo == "" {
 			repo = resolver.RepositoryName(p.project.Source.Repository)
@@ -396,7 +417,7 @@ func (s Service) Remove(ctx context.Context, path, id string) error {
 
 func (s Service) Uninstall(ctx context.Context, path string) error {
 	return s.mutate(ctx, path, false, func(p *profile, tx *install.Transaction, index ownership.Index) error {
-		updated, warnings, err := tx.Prepare(nil, removed(index, manifest.Lock{}), index)
+		updated, warnings, err := tx.Prepare(nil, removed(index, nil), index)
 		for _, warning := range warnings {
 			s.printf("WARNING: %s\n", warning)
 		}
@@ -473,6 +494,11 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 	if locked && p.oldLock != nil {
 		return p.oldLock
 	}
+	if locked {
+		if err := p.refuseDev(lockedDev); err != nil {
+			return err
+		}
+	}
 	s.useRoot(&p, false, locked)
 	resolved, cleanup, err := s.resolve(ctx, &p, locked, nil, findingsOnly, false)
 	defer cleanup()
@@ -484,7 +510,7 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 		if err != nil {
 			return err
 		}
-		remove := removed(index, resolved.lock)
+		remove := removed(index, resolved.packages)
 		next, warnings, err := install.Preview(ctx, p.target, resolved.packages, remove, index)
 		if err != nil {
 			return err
@@ -496,6 +522,11 @@ func (s Service) Inspect(ctx context.Context, path string, locked, preview, find
 		clearMetadata(files)
 		for _, pkg := range resolved.lock.Packages {
 			s.printf("install %s@%s (%s)\n", pkg.ID, pkg.Version, pkg.Asset)
+		}
+		for _, pkg := range resolved.packages {
+			if pkg.Dev != "" {
+				s.printf("install %s@%s %s\n", pkg.Archive.Manifest.ID, pkg.Archive.Manifest.Version, devMark(pkg.Dev))
+			}
 		}
 		for _, id := range remove {
 			s.printf("remove %s\n", id)
@@ -515,6 +546,9 @@ func (s Service) Doctor(path string) error {
 	index, err := loadIndex(&p)
 	if err != nil {
 		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(index.Dev)) {
+		s.printf("%s %s\n", id, devMark(index.Dev[id]))
 	}
 	drift, err := ownership.Drift(p.target.Root, index)
 	if err != nil {

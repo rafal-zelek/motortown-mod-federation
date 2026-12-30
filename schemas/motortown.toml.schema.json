@@ -110,6 +110,13 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           }
+        },
+        "allow_unknown_build": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}:[a-f0-9]{64}$"
+          }
         }
       }
     },
@@ -124,6 +131,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "dev": {
+            "type": "string",
+            "minLength": 1
+          },
+          "build": {
+            "type": "string",
+            "minLength": 1
           },
           "commit": {
             "type": "string",
@@ -173,12 +188,28 @@
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$"
                 }
+              },
+              "allow_unknown_build": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}:[a-f0-9]{64}$"
+                }
               }
             }
           }
         },
-        "required": [
-          "version"
+        "anyOf": [
+          {
+            "required": [
+              "version"
+            ]
+          },
+          {
+            "required": [
+              "dev"
+            ]
+          }
         ]
       },
       "propertyNames": {

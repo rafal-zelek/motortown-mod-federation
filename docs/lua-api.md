@@ -556,16 +556,15 @@ end)
 
 The first three lines are before a reload, the fourth after it.
 
-To reload while you work, set this in `motortown.toml`, run `mtpm install` and restart
-the game or server once:
+To reload while you work, set this in `motortown.toml`, install your folder with
+`mtpm add --dev PATH` and restart the game or server once:
 
 ```toml
 [runtime]
 hot_reload = true
 ```
 
-Then copy your changed files to `mtmod/mods/<mod-id>/` and run `mtmod reload <mod-id>`.
-If the new code fails, the old code keeps running. [The whole loop](hot-reload.md)
+Then run `mtmod reload <mod-id>` after every change. It brings your changed files along. If the new code fails, the old code keeps running. [The whole loop](hot-reload.md)
 
 ## Functions that raise
 

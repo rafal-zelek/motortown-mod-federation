@@ -97,3 +97,27 @@ func TestAllowNeedsCommandThatRecordsIt(t *testing.T) {
 		}
 	}
 }
+
+func TestAddDevArguments(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "motortown.toml")
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"init", "--target", "dedicated", "--file", path}, os.Stdin, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	for want, args := range map[string][]string{
+		"not both":              {"--dev", root, "you/mod@latest"},
+		"--build goes with":     {"--build", "out", "you/mod@latest"},
+		"a DEV mod has none":    {"--dev", root, "--allow", "no-scan"},
+		"hot_reload = true":     {"--dev", root},
+		"requires one argument": {},
+	} {
+		err := run(context.Background(), append([]string{"add", "--file", path}, args...), os.Stdin, &out, &out)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: got %v, want %s", args, err, want)
+		}
+	}
+}

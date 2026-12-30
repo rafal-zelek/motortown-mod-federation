@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/commands"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/termtext"
 	hostruntime "github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
@@ -48,6 +50,15 @@ func reloadCommand(ctx context.Context, args []string, out, stderr io.Writer) er
 		return fmt.Errorf("another reload is pending: %w", err)
 	}
 	defer unlock()
+
+	// A mod that mtpm installed from a working copy gets its files first.
+	synced, err := commands.Service{}.SyncDev(ctx, *root, id)
+	if err != nil {
+		return err
+	}
+	if synced.Path != "" {
+		fmt.Fprintln(out, termtext.Line(id+" "+synced.String()))
+	}
 
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
