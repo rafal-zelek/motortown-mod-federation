@@ -15,6 +15,15 @@ hello-mod/
 └── .github/workflows/release.yml   publishes from GitHub Actions
 ```
 
+Try it in a game or server folder that has
+[hot reload](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/hot-reload.md)
+on:
+
+```sh
+mtpm add --dev ../hello-mod      # once, then start the game or server
+mtmod reload you.hello-mod       # after every edit
+```
+
 Pack it, in a Git repository with a commit:
 
 ```sh
@@ -22,8 +31,5 @@ mtmod bundle ./mod --output dist
 ```
 
 Without a VirusTotal key this prints `vt_status=skipped_no_credentials` and the path of
-`dist/release-manifest.json`. `mtpm` does not install a bundle that you pack yourself:
-only the release workflow attests one.
-
-To edit it while the game runs, see
-[Hot reload](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/hot-reload.md).
+`dist/release-manifest.json`. `mtpm` does not install this bundle: only the
+release workflow attests one.
