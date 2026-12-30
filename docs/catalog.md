@@ -1,10 +1,13 @@
 # Mod catalog
 
+After this page your client mods have names, texts and screenshots that a launcher can
+show.
+
 `mtmod-catalog.json` in the root of your repository, on its default branch, tells
 a player's launcher what to show for your mods: names, descriptions and
 screenshots. It is optional, only mods with target `client` need it, and
-`mtpm` does not read it. Launchers read it through the [client API](client-api.md) and are not part of this
-repository. The exact format is the
+`mtpm` does not read it. Launchers read it through the [client API](client-api.md) and
+are not part of this repository. The exact format is the
 [JSON Schema](../schemas/mtmod-catalog.schema.json).
 
 ## A minimal catalog
@@ -55,7 +58,7 @@ mtmod catalog
 
 ```text
 you.dash-dimmer: release 1.0.0 (v1.0.0) -> 1.1.0 (v1.1.0)
-Updated /home/you/dash-dimmer/mtmod-catalog.json
+Updated …/dash-dimmer/mtmod-catalog.json
 ```
 
 It writes `release` and `testedBuilds` from the recipe and moves the release
@@ -102,7 +105,7 @@ anything into it, and GitHub attests none of it.
 
 - **Decided by the attested release:** which mod and version gets installed, who
   built it, file hashes, the VirusTotal result and the game builds that count
-  during installation. See [Trust](trust.md).
+  during installation. See the [security model](security-model.md).
 - **The author's word:** every name, text, image, list of changes and tested
   build in the catalog. `version` and `tag` are only a hint that there is
   something to get.
