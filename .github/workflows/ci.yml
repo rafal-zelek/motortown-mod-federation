@@ -27,6 +27,24 @@ jobs:
       - run: go test ./...
       - run: go vet ./...
 
+  ue4ss:
+    name: Pinned UE4SS archive
+    # These tests skip without the archive. One checks that UE4SS.dll still exports
+    # what native/mtmod.hpp looks up.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+      - run: |
+          set -euo pipefail
+          url=$(sed -n 's/.*SourceURL *= "\(.*\)"/\1/p' internal/runtimevendor/vendor.go)
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/ue4ss.zip" "$url"
+          MTMOD_UE4SS_TEST_ARCHIVE="$RUNNER_TEMP/ue4ss.zip" go test ./internal/runtimevendor
+
   race:
     name: Race detector
     runs-on: ubuntu-latest

@@ -120,6 +120,7 @@ Copy the [example mod](examples/hello-mod/README.md) and follow
 | [Security model](docs/security-model.md) | [Release workflow](docs/github-actions.md) |
 | [Install by hand](docs/install-by-hand.md) | [mtmod](docs/mtmod.md) |
 | | [Mod catalog](docs/catalog.md) |
+| | [Develop with hot reload](docs/hot-reload.md) |
 
 For work on Federation itself: [the Lua host](runtime/README.md). For launchers: the Go
 [client API](docs/client-api.md).
