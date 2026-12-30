@@ -24,3 +24,6 @@ mtmod bundle ./mod --output dist
 Without a VirusTotal key this prints `vt_status=skipped_no_credentials` and the path of
 `dist/release-manifest.json`. `mtpm` does not install a bundle that you pack yourself:
 only the release workflow attests one.
+
+To edit it while the game runs, see
+[Hot reload](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/hot-reload.md).

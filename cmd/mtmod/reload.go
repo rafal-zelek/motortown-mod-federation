@@ -39,7 +39,7 @@ func reloadCommand(ctx context.Context, args []string, out, stderr io.Writer) er
 	// This module is installed only with hot_reload; never enable a watcher here.
 	dev := filepath.Join(*root, "MotorTown", "Binaries", "Win64", "ue4ss", "Mods", "MTModHost", "Scripts", "dev.lua")
 	if _, err := os.Stat(dev); err != nil {
-		return errors.New("reload requires [runtime] hot_reload = true in the server profile; run mtpm install and restart the server")
+		return errors.New("reload requires [runtime] hot_reload = true in motortown.toml; run mtpm install and restart the game or server")
 	}
 	directory := filepath.Join(*root, "mtmod", "control")
 	if err := os.MkdirAll(directory, 0700); err != nil {

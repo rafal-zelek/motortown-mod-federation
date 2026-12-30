@@ -111,7 +111,7 @@ These need a running game and were not reproduced for this page. Start with
 
 | Message | What to do |
 | --- | --- |
-| `reload requires [runtime] hot_reload = true …` | run it in the server folder; or turn hot reload on, run `mtpm install`, restart |
+| `reload requires [runtime] hot_reload = true …` | run it in the game or server folder; or turn hot reload on, run `mtpm install`, restart |
 | `reload acknowledgement unavailable; …` | the server did not answer: is it running? Try `--timeout 30s` |
 | `runtime refused reload: …` | the new code failed, the old code still runs. The rest is the error |
 | `… exact mod id is not active` | wrong id, or the mod did not start. See `mtmod/runtime-index.json` |

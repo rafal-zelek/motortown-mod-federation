@@ -2,12 +2,13 @@
 
 The smallest mod with a DLL: Lua loads it, and every minute `UE4SS.log` gets
 `[hello-native] Hello, Motor Town, from C++`. Not run in the game, on Windows or under
-Wine. Start with [Hello Mod](../hello-mod/README.md) if Lua is enough for you.
+Wine; only in an emulator, with the Lua code of the real `UE4SS.dll`. Start with [Hello Mod](../hello-mod/README.md) if Lua is enough for you.
 
 ```text
 hello-native/
 ├── creator-release.toml            name, version, settings and the DLL's path
 ├── src/hello.cpp                   the DLL's source
+├── src/mtmod.hpp                   exchanges values with Lua, a copy of native/mtmod.hpp
 ├── build.py                        builds mod/native/hello.dll
 ├── mod/                            installed on the server
 │   ├── Scripts/main.lua            loads and calls the DLL
@@ -33,15 +34,32 @@ runs `build.py` itself; publish as in
 
 ## How Lua and the DLL talk
 
-UE4SS keeps Lua inside `UE4SS.dll` and exports none of its functions, so a DLL cannot
-take arguments from Lua or return values to it. `main.lua` writes the name to
-`name.txt` in the mod's data folder, calls `hello_greet`, and reads `greeting.txt`.
-The call runs on the game thread: keep it short. A crash in a DLL takes the server
-down.
+Lua calls the DLL like any other function:
 
-The DLL finds the data folder from its own path, so do not add
-[`[native_reload]`](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/recipe.md#native_reload):
-it loads a copy from another folder. A changed DLL needs a server restart.
+```lua
+local text, reason = greet(config.name)
+```
+
+```cpp
+MTMOD_FUNCTION(hello_greet) {
+    mtmod::Text name = lua.text(1);
+    if (lua.failed()) return; // Lua gets nil and the reason
+    …
+    lua.push(mtmod::Text(greeting, size));
+}
+```
+
+`src/mtmod.hpp` does the exchange. The original is
+[`native/mtmod.hpp`](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/native/mtmod.hpp);
+replace your copy when it changes. A DLL can take arguments, return up to 8 values and
+call a Lua function that it got as an argument. The
+[rules](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/lua-api.md#packageloadlibpath-symbol)
+are in the Lua API page.
+
+The call runs on the game thread: keep it short. A crash in a DLL takes the server
+down. A changed DLL needs a server restart, or
+[`[native_reload]`](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/recipe.md#native_reload),
+which this example does not use.
 
 ## Server or client
 
