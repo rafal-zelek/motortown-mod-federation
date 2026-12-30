@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rafal-zelek/motortown-mod-federation/internal/attest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/attest/attesttest"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/catalog"
 )
@@ -225,6 +226,25 @@ func TestReleaseInfo(t *testing.T) {
 	wantKind(t, err, KindOffline)
 	_, err = w.ReleaseInfo(t.Context(), repo, "../v1", modID)
 	wantKind(t, err, KindInvalid)
+}
+
+// Keys that cannot be refreshed say nothing about the release.
+func TestUnreachableSigstore(t *testing.T) {
+	w := newWorld(t)
+	w.publish(repo, "v1.0.0", mod(modID, "1.0.0"))
+	unknown, dead := attesttest.New(t, "other"), attesttest.NewTUF(t)
+	dead.Down = true
+	w.trust.verifier = attest.NewVerifier(attest.Roots{Source: &attest.Source{
+		Mirror: dead.URL, TUFRoot: dead.FirstRoot, Embedded: unknown.TrustedRoot(), Version: 1,
+	}})
+	_, err := w.apply(change(modID, "1.0.0"), Decisions{})
+	failure := wantKind(t, err, KindOffline)
+	if failure.Step != StepVerify || failure.Host != "tuf-repo-cdn.sigstore.dev" {
+		t.Fatalf("%+v", failure)
+	}
+	if _, _, kept := w.releases.load(releaseURL(repo, "v1.0.0")); !kept {
+		t.Fatal("deleted a good download")
+	}
 }
 
 func TestCacheLimitAndDamage(t *testing.T) {

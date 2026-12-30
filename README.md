@@ -36,6 +36,7 @@ For mod authors:
 - [Lua API](docs/lua-api.md): what the host gives your mod
 - [GitHub Actions](docs/github-actions.md): the release workflow
 - [Mod catalog](docs/catalog.md): what a launcher shows about your client mods
+- [Client API](docs/client-api.md): the Go package for launchers
 - [mtmod](docs/mtmod.md): commands, versions
 
 For both:

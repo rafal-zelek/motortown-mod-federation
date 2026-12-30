@@ -3,7 +3,7 @@
 `mtmod-catalog.json` in the root of your repository, on its default branch, tells
 a player's launcher what to show for your mods: names, descriptions and
 screenshots. It is optional, only mods with target `client` need it, and
-`mtpm` does not read it. The launcher that reads it is not part of this
+`mtpm` does not read it. Launchers read it through the [client API](client-api.md) and are not part of this
 repository. The exact format is the
 [JSON Schema](../schemas/mtmod-catalog.schema.json).
 
