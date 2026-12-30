@@ -105,6 +105,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		}
 	}
 	var candidates []candidate
+	var listed []release
 	const pageSize = 100
 	for page := 1; ; page++ {
 		var releases []release
@@ -112,6 +113,7 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		if err != nil {
 			return nil, err
 		}
+		listed = append(listed, releases...)
 		for _, release := range releases {
 			if !release.published() || (!exact && release.Prerelease) {
 				continue
@@ -145,6 +147,13 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return preferred(candidates[i].root, candidates[j].root)
 	})
 	if len(candidates) == 0 {
+		if source.Selector == resolver.Latest {
+			newest := c.newestPrerelease(ctx, session, source, listed)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, &NoFinalReleaseError{Selector: source.Selector, Newest: newest}
+		}
 		return nil, fmt.Errorf("no release matches %q: %w", source.Selector, resolver.ErrPackageNotFound)
 	}
 	if exact {
@@ -156,6 +165,46 @@ func (c *Client) Resolve(ctx context.Context, source resolver.SourceSelector, ta
 		return fetchCompatible(ctx, session, candidates, target)
 	}
 	return candidates[0].fetch(ctx, session)
+}
+
+// NoFinalReleaseError says that the latest selector found prereleases only, or
+// nothing at all, for the package.
+type NoFinalReleaseError struct {
+	Selector string
+	// Newest is the newest attested prerelease of the package, or empty.
+	Newest string
+}
+
+func (e *NoFinalReleaseError) Error() string {
+	return fmt.Sprintf("no release matches %q: %v", e.Selector, resolver.ErrPackageNotFound)
+}
+
+func (e *NoFinalReleaseError) Unwrap() error { return resolver.ErrPackageNotFound }
+
+// newestPrerelease only informs the operator, so a release that cannot be read
+// is left out.
+func (c *Client) newestPrerelease(ctx context.Context, session session, source resolver.SourceSelector, releases []release) string {
+	source.Selector = ""
+	var newest *semver.Version
+	for _, release := range releases {
+		if !release.published() {
+			continue
+		}
+		items, err := c.readCandidates(ctx, session, source, release)
+		if err != nil {
+			continue
+		}
+		for _, item := range items {
+			version, err := semver.StrictNewVersion(item.artifact.Version)
+			if item.selectionError == nil && err == nil && version.Prerelease() != "" && (newest == nil || version.GreaterThan(newest)) {
+				newest = version
+			}
+		}
+	}
+	if newest == nil {
+		return ""
+	}
+	return newest.Original()
 }
 
 // ResolveTag fetches the literal pinned release and exact package version.
