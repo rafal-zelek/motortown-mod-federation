@@ -34,6 +34,9 @@ var ownProxies = map[string][]byte{"version.dll": runtime.ServerProxy}
 
 const officialProxy = "dwmapi.dll"
 
+// ArchiveSize is the exact size of the pinned archive.
+const ArchiveSize = archiveSize
+
 type pinnedFile struct {
 	name, hash string
 	size       int64
@@ -59,17 +62,11 @@ var signatures embed.FS
 // decides the loader. The installer owns shared INI and mod registration entries
 // separately.
 func Files(ctx context.Context, target, targetRoot, localZIP string) (map[string][]byte, error) {
-	program, err := gameexe.For(target)
+	program, pinned, err := filesOf(target)
 	if err != nil {
 		return nil, err
 	}
-	pinned := pinnedFiles
 	proxy, own := ownProxies[program.Loader]
-	if own {
-		pinned = slices.DeleteFunc(slices.Clone(pinned), func(file pinnedFile) bool { return file.name == officialProxy })
-	} else if program.Loader != officialProxy {
-		return nil, fmt.Errorf("no loader %s for target %q", program.Loader, target)
-	}
 	existing, err := installedFiles(targetRoot, pinned)
 	if err != nil {
 		return nil, err
@@ -107,6 +104,38 @@ func Files(ctx context.Context, target, targetRoot, localZIP string) (map[string
 		existing[path.Join(Win64Path, "ue4ss/UE4SS_Signatures", entry.Name())] = data
 	}
 	return existing, nil
+}
+
+// filesOf returns the program of a target and the archive files it needs.
+func filesOf(target string) (gameexe.Program, []pinnedFile, error) {
+	program, err := gameexe.For(target)
+	if err != nil {
+		return program, nil, err
+	}
+	if _, own := ownProxies[program.Loader]; own {
+		return program, slices.DeleteFunc(slices.Clone(pinnedFiles), func(file pinnedFile) bool { return file.name == officialProxy }), nil
+	}
+	if program.Loader != officialProxy {
+		return program, nil, fmt.Errorf("no loader %s for target %q", program.Loader, target)
+	}
+	return program, pinnedFiles, nil
+}
+
+// Installed reports whether the target already holds every pinned file, so that
+// Files needs no archive.
+func Installed(target, targetRoot string) bool {
+	_, pinned, err := filesOf(target)
+	if err != nil {
+		return false
+	}
+	existing, err := installedFiles(targetRoot, pinned)
+	return err == nil && len(existing) == len(pinned)
+}
+
+// CheckArchive refuses a local file that is not the pinned UE4SS archive.
+func CheckArchive(filename string) error {
+	_, err := readLocalArchive(filename)
+	return err
 }
 
 func installedFiles(targetRoot string, pinnedFiles []pinnedFile) (map[string][]byte, error) {

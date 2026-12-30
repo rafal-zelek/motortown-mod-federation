@@ -151,6 +151,13 @@
           "compatibility_reason": {
             "type": "string"
           },
+          "runtime_mod": {
+            "type": "boolean"
+          },
+          "client_exe_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "compatibility_contract_sha256": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"

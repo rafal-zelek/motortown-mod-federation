@@ -419,6 +419,14 @@ func ValidateExactVersion(raw string) error {
 	return nil
 }
 
+// ValidatePackageID checks the form of a package ID.
+func ValidatePackageID(id string) error {
+	if !packageID.MatchString(id) {
+		return fmt.Errorf("invalid package ID %q", id)
+	}
+	return nil
+}
+
 // ValidateRelativePath accepts a relative path portable across target filesystems.
 func ValidateRelativePath(name string) error {
 	if !utf8.ValidString(name) || !norm.NFC.IsNormalString(name) || name == "." ||
