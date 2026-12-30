@@ -11,6 +11,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/archive"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	hostruntime "github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
 
 const creatorRecipeSchema = "motortown/creator/v1"
@@ -362,6 +363,9 @@ func (r creatorRecipe) packageManifest(pkg recipePackage, version, root string, 
 	m.Engine.LoaderVersion = fallback(m.Engine.LoaderVersion, r.Defaults.Engine.LoaderVersion)
 	if m.Engine.Platforms == nil {
 		m.Engine.Platforms = r.Defaults.Engine.Platforms
+	}
+	if m.NeverStarts() {
+		return m, fmt.Errorf("%s %s", m.ID, hostruntime.MissingRequirement())
 	}
 	if m.Dependencies == nil {
 		m.Dependencies = make(map[string]string)

@@ -166,6 +166,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			if err := pkg.CheckTarget(effectiveTarget); err != nil && !findingsOnly {
 				return fmt.Errorf("%s@%s: %w; nothing was installed", pkg.ID, pkg.Version, err)
 			}
+			if pkg.NeverStarts() {
+				s.printf("WARNING: %s@%s will be installed but never started: it declares no mod_loader. Its author must add mod_loader = %q under [compatibility] and publish again\n", pkg.ID, pkg.Version, runtime.Requirement())
+			}
 			rating := compatibility.Evaluate(pkg, effectiveTarget)
 			s.printf("%s@%s compatibility %s: %s\n", pkg.ID, pkg.Version, rating.Status, rating.Reason)
 			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {

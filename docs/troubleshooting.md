@@ -21,7 +21,8 @@ A failed `mtpm` command leaves the installed mods as they were.
 | `GitHub release resource not found; …` | wrong address, or a private repository |
 | `release has multiple matching packages; …` | add the package path: `…/owner/repository/path@latest` |
 | `… the hourly GitHub request limit for … is used up` | wait until the time in the message, or set a [token](mtpm.md#github-token) |
-| `GitHub HTTP status 401: access denied; …` | the token is wrong or expired. Replace it, or unset it: public mods need none |
+| `GitHub HTTP status 401: the token … is invalid or expired. …` | replace the [token](mtpm.md#github-token), or remove it: unset `MOTORTOWN_GITHUB_TOKEN` or run `mtpm auth github logout`. Public mods need none |
+| `GitHub HTTP status 403: access denied; …` | the token may not read this repository. Use another one, or none |
 
 ## Attestation and scan
 

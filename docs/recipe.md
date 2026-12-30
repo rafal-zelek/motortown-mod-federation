@@ -76,8 +76,8 @@ needs `mtmod` and `mtpm` v0.0.1-rc.8 or later.
 | `game_builds` | game builds you tested |
 | `client_exes` | SHA-256 of each tested `MotorTown-Win64-Shipping.exe`; client mods only |
 
-**Always set `mod_loader`.** Without it the mod is installed but never started, and
-nothing warns you.
+**Always set `mod_loader`.** A mod without it would be installed but never started, so
+`mtmod validate` and `mtmod bundle` refuse it.
 
 `game_builds` and `client_exes` only inform the operator, unless they run `mtpm` with
 `--strict`. For `client_exes`, get the value in PowerShell (not run for this page):

@@ -137,11 +137,11 @@ It takes `--allow`. It can also go back to an older version, as long as that rel
 still on GitHub.
 
 `mtpm update --check`, or `mtpm outdated`, prints a line `ID current -> newest` for each
-mod with a newer final release. Test releases do not count, and a mod without any final
-release stops the check:
+mod with a newer final release. Test releases do not count. A mod without any final
+release gets its own line, and the other mods are still checked:
 
 ```text
-rafal.production-export: no release matches "latest": package absent from release
+rafal.production-export 1.0.0-rc.5: no newer final release
 ```
 
 ### `remove`
