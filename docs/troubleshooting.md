@@ -45,7 +45,8 @@ A failed `mtpm` command leaves the installed mods as they were.
 | `open motortown.toml: file exists` | skip `init` |
 | `… is already declared; use update --to …` | the mod is installed; change its version with `update` |
 | `unknown feature "…" in …`, `validate config for …` | the mod has no such switch or setting, or the value is not allowed |
-| `…: compatibility unknown: …` | a note. It stops you only with `--strict`; set `target.game_build`, or drop `--strict` |
+| `… compatibility unknown: target game build is unavailable` | a note. It stops you only with `--strict`: set `target.game_build`, or drop `--strict` |
+| `… compatibility unknown: the mod was not tested with this client EXE, …` | a note. It stops you only with `--strict`: look for a newer version of the mod, or accept this one with [`--allow unknown-build`](mtpm.md#untested-game-client). `target.game_build` does not help if the mod lists client EXEs |
 | `profile and lock disagree, …` | you edited `motortown.toml`: run `mtpm install` without `--locked` |
 | `install --locked requires an existing lockfile` | run `mtpm install` |
 | `written by an older mtpm, …` | run `mtpm install` once and keep the new lock file |

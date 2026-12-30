@@ -9,6 +9,7 @@ file and scan results. For a first install, see the
 - [Versions](#versions)
 - [Lock file and `--locked`](#lock-file-and---locked)
 - [Virus scan results](#virus-scan-results)
+- [Untested game client](#untested-game-client)
 - [UE4SS](#ue4ss)
 - [Old copies of a mod](#old-copies-of-a-mod)
 - [Mod data](#mod-data)
@@ -54,7 +55,7 @@ Options of all commands except `auth`:
 | --- | --- |
 | `--file PATH` | settings file, default `motortown.toml` |
 | `--lockfile PATH` | default: the settings file's name with `.lock` |
-| `--strict` | refuse a mod that was not tested with your game build |
+| `--strict` | refuse a mod that was not tested with your game build or [client EXE](#untested-game-client) |
 | `--trusted-root PATH` | use this [Sigstore root](security-model.md#sigstore-keys) |
 | `--vt-key-stdin` | read a VirusTotal key from standard input |
 
@@ -89,8 +90,9 @@ Restart required: package files changed
 | `--feature NAME=true` | turn a switch of the mod on or off |
 | `--config KEY=VALUE` | a setting of the mod; `a.b=1` for a nested one |
 | `--allow FINGERPRINT`, `--allow no-scan` | accept a [scan result](#virus-scan-results), or that there is none |
+| `--allow unknown-build` | accept a mod that was not tested with your [client EXE](#untested-game-client) |
 
-All three can repeat. The mod's page lists its switches and settings.
+All can repeat. The mod's page lists its switches and settings.
 
 #### `add --dev`
 
@@ -350,6 +352,30 @@ the newer result. Save the key with `mtpm auth vt`, or set `MOTORTOWN_VT_API_KEY
 
 `mtpm security findings` lists each finding, the author's comment and the fingerprint.
 It takes `--locked`.
+
+## Untested game client
+
+For the game client, `mtpm` compares the SHA-256 of the game's EXE with the list of the
+mod. `--strict` refuses a mod that does not list yours, for example after a game update:
+
+```text
+you.hello-mod@0.1.0: compatibility unknown: the mod was not tested with this client EXE, sha256 0b4c….
+  Look for a version of the mod that was tested with it
+Nothing was installed. To accept this anyway, run the same command again with --allow unknown-build
+```
+
+`--allow unknown-build` records your decision for exactly this package and this EXE:
+
+```toml
+[dependencies."<id>".security]
+allow_unknown_build = ["<SHA-256 of the package>:<SHA-256 of the EXE>"]
+```
+
+`install --locked --strict` then passes until the game or the mod changes. It covers every
+mod that one command installs. It accepts nothing else: not a mod that is known not to
+work, not a server's unknown `target.game_build`, and never a missing attestation.
+
+This ran only in tests, with stand-in releases and a stand-in EXE.
 
 ## UE4SS
 
