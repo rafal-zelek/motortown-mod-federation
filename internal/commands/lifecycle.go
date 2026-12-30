@@ -239,8 +239,8 @@ func loadIndex(p *profile) (ownership.Index, error) {
 	if err != nil {
 		return index, err
 	}
-	if index.ProjectPath != "" && index.ProjectPath != p.projectPath {
-		return index, fmt.Errorf("target ownership belongs to profile %q", index.ProjectPath)
+	if !p.owns(index) {
+		return index, fmt.Errorf("target ownership belongs to profile %q: %w", index.ProjectPath, ErrOtherProfile)
 	}
 	return index, nil
 }
