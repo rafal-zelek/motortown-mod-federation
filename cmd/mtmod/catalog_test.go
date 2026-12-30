@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +74,51 @@ func TestCatalogFixture(t *testing.T) {
 	}
 }
 
+func TestCatalogOnline(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata/catalog-repo")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	status := http.StatusNotFound
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		if status == http.StatusFound {
+			// The storage host must not be asked.
+			w.Header().Set("Location", "http://storage.invalid/file")
+		}
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	before := githubAddress
+	defer func() { githubAddress = before }()
+	githubAddress = server.URL
+	online := func() (string, error) {
+		return mtmod(t, "catalog", "--check", "--online", "--owner", "example-garage", "--tag", "v1.4.0-rc.1")
+	}
+	out, err := online()
+	if err == nil || !strings.Contains(err.Error(), "/example-garage/motortown-mods/releases/download/v1.4.0/"+catalog.AssetName) {
+		t.Fatalf("a missing release passed: %v", err)
+	}
+	contains(t, out, "Note: v1.4.0-rc.1")
+	if len(asked) != 1 || !strings.HasPrefix(asked[0], "HEAD ") {
+		t.Fatalf("requests %v", asked)
+	}
+	status = http.StatusFound
+	if out, err = online(); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "All release files that it names are on GitHub")
+	status = http.StatusTooManyRequests
+	if _, err = online(); err == nil || !strings.Contains(err.Error(), "429") {
+		t.Fatalf("an unclear answer passed: %v", err)
+	}
+	if _, err := mtmod(t, "catalog", "--online"); err == nil {
+		t.Fatal("--online without --check was accepted")
+	}
+}
+
 func TestCatalogCommand(t *testing.T) {
 	t.Chdir(t.TempDir())
 	recipe := func(version string) string {
@@ -99,7 +146,10 @@ func TestCatalogCommand(t *testing.T) {
 	written = strings.Replace(written, `"name": "Acme",`, "\"name\": \"Acme\",\n  \"homepage\": \"https://github.com/Acme/mods\",", 1)
 	writeTree(t, ".", map[string]string{catalog.FileName: written})
 	contains(t, must(t, "catalog", "--check"), "is valid and matches the recipe")
-	contains(t, must(t, "catalog", "--check", "--tag", "v1.0.0-rc.3"), "matches")
+	contains(t, must(t, "catalog", "--check", "--tag", "v1.0.0-rc.3"), "matches", "Note: v1.0.0-rc.3 is a pre-release", "It points at v1.0.0:")
+	if out := must(t, "catalog", "--check", "--tag", "v1.0.0"); strings.Contains(out, "Note") {
+		t.Fatalf("a final tag gets a note: %s", out)
+	}
 
 	writeTree(t, ".", map[string]string{"creator-release.toml": recipe("1.1.0"), "dimmer/mtmod.toml": recipe("1.1.0")})
 	for args, fix := range map[string]string{

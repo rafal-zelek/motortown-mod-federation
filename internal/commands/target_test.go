@@ -174,6 +174,53 @@ func TestUntestedClientEXE(t *testing.T) {
 	}
 }
 
+func TestAcceptedUntestedClientEXE(t *testing.T) {
+	svc, project, root := targetFixture(t, "client", []string{"client"}, []string{strings.Repeat("a", 64)})
+	exetest.WriteClient(t, root, nil, "dwmapi.dll")
+	svc.Strict = true
+	wantError(t, addRuntimeFixture(t, svc, project), "not tested with this client EXE", "Nothing was installed", "--allow unknown-build")
+	if exists(t, root, clientProxyPath) {
+		t.Fatal("a refused install changed the game folder")
+	}
+	var out bytes.Buffer
+	svc.Output, svc.Allow = &out, []string{UnknownBuild, NoScan}
+	check(t, addRuntimeFixture(t, svc, project))
+	pin := lockOf(t, project).Packages[0]
+	policy := readPolicy(t, project)
+	if want := pin.SHA256 + ":" + clientHash(t, root); len(policy.AllowUnknownBuild) != 1 || policy.AllowUnknownBuild[0] != want {
+		t.Fatalf("recorded %v, want %s", policy.AllowUnknownBuild, want)
+	}
+	if !strings.Contains(out.String(), "Accepted in "+filepath.Base(project)) {
+		t.Fatalf("output %s", out.String())
+	}
+	svc.Allow = nil
+	check(t, svc.Install(t.Context(), project, false))
+	check(t, svc.Install(t.Context(), project, true))
+	check(t, svc.Inspect(t.Context(), project, true, false, false))
+	// The decision is for this version and this EXE.
+	svc.Allow = []string{NoScan}
+	wantError(t, svc.UpdateTo(t.Context(), project, fixtureID, "1.1.0"), fixtureID+"@1.1.0", "--allow unknown-build")
+	exetest.WriteClient(t, root, []byte("game update"), "dwmapi.dll")
+	wantError(t, svc.Install(t.Context(), project, true), "not tested with this client EXE", "run mtpm install --allow unknown-build")
+	wantError(t, svc.Install(t.Context(), project, false), "--allow unknown-build")
+}
+
+// The waiver is only about the client EXE.
+func TestUnknownBuildWaivesNothingElse(t *testing.T) {
+	svc, project, root := targetFixture(t, "", nil, nil)
+	exetest.WriteServer(t, root, nil, "VERSION.dll")
+	svc.Strict, svc.Allow = true, []string{UnknownBuild, NoScan}
+	wantError(t, addRuntimeFixture(t, svc, project), "target game build is unavailable", "Set target.game_build")
+	svc, registry, project := newFixture(t)
+	registry.mu.Lock()
+	registry.assets[2] = append([]byte("x"), registry.assets[2]...)
+	registry.mu.Unlock()
+	svc.Allow = []string{UnknownBuild, NoScan}
+	if err := addRuntimeFixture(t, svc, project); err == nil || strings.Contains(err.Error(), "--allow") {
+		t.Fatalf("broken attestation: %v", err)
+	}
+}
+
 func TestClientThatCannotLoadUE4SSChangesNothing(t *testing.T) {
 	svc, project, root := targetFixture(t, "client", []string{"client"}, nil)
 	exetest.WriteClient(t, root, nil, "VERSION.dll")

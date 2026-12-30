@@ -47,10 +47,18 @@ type SecurityPolicy struct {
 	AcknowledgeFindings []string `toml:"acknowledge_findings,omitempty"`
 	// AllowUnscanned lists the SHA-256 of packages accepted without a scan.
 	AllowUnscanned []string `toml:"allow_unscanned,omitempty"`
+	// AllowUnknownBuild lists packages accepted for a client EXE that they were
+	// not tested with, as "<package SHA-256>:<EXE SHA-256>".
+	AllowUnknownBuild []string `toml:"allow_unknown_build,omitempty"`
 }
 type Dependency struct {
+	// Dev is an author's working copy, instead of a release: the folder of its
+	// recipe, or the recipe. Build is the folder with the finished files, next to
+	// the recipe. Nothing attests such a mod.
+	Dev         string          `toml:"dev,omitempty"`
+	Build       string          `toml:"build,omitempty"`
 	Commit      string          `toml:"commit,omitempty"`
-	Version     string          `toml:"version"`
+	Version     string          `toml:"version,omitempty"`
 	Asset       string          `toml:"asset,omitempty"`
 	Source      string          `toml:"source,omitempty"`
 	PackagePath string          `toml:"package_path,omitempty"`
@@ -72,11 +80,14 @@ type LockedRuntime struct {
 	FilesSHA256 string `toml:"files_sha256,omitempty"`
 }
 type Lock struct {
-	LockfileVersion int             `toml:"lockfile_version"`
-	Project         string          `toml:"project"`
-	Target          Target          `toml:"target"`
-	Packages        []LockedPackage `toml:"package,omitempty"`
-	Runtime         *LockedRuntime  `toml:"runtime,omitempty"`
+	LockfileVersion int    `toml:"lockfile_version"`
+	Project         string `toml:"project"`
+	// Dev names the mods that were installed from a working copy. The lock says
+	// nothing else about them, and --locked refuses it.
+	Dev      []string        `toml:"dev,omitempty"`
+	Target   Target          `toml:"target"`
+	Packages []LockedPackage `toml:"package,omitempty"`
+	Runtime  *LockedRuntime  `toml:"runtime,omitempty"`
 }
 type LockedPackage struct {
 	ID                    string `toml:"id"`

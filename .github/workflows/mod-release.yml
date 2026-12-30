@@ -243,7 +243,8 @@ jobs:
           args=(--check --file "source/$RECIPE" --owner "$OWNER")
           [[ -z "$TAG" ]] || args+=(--tag "$TAG")
           [[ -z "$VERSION" ]] || args+=(--version "$VERSION")
-          "$RUNNER_TEMP/mtmod" catalog "${args[@]}"
+          # A note becomes an annotation on the page of the run.
+          "$RUNNER_TEMP/mtmod" catalog "${args[@]}" | sed 's/^Note: /::notice::/'
 
       - name: Download the input artifact
         if: inputs.promote-from == ''

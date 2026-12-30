@@ -17,6 +17,8 @@ type CatalogInput struct {
 	Prerelease string
 	// DefaultTag is the final tag when none is given.
 	DefaultTag, Tag string
+	// Repository is the GitHub address that the release belongs to.
+	Repository string
 }
 
 // LoadCatalogInput reads the mods of a recipe. version and tag override what
@@ -26,6 +28,10 @@ func LoadCatalogInput(filename, version, tag string) (CatalogInput, error) {
 	recipe, err := readCreatorRecipe(filename)
 	if err != nil {
 		return input, err
+	}
+	input.Repository = recipe.Release.Repository
+	if !strings.HasPrefix(input.Repository, "https://") {
+		input.Repository = "https://github.com/" + input.Repository
 	}
 	prefix := fallback(recipe.Release.TagPrefix, "v")
 	exact := fallback(version, recipe.Release.Version)

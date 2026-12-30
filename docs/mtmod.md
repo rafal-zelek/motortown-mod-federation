@@ -52,7 +52,8 @@ folder. It holds:
 
 It has no `release-manifest.sigstore.json`, the
 [attestation](security-model.md#the-attestation), so `mtpm` does not install it. Only
-the release workflow adds that file.
+the release workflow adds that file. To try the mod, install the folder itself with
+[`mtpm add --dev`](hot-reload.md).
 
 Options:
 
@@ -152,6 +153,7 @@ launcher shows your client mods from. With `--check` it only verifies the file.
 ```sh
 mtmod catalog
 mtmod catalog --check
+mtmod catalog --check --online     # also asks github.com if the release files exist
 ```
 
 ## reload
@@ -173,6 +175,14 @@ new code fails, the old code keeps running:
 
 ```text
 runtime refused reload: …/mtmod/mods/rafal.production-export/Scripts/main.lua:1: boom
+```
+
+For a mod that [`mtpm add --dev`](mtpm.md#add---dev) installed, `reload` first brings the
+changed files from your working copy:
+
+```text
+you.hello-mod DEV (unverified, from /home/you/hello-mod): 2 files updated
+you.hello-mod reloaded
 ```
 
 `--root DIR` names that folder, `--timeout 30s` waits longer than 10 seconds.

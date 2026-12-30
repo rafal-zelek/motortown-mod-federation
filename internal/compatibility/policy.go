@@ -28,14 +28,30 @@ type CompatibilityResult struct {
 	Evidence       []string
 	ContractSHA256 string
 	Warn           bool
+	// UntestedEXE is the SHA-256 of the client EXE, if the only doubt is that the
+	// mod was not tested with it. The operator may accept that.
+	UntestedEXE string
 }
 
 func (r CompatibilityResult) Check(strict bool) error {
 	if strict && r.Warn {
-		return fmt.Errorf("compatibility %s: %s", r.Status, r.Reason)
+		return fmt.Errorf("compatibility %s: %s.\n%s", r.Status, r.Reason, r.nextStep())
 	}
 	return nil
 }
+
+func (r CompatibilityResult) nextStep() string {
+	const lenient = "install without --strict and install.strict_compatibility"
+	switch {
+	case r.Status == Incompatible:
+		return "Use a version of the mod that supports this target"
+	case r.Reason == noGameBuild:
+		return "Set target.game_build in the settings file, or " + lenient
+	}
+	return "Use a version of the mod that was tested with it, or " + lenient
+}
+
+const noGameBuild = "target game build is unavailable"
 
 // EligibleForLatestCompatible lets selection fall back when target information
 // is missing. A known target outside every declared range is ineligible.
@@ -117,13 +133,17 @@ func Evaluate(pkg manifest.PackageManifest, target manifest.Target) Compatibilit
 		if slices.Contains(pkg.TestedClientEXEs, target.ClientEXESHA256) {
 			return match(Tested, "exact tested client EXE, sha256 "+target.ClientEXESHA256, target.ClientEXESHA256)
 		}
-		return result(Unknown, "the mod was not tested with this client EXE, sha256 "+target.ClientEXESHA256, "")
+		rating := result(Unknown, "the mod was not tested with this client EXE, sha256 "+target.ClientEXESHA256, "")
+		if missing == "" {
+			rating.UntestedEXE = target.ClientEXESHA256
+		}
+		return rating
 	}
 	if target.GameBuild == "" && target.ClientEXESHA256 != "" {
 		return rateEXE()
 	}
 	if target.GameBuild == "" {
-		return result(Unknown, "target game build is unavailable", "")
+		return result(Unknown, noGameBuild, "")
 	}
 	build, err := ParseBuild(target.GameBuild)
 	if err != nil {

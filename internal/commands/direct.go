@@ -142,8 +142,9 @@ func (s Service) InspectDirect(path string) (Installed, error) {
 	}
 	if !p.owns(result.Index) {
 		result.Owner = result.Index.ProjectPath
+		return result, nil
 	}
-	return result, nil
+	return result, p.refuseInstalledDev(result.Index)
 }
 
 // owns reports whether the index belongs to this profile. In direct mode the

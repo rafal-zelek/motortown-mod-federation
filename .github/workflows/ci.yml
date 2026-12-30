@@ -89,6 +89,9 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
       # lupa embeds Lua 5.4; native.lua builds its fixture libraries with the
       # runner's c++. The example mods are the payloads of the smoke test, which
       # only prints a note when a timer callback fails. The harness stands in for
@@ -104,6 +107,8 @@ jobs:
               --mod-recipe "examples/$example/creator-release.toml" | tee -a "$RUNNER_TEMP/lua-tests.log"
           done
           ! grep 'callback error' "$RUNNER_TEMP/lua-tests.log"
+      # A working copy, installed and reloaded into the running host.
+      - run: MTMOD_TEST_PYTHON="$RUNNER_TEMP/lua-tests/bin/python" go test ./tests/e2e -run TestDev -v
 
   proxy:
     name: UE4SS proxy on Windows

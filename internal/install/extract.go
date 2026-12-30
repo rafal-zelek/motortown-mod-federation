@@ -167,4 +167,7 @@ func matchSource(entry, mapping string, exclusions []string) (string, bool) {
 type Package struct {
 	Archive VerifiedArchive
 	Config  ConfigValues
+	// Dev is the working copy that the package was built from, or empty for a
+	// verified one.
+	Dev string
 }

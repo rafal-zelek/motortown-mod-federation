@@ -107,8 +107,8 @@ func (doc *SharedFile) writtenINIKey(key string) (string, error) {
 	return section + "\n" + name, nil
 }
 
-// Unowned lists what a claimed directory holds beyond the claimed files. An
-// install refuses to replace such a directory.
+// Unowned lists what a claimed directory holds beyond the claimed files and
+// folders without files. An install refuses to replace such a directory.
 func Unowned(root string, claims []Claim) ([]string, error) {
 	var unowned []string
 	for _, directory := range claims {
@@ -148,7 +148,11 @@ func Unowned(root string, claims []Claim) ([]string, error) {
 				if known && parent {
 					return nil
 				}
-				unowned = append(unowned, path)
+				if empty, err := HasNoFiles(name); err != nil {
+					return err
+				} else if !empty {
+					unowned = append(unowned, path)
+				}
 				return filepath.SkipDir
 			}
 			// A claimed file of the wrong type is Drift's to report.
@@ -162,4 +166,18 @@ func Unowned(root string, claims []Claim) ([]string, error) {
 		}
 	}
 	return unowned, nil
+}
+
+// HasNoFiles reports whether a directory holds nothing but directories. Such a
+// folder can come with a package and has nothing to lose.
+func HasNoFiles(directory string) (bool, error) {
+	empty := true
+	err := filepath.WalkDir(directory, func(_ string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			empty = false
+			return filepath.SkipAll
+		}
+		return err
+	})
+	return empty, err
 }

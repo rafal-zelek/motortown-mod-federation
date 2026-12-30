@@ -2,6 +2,7 @@ package install
 
 import (
 	"os"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -60,4 +61,24 @@ func makePrivateDir(path string) error {
 		return &os.PathError{Op: "mkdir", Path: path, Err: err}
 	}
 	return nil
+}
+
+// inUse reports whether another program has a file open or mapped, so that it
+// cannot be replaced. A virus scanner holds a new file only for a moment.
+var inUse = func(name string) bool {
+	path, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false
+	}
+	for attempt := 0; ; attempt++ {
+		handle, err := windows.CreateFile(path, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		if err == nil {
+			windows.CloseHandle(handle)
+			return false
+		}
+		if attempt == 10 {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

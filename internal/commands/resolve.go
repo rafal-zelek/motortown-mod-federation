@@ -24,7 +24,7 @@ type resolution struct {
 	packages        []install.Package
 	restartFeatures map[string][]string
 	runtimeData     []byte
-	// decisions describes the scan results this command records as accepted.
+	// decisions describes what this command records as accepted.
 	decisions []string
 	// origins says who attested the releases that the lock did not hold yet.
 	origins []string
@@ -44,6 +44,17 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		}
 	}
 	run := func() error {
+		// Empty for --locked, which refuses working copies.
+		devs, err := p.devPackages(ctx)
+		if err != nil {
+			return err
+		}
+		manifestOf := func(id string) manifest.PackageManifest {
+			if dev, ok := devs[id]; ok {
+				return dev.Manifest
+			}
+			return cache[id].Package
+		}
 		pins := make(map[string]manifest.LockedPackage)
 		for _, pin := range p.lock.Packages {
 			pins[pin.ID] = pin
@@ -71,6 +82,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			}
 		} else {
 			for id, dependency := range p.project.Dependencies {
+				if dev, ok := devs[id]; ok {
+					requests = append(requests, resolver.DependencyRequest{ID: id, Version: dev.Manifest.Version})
+					continue
+				}
 				source := resolver.RepositoryName(dependency.Source)
 				if source == "" {
 					source = resolver.RepositoryName(p.project.Source.Repository)
@@ -79,6 +94,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			}
 		}
 		order, err := resolver.ResolveGraph(requests, func(request resolver.DependencyRequest) (manifest.PackageManifest, string, error) {
+			if dev, ok := devs[request.ID]; ok {
+				return dev.Manifest, dev.Artifact.PackagePath, nil
+			}
 			pin, pinned := pins[request.ID]
 			pinned = pinned && request.Version == pin.Version && request.Source == resolver.RepositoryName(pin.Source)
 			if locked && !pinned {
@@ -138,7 +156,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		}
 		needsRuntime := false
 		for _, request := range order {
-			if cache[request.ID].Package.Engine.ModLoader != "" {
+			if manifestOf(request.ID).Engine.ModLoader != "" {
 				needsRuntime = true
 			}
 		}
@@ -160,6 +178,19 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		}
 		var undecided blocked
 		for _, request := range order {
+			if dev, ok := devs[request.ID]; ok {
+				if findingsOnly {
+					s.printf("%s %s\n", request.ID, devMark(dev.path))
+					continue
+				}
+				pkg, err := s.installDev(p, effectiveTarget, dev)
+				if err != nil {
+					return fmt.Errorf("%s: %w; nothing was installed", request.ID, err)
+				}
+				result.packages = append(result.packages, pkg)
+				result.lock.Dev = append(result.lock.Dev, request.ID)
+				continue
+			}
 			release := cache[request.ID]
 			pkg := release.Package
 			pin, pinned := pins[request.ID]
@@ -171,7 +202,13 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 			}
 			rating := compatibility.Evaluate(pkg, effectiveTarget)
 			s.printf("%s@%s compatibility %s: %s\n", pkg.ID, pkg.Version, rating.Status, rating.Reason)
-			if err := rating.Check(s.Strict || p.project.Install.StrictCompatibility); err != nil && !findingsOnly {
+			strict := s.Strict || p.project.Install.StrictCompatibility
+			acceptedBuild := ""
+			if rating.UntestedEXE != "" && !findingsOnly {
+				var build verdict
+				acceptedBuild, build = s.reviewBuild(p.project.Security, p.project.Dependencies[pkg.ID].Security, strict, pkg.ID+"@"+pkg.Version, release.Artifact.ArchiveSHA256, rating)
+				undecided.add(build)
+			} else if err := rating.Check(strict); err != nil && !findingsOnly {
 				return fmt.Errorf("%s: %w", pkg.ID, err)
 			}
 			// keep_replaced comes from the profile; lockDisagreement holds the
@@ -250,6 +287,10 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				}
 				if len(scan.newFindings) > 0 || scan.newUnscanned {
 					result.decisions = append(result.decisions, fmt.Sprintf("%s@%s, sha256 %s", pkg.ID, pkg.Version, release.Artifact.ArchiveSHA256))
+				}
+				if acceptedBuild != "" {
+					result.decisions = append(result.decisions, fmt.Sprintf("%s@%s, sha256 %s, not tested with client EXE %s", pkg.ID, pkg.Version, release.Artifact.ArchiveSHA256, rating.UntestedEXE))
+					policy.AllowUnknownBuild = append(policy.AllowUnknownBuild, acceptedBuild)
 				}
 				policy.AcknowledgeFindings = append(policy.AcknowledgeFindings, scan.newFindings...)
 				if scan.newUnscanned {
