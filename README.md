@@ -93,7 +93,8 @@ end)
 ```
 
 Copy the [example mod](examples/hello-mod/README.md) and follow
-[Write a mod](docs/authors.md).
+[Write a mod](docs/authors.md). For a mod that ships a DLL, copy
+[Hello Native](examples/hello-native/README.md).
 
 ## Docs
 

@@ -431,6 +431,10 @@ end)
 [hello-mod] called the DLL
 ```
 
+UE4SS exports none of the Lua C API, so your DLL cannot read the arguments of the call
+or return values to Lua. Export `int name(void *)`, return `0` and pass data another way.
+[Hello Native](../examples/hello-native/README.md) is a complete mod that uses files.
+
 A changed DLL needs a server restart, unless the recipe has
 [`[native_reload]`](recipe.md#native_reload). The output above is from a stand-in; no
 DLL was loaded in the game.
