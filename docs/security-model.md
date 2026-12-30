@@ -46,8 +46,10 @@ Attested by GitHub: built by github.com/rafal-zelek/motortown-companion, release
 ```
 
 The [lock file](mtpm.md#lock-file-and---locked) records the repository, its GitHub ID,
-the workflow and all hashes. `install --locked` checks them all again. So someone who
-takes over the name of a deleted repository is refused.
+the workflow and all hashes. `install --locked` checks them all again. Every other
+command compares the repository's GitHub ID, also for a new version. So someone who
+takes over the name of a deleted repository is refused, until you remove the mod and add
+it again.
 
 `mtpm` installs only from public repositories.
 

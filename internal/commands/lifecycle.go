@@ -366,6 +366,10 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 		return nil, err
 	}
 	s.useRoot(&p, false, false)
+	known, err := p.repositories()
+	if err != nil {
+		return nil, err
+	}
 	var notices []UpdateNotice
 	for _, id := range slices.Sorted(maps.Keys(p.project.Dependencies)) {
 		dep := p.project.Dependencies[id]
@@ -394,7 +398,7 @@ func (s Service) UpdateCheck(ctx context.Context, path string) ([]UpdateNotice, 
 			return nil, fmt.Errorf("%s: %w", id, err)
 		}
 		latest := release.Package.Version
-		err = release.Close()
+		err = errors.Join(sameRepository(id, release.Signer, known[id]), release.Close())
 		if err != nil {
 			return nil, err
 		}

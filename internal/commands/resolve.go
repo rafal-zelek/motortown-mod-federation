@@ -15,6 +15,7 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/github"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/install"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
+	"github.com/rafal-zelek/motortown-mod-federation/internal/ownership"
 	"github.com/rafal-zelek/motortown-mod-federation/internal/resolver"
 	"github.com/rafal-zelek/motortown-mod-federation/runtime"
 )
@@ -58,6 +59,12 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 		pins := make(map[string]manifest.LockedPackage)
 		for _, pin := range p.lock.Packages {
 			pins[pin.ID] = pin
+		}
+		known := make(map[string][]string)
+		if !locked {
+			if known, err = p.repositories(); err != nil {
+				return err
+			}
 		}
 		// add may select another release carrying the locked bytes. The lock keeps
 		// its own release.
@@ -141,6 +148,9 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				if err := verifyPin(pin, release); err != nil {
 					return manifest.PackageManifest{}, "", err
 				}
+			}
+			if err := sameRepository(request.ID, release.Signer, known[request.ID]); err != nil {
+				return manifest.PackageManifest{}, "", err
 			}
 			if dep := p.project.Dependencies[request.ID]; !locked && dep.Asset != "" && dep.Asset != release.Artifact.Asset {
 				return manifest.PackageManifest{}, "", fmt.Errorf("desired asset %q differs from released asset %q", dep.Asset, release.Artifact.Asset)
@@ -305,7 +315,7 @@ func (s Service) resolve(ctx context.Context, p *profile, locked bool, preselect
 				result.origins = append(result.origins, origin)
 			}
 			archive.Manifest.Replaces = replaces
-			result.packages = append(result.packages, install.Package{Archive: archive, Config: values})
+			result.packages = append(result.packages, install.Package{Archive: archive, Config: values, RepositoryID: release.Signer.RepositoryID})
 		}
 		if err := undecided.err(writes && !locked); err != nil {
 			return err
@@ -380,6 +390,48 @@ func samePinnedBytes(pin manifest.LockedPackage, artifact manifest.ReleaseArtifa
 	return pin.Version == artifact.Version && pin.PackagePath == artifact.PackagePath &&
 		strings.EqualFold(pin.SHA256, artifact.ArchiveSHA256) &&
 		strings.EqualFold(pin.PackageManifestSHA256, artifact.PackageManifestSHA256)
+}
+
+// RepositoryError means that a mod comes from another repository than the one it
+// was installed from. That one may have been deleted and its name registered
+// again by somebody else, so the names say nothing.
+type RepositoryError struct {
+	Mod, Repository, RepositoryID, KnownID string
+}
+
+func (e *RepositoryError) Error() string {
+	return fmt.Sprintf("%s: %s is another repository than the one it was installed from (GitHub ID %s, installed from %s). "+
+		"If you trust the new one, remove the mod with mtpm remove (or, if other mods need it, remove those), then add it again", e.Mod, e.Repository, e.RepositoryID, e.KnownID)
+}
+
+func sameRepository(id string, signer attest.Signer, known []string) error {
+	for _, want := range known {
+		if signer.RepositoryID != want {
+			return &RepositoryError{id, signer.Repository, signer.RepositoryID, want}
+		}
+	}
+	return nil
+}
+
+// repositories returns the GitHub IDs of the repositories that the lock and the
+// installed state name for each package.
+func (p *profile) repositories() (map[string][]string, error) {
+	index, err := ownership.Load(p.ownershipPath)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string][]string)
+	if p.owns(index) {
+		for id, repository := range index.Repositories {
+			known[id] = append(known[id], repository)
+		}
+	}
+	for _, pin := range p.lock.Packages {
+		if pin.SourceRepositoryID != "" {
+			known[pin.ID] = append(known[pin.ID], pin.SourceRepositoryID)
+		}
+	}
+	return known, nil
 }
 
 func verifyPin(pin manifest.LockedPackage, release *github.Resolved) error {

@@ -99,7 +99,7 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 
 	next := index
 	next.Claims = nil
-	next.Replaces, next.Dev = nil, nil
+	next.Replaces, next.Dev, next.Repositories = nil, nil, nil
 	keepReplaces := func(id string, names []string) {
 		if len(names) == 0 {
 			return
@@ -114,23 +114,29 @@ func (p *plan) prepare(packages []Package, remove []string, index ownership.Inde
 			keepReplaces(id, names)
 		}
 	}
-	keepDev := func(id, source string) {
-		if source == "" {
+	keep := func(kept *map[string]string, id, value string) {
+		if value == "" {
 			return
 		}
-		if next.Dev == nil {
-			next.Dev = make(map[string]string)
+		if *kept == nil {
+			*kept = make(map[string]string)
 		}
-		next.Dev[id] = source
+		(*kept)[id] = value
 	}
 	for id, source := range index.Dev {
 		if !replacing[id] {
-			keepDev(id, source)
+			keep(&next.Dev, id, source)
+		}
+	}
+	for id, repository := range index.Repositories {
+		if !replacing[id] {
+			keep(&next.Repositories, id, repository)
 		}
 	}
 	for _, pkg := range packages {
 		keepReplaces(pkg.Archive.artifact.PackageID, pkg.Archive.Manifest.Replaces)
-		keepDev(pkg.Archive.artifact.PackageID, pkg.Dev)
+		keep(&next.Dev, pkg.Archive.artifact.PackageID, pkg.Dev)
+		keep(&next.Repositories, pkg.Archive.artifact.PackageID, pkg.RepositoryID)
 	}
 	for _, claim := range index.Claims {
 		if !replacing[claim.Package] {

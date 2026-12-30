@@ -254,6 +254,7 @@ func localError(err error) error {
 		dependency   *commands.DependencyError
 		conflict     *ownership.ConflictError
 		incompatible *commands.IncompatibleError
+		repository   *commands.RepositoryError
 		file         *fs.PathError
 	)
 	refuse := func(b Blocker) error {
@@ -278,6 +279,8 @@ func localError(err error) error {
 		return refuse(Blocker{Kind: KindModConflict, Mod: dependency.Needs, Version: dependency.Version, Mods: []string{dependency.Package}})
 	case errors.As(err, &conflict):
 		return refuse(Blocker{Kind: KindModConflict, Files: []string{conflict.Path}, Mods: conflict.Packages})
+	case errors.As(err, &repository):
+		return refuse(Blocker{Kind: KindRepositoryChanged, Mod: repository.Mod})
 	case errors.As(err, &incompatible), errors.As(err, &program):
 		return refuse(Blocker{Kind: KindIncompatible})
 	case errors.As(err, &file):
