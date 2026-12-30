@@ -416,28 +416,63 @@ print("[hello-mod] " .. load("return greeting")() .. "\n")
 
 ### `package.loadlib(path, symbol)`
 
-Loads your mod's one DLL. Only `mtmod_context.native_path` is accepted. Call the result
-from timers and hooks; during the main file it raises an error.
+Loads your mod's one DLL and returns its function `symbol`. Only
+`mtmod_context.native_path` is accepted.
 
 ```lua
-local sample = assert(package.loadlib(mtmod_context.native_path, "exported_function"))
+local add = assert(package.loadlib(mtmod_context.native_path, "add"))
 ExecuteInGameThread(function()
-    sample()
-    print("[hello-mod] called the DLL\n")
+    local sum, problem = add(40, 2)
+    print("[hello-mod] " .. (sum or problem) .. "\n")
 end)
 ```
 
 ```text
-[hello-mod] called the DLL
+[hello-mod] 42
 ```
 
-UE4SS exports none of the Lua C API, so your DLL cannot read the arguments of the call
-or return values to Lua. Export `int name(void *)`, return `0` and pass data another way.
-[Hello Native](../examples/hello-native/README.md) is a complete mod that uses files.
+The DLL's side needs one file, [`mtmod.hpp`](../native/mtmod.hpp). Copy it next to your
+source:
 
-A changed DLL needs a server restart, unless the recipe has
-[`[native_reload]`](recipe.md#native_reload). The output above is from a stand-in; no
-DLL was loaded in the game.
+```cpp
+#include "mtmod.hpp"
+
+MTMOD_FUNCTION(add) {
+    int64_t a = lua.integer(1), b = lua.integer(2);
+    if (lua.failed()) return;
+    lua.push(a + b);
+}
+```
+
+A DLL function can:
+
+- take strings, integers, numbers and booleans. For a table, pass its fields or a text;
+- return up to 8 values with `lua.push`;
+- report a problem: Lua gets `nil` and a message, such as
+  `argument 1: expected an integer`, or your own from `lua.fail`;
+- call a Lua function that it got as an argument, with up to 4 values:
+  `if (lua.call(1, "text")) … lua.integer(lua.Result)`. If the function raises an error,
+  Lua gets `nil` and that error.
+
+Rules:
+
+- Call it only from timers and hooks; during the main file it raises an error. The host
+  activates a mod only after its whole main file has run, so a mod that fails to load has
+  never run native code.
+- Do not keep a Lua function in the DLL. Call it before your function returns.
+- Do not touch Lua from a worker thread. Queue the results in the DLL and fetch them from
+  a timer.
+- Do not link your own copy of Lua: it does not share UE4SS's lock and
+  [can freeze or crash the game](https://github.com/UE4SS-RE/RE-UE4SS/issues/1476).
+- With a UE4SS other than 4.0.0 the header may not find what it needs. Lua then gets `nil`
+  and a message, or no values at all.
+
+[Hello Native](../examples/hello-native/README.md) is a complete mod. A changed DLL needs a
+server restart, unless the recipe has [`[native_reload]`](recipe.md#native_reload).
+
+No DLL was called in the game yet. The header was tested in an x64 emulator that runs the
+Lua code of the real `UE4SS.dll` 4.0.0 with stand-ins for Windows. That does not cover
+several threads.
 
 ## Game objects
 

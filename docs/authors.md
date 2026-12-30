@@ -50,7 +50,7 @@ mod does in the game.
 
 A mod can ship one DLL for code that Lua cannot do. Copy
 [Hello Native](../examples/hello-native/README.md) instead: it builds, loads and calls a
-small one. What Lua and a DLL can pass to each other is limited, see
+small one. For what Lua and a DLL can pass to each other, see
 [`package.loadlib`](lua-api.md#packageloadlibpath-symbol).
 
 ## Publish
