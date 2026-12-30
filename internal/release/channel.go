@@ -17,9 +17,9 @@ func ResolveRecipeChannel(filename string, opts *RecipeOptions) error {
 	if err != nil {
 		return err
 	}
-	if recipe.declarative == nil {
+	if len(recipe.mods) == 0 {
 		if opts.Snapshot {
-			return fmt.Errorf("--snapshot requires a declarative [mod] recipe")
+			return fmt.Errorf("--snapshot requires a declarative [mod] or [[mods]] recipe")
 		}
 		return nil
 	}

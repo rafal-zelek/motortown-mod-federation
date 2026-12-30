@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,11 +21,14 @@ import (
 )
 
 func TestBundleFromCandidateThroughFakeGitHub(t *testing.T) {
-	t.Run("loose objects", func(t *testing.T) { testBundleFromCandidate(t, false) })
-	t.Run("packed objects", func(t *testing.T) { testBundleFromCandidate(t, true) })
+	t.Run("loose objects", func(t *testing.T) { testBundleFromCandidate(t, false, false) })
+	t.Run("packed objects", func(t *testing.T) { testBundleFromCandidate(t, true, false) })
+	t.Run("several mods", func(t *testing.T) { testBundleFromCandidate(t, false, true) })
 }
 
-func testBundleFromCandidate(t *testing.T, packed bool) {
+// With list, the recipe has two mods that are released together, each in its own
+// folder of the build input.
+func testBundleFromCandidate(t *testing.T, packed, list bool) {
 	work := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
@@ -48,6 +52,16 @@ version = "1.0.0"
 [entrypoints]
 lua = "Scripts/main.lua"
 `
+	folders := []string{""}
+	if list {
+		folders = []string{"acme.other", "acme.test"}
+		content = `version = "1.0.0"
+repository = "acme/game-mod"
+`
+		for _, id := range folders {
+			content += "[[mods]]\nid = \"" + id + "\"\nname = \"Test\"\n[mods.entrypoints]\nlua = \"Scripts/main.lua\"\n"
+		}
+	}
 	if err := os.WriteFile(recipe, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -63,21 +77,26 @@ lua = "Scripts/main.lua"
 	// Promotion must work in the distroless image, which has no git.
 	t.Setenv("PATH", t.TempDir())
 	input := filepath.Join(work, "input")
-	if err := os.MkdirAll(filepath.Join(input, "Scripts"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(input, "Scripts/main.lua"), []byte("print('test')\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(input, "launcher.sh"), []byte("#!/bin/sh\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(input, "tool"), []byte("\x7fELF\x02\x01"), 0644); err != nil {
-		t.Fatal(err)
+	rcExecutables := map[string]bool{}
+	for _, folder := range folders {
+		root := filepath.Join(input, folder)
+		if err := os.MkdirAll(filepath.Join(root, "Scripts"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "Scripts/main.lua"), []byte("print('test')\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "launcher.sh"), []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "tool"), []byte("\x7fELF\x02\x01"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		rcExecutables[path.Join(folder, "tool")] = true
 	}
 	rc := filepath.Join(work, "rc")
 	rcOpts := release.RecipeOptions{Version: "1.0.0", Tag: "v2.0.0-rc.1", Commit: commit, OutputDir: rc,
-		InputExecutables: map[string]bool{"tool": true}}
+		InputExecutables: rcExecutables}
 	if err := resolveBundleChannel(recipe, &rcOpts); err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +113,7 @@ lua = "Scripts/main.lua"
 	var envelope []byte
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := strings.TrimPrefix(r.URL.Path, "/repos/acme/game-mod")
-		switch path {
+		switch strings.TrimPrefix(r.URL.Path, "/repos/acme/game-mod") {
 		case "/releases": // publish reads the published history; this is the first release
 			_, _ = w.Write([]byte("[]"))
 		case "/releases/tags/v2.0.0-rc.1":
@@ -141,10 +159,12 @@ lua = "Scripts/main.lua"
 		t.Fatal(err)
 	}
 	defer done()
-	for name, want := range map[string]string{"Scripts/main.lua": "print('test')\n", "launcher.sh": "#!/bin/sh\n"} {
-		data, err := os.ReadFile(filepath.Join(selected, name))
-		if err != nil || string(data) != want {
-			t.Fatalf("selected %s: %q, %v", name, data, err)
+	for _, folder := range folders {
+		for name, want := range map[string]string{"Scripts/main.lua": "print('test')\n", "launcher.sh": "#!/bin/sh\n"} {
+			data, err := os.ReadFile(filepath.Join(selected, folder, name))
+			if err != nil || string(data) != want {
+				t.Fatalf("selected %s/%s: %q, %v", folder, name, data, err)
+			}
 		}
 	}
 	stable, finish, err := release.LoadCreatorRecipe(recipe, selected, stableOpts)
@@ -160,18 +180,23 @@ lua = "Scripts/main.lua"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verified.Root.Tag != "v2.0.0" || verified.Packages[0].Version != "1.0.0" {
+	if verified.Root.Tag != "v2.0.0" || len(verified.Packages) != len(folders) {
 		t.Fatalf("wrong promoted identity: %+v", verified.Root)
 	}
-	promoted, err := zip.OpenReader(filepath.Join(output, verified.Root.Artifacts[0].Asset))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer promoted.Close()
-	for name, want := range map[string]fs.FileMode{"payload/tool": 0755, "payload/Scripts/main.lua": 0644} {
-		info, err := fs.Stat(promoted, name)
-		if err != nil || info.Mode() != want {
-			t.Fatalf("promoted %s mode: %v, %v; want %o", name, info, err, want)
+	for i, artifact := range verified.Root.Artifacts {
+		if verified.Packages[i].Version != "1.0.0" {
+			t.Fatalf("wrong promoted version: %+v", artifact)
+		}
+		promoted, err := zip.OpenReader(filepath.Join(output, artifact.Asset))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer promoted.Close()
+		for name, want := range map[string]fs.FileMode{"payload/tool": 0755, "payload/Scripts/main.lua": 0644} {
+			info, err := fs.Stat(promoted, name)
+			if err != nil || info.Mode() != want {
+				t.Fatalf("promoted %s mode: %v, %v; want %o", name, info, err, want)
+			}
 		}
 	}
 	// A CRLF checkout of the committed recipe is not a source change.
