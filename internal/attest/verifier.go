@@ -23,14 +23,21 @@ func (v *Verifier) Use(directory string, readOnly, offline bool) {
 
 // Verify is TrustedRoot.Verify with the root of this command.
 func (v *Verifier) Verify(ctx context.Context, bundleJSON []byte, subject Subject) (Signer, error) {
-	if v.root == nil {
-		root, err := v.roots.Open(ctx)
-		if err != nil {
-			return Signer{}, err
-		}
-		v.root = root
+	if err := v.open(ctx); err != nil {
+		return Signer{}, err
 	}
 	return v.root.Verify(bundleJSON, subject)
+}
+
+func (v *Verifier) open(ctx context.Context) error {
+	if v.root != nil {
+		return nil
+	}
+	root, err := v.roots.Open(ctx)
+	if err == nil {
+		v.root = root
+	}
+	return err
 }
 
 // Warning is one line for the user if a refreshed root could not be stored, or
