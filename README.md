@@ -22,6 +22,8 @@ not that it is safe.
 
 ## Install a mod on a server
 
+Without `mtpm`, you can [copy the files in by hand](#install-by-hand).
+
 Stop the server. In the server folder, the one that contains `MotorTown/`, on Linux:
 
 ```sh
@@ -59,6 +61,14 @@ not run on Windows.
 **Game client:** the same commands in the game folder, for mods made
 [for the client](docs/recipe.md#target). Not tested in the real game.
 
+## Install by hand
+
+You need only a browser and unzip: unpack the UE4SS release, the Federation source ZIP and
+the mod's `mtmod-federation.zip`, copy files into the game folder and write four small text
+files. You give up the attestation, VirusTotal and compatibility checks, and updates.
+`mtpm` will not take such a folder over until you remove those files.
+[Which files go where](docs/install-by-hand.md)
+
 ## Change, update, remove
 
 Settings are in `motortown.toml`. Stop the server before each of these:
@@ -93,7 +103,7 @@ Copy the [example mod](examples/hello-mod/README.md) and follow
 | [Containers and Kubernetes](docs/containers.md) | [Lua API](docs/lua-api.md) |
 | [Troubleshooting](docs/troubleshooting.md) | [Recipe](docs/recipe.md) |
 | [Security model](docs/security-model.md) | [Release workflow](docs/github-actions.md) |
-| | [mtmod](docs/mtmod.md) |
+| [Install by hand](docs/install-by-hand.md) | [mtmod](docs/mtmod.md) |
 | | [Mod catalog](docs/catalog.md) |
 
 For work on Federation itself: [the Lua host](runtime/README.md).
