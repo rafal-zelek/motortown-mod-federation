@@ -85,7 +85,9 @@ func (c *Client) fetchBaseline(ctx context.Context, s session, repository, prefi
 	return r.Tag, nil
 }
 
-// previousReleases returns the published stable predecessors, newest first.
+// previousReleases returns the published stable predecessors, newest first. A
+// release without a Federation bundle, such as one of an application in the same
+// repository, does not count.
 func (s session) previousReleases(ctx context.Context, prefix string, want *semver.Version) ([]release, error) {
 	const pageSize = 100
 	var previous []release
@@ -109,7 +111,7 @@ func (s session) previousReleases(ctx context.Context, prefix string, want *semv
 			raw, matches := strings.CutPrefix(r.Tag, prefix)
 			// GitHub's prerelease flag is not attested; the tag, which the
 			// attested manifest must match, decides the channel.
-			if r.Draft || !matches {
+			if !r.published() || !matches {
 				continue
 			}
 			version, err := semver.StrictNewVersion(raw)
@@ -123,7 +125,7 @@ func (s session) previousReleases(ctx context.Context, prefix string, want *semv
 			if version.GreaterThan(core) || want.Prerelease() != "" && version.Equal(core) {
 				return nil, fmt.Errorf("candidate %s predates published release %s", want, r.Tag)
 			}
-			if version.LessThan(core) && r.published() {
+			if version.LessThan(core) {
 				previous = append(previous, r)
 			}
 		}
