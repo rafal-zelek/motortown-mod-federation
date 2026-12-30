@@ -230,8 +230,8 @@ other install paths.
 - `motortown/release/v1`, which lists finished packages. See the
   [test fixture](../tests/e2e/testdata/inert-mod/creator-release.toml).
 
-`release init` without a folder as `--target` writes a `[mod]` recipe. **Add
-`[compatibility] mod_loader = "1.x"` to it**, or the mod never starts:
+`release init` without a folder as `--target` writes a `[mod]` recipe, with
+`[compatibility] mod_loader = "1.x"` already in it:
 
 ```sh
 mtmod release init --package-id you.hello-mod --repository you/hello-mod --lua Scripts/main.lua
