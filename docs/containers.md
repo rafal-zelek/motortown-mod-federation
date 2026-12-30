@@ -23,10 +23,13 @@ A step starts only if the one before it succeeded.
 | --- | --- |
 | `docker compose config`, Dockerfile check | pass |
 | `mtpm`: install, change a version, remove, add, mod data kept | run with the real image and mod |
-| image's install commands, `DedicatedServerConfig.json` step | run in a `debian` container, with a sample file made for the test; the image itself was not built |
+| image's Wine install commands | run in a `debian` container; the image itself was not built |
+| `DedicatedServerConfig.json` step | its `jq` commands run on the game's own sample file, outside the container |
+| start command, `-DediConfig`, settings keys, save folder | from the `ReadMe.txt` and sample that ship with the server; not run |
 | Steam download | **not run**: needs a Steam account, and SteamCMD crashed under QEMU on an Apple Silicon Mac |
 | server under Wine | **not run**: no game files, and Wine aborted under the same emulation |
-| branch name, branch password, the server's settings keys | **not verified**: taken from community projects |
+| branch name, branch password, anonymous login | **not verified**: taken from community projects |
+| `-DediConfig` path under Wine (`Z:\config\…`) | **not verified** |
 
 Use an x86-64 Linux machine. The file does not work on an Apple Silicon Mac.
 
@@ -57,8 +60,26 @@ server (app `2223650`) and that the account must own the game. The server is on 
 password-protected branch. If SteamCMD refuses the branch, change `STEAM_BRANCH`: those
 projects use `test`, `test2` or `beta`, all with the password in the file.
 
-**Server settings.** The four `SERVER_*` and `MAX_PLAYERS` values are written into
-`DedicatedServerConfig.json` at each start. Other keys in that file stay as you edit them.
+**Server settings.** The server reads `DedicatedServerConfig.json` from the `config`
+volume, outside the downloaded server, through `-DediConfig`. The first start makes it
+from the game's sample, without the example admins and with the Host Web API off. Each
+start writes the `SERVER_*` and `MAX_PLAYERS` values into it. To change other settings,
+copy it out, edit it and copy it back:
+
+```sh
+docker compose cp server:/config/DedicatedServerConfig.json .
+docker compose cp DedicatedServerConfig.json server:/config/
+docker compose restart server
+```
+
+The server's `ReadMe.txt`, in the `game` volume, explains each setting. The server starts
+even if it cannot read the file, so check what it read:
+
+```sh
+docker compose logs server | grep "Config:"
+```
+
+These commands were not run here.
 
 ### Mods
 
@@ -84,8 +105,8 @@ docker compose down && docker compose up -d
 
 Stop the server first, as above: `docker compose up` on a running server runs `download`
 and `mtpm` again while the game runs. `down` keeps the volumes. **`down -v` deletes them,
-with your world saves.** The saves are in the `game` volume, in `MotorTown/Saved`: back
-it up.
+with your world saves.** The saves are in the `game` volume, in
+`MotorTown/Saved/SaveGames/Characters` and `Worlds`: back them up.
 
 `down` and `up` also update the server itself. A game update can break a mod.
 

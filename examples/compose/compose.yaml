@@ -23,7 +23,8 @@ services:
       STEAM_USER: "your-steam-login" # your own account; see the docs on anonymous login
       STEAM_PASSWORD: "your-steam-password" # write a $ as $$
       STEAM_GUARD_CODE: ""
-      STEAM_BRANCH: "test" # the server's Steam branch and its public password
+      # The branch and its password come from community projects, not verified.
+      STEAM_BRANCH: "test"
       STEAM_BRANCH_PASSWORD: "motortowndedi"
     entrypoint:
       - /bin/bash
@@ -77,13 +78,14 @@ services:
          && apt-get update \
          && apt-get install -y --no-install-recommends winehq-stable=11.0.0.0~bookworm-1 wine-stable=11.0.0.0~bookworm-1 \
             wine-stable-amd64=11.0.0.0~bookworm-1 wine-stable-i386=11.0.0.0~bookworm-1 jq
-        RUN useradd --uid 1000 --user-group --create-home --home-dir /wine steam
+        RUN useradd --uid 1000 --user-group --create-home --home-dir /wine steam \
+         && mkdir /config && chown 1000:1000 /config
         USER 1000:1000
     environment:
       SERVER_NAME: "My Motor Town server"
       SERVER_MESSAGE: "Welcome"
-      SERVER_PASSWORD: "change-me-please" # players type this to join
-      MAX_PLAYERS: "10"
+      SERVER_PASSWORD: "change-me-please" # players type this to join; "" for none
+      MAX_PLAYERS: "10" # at most 100
       HOME: /wine
       WINEPREFIX: /wine/prefix
       WINEDEBUG: "-all,err+all"
@@ -95,17 +97,25 @@ services:
       - -ec
       - |
         cd /game
-        if [ ! -f DedicatedServerConfig.json ]; then
-          cp DedicatedServerConfig_Sample.json DedicatedServerConfig.json 2>/dev/null || echo '{}' > DedicatedServerConfig.json
+        # The config lives in its own volume, outside the downloaded server.
+        config=/config/DedicatedServerConfig.json
+        if [ ! -s "$$config" ]; then
+          # First start: the game's sample, without its example admins and with the Web API off.
+          jq '.bEnableHostWebAPIServer = false
+              | del(.Admins, .PoliceRolePlayers, .HostWebAPIDisabledCommands, .HostWebAPIOptions)' \
+            DedicatedServerConfig_Sample.json > /tmp/config.json
+          cp /tmp/config.json "$$config"
         fi
         jq '.ServerName = env.SERVER_NAME | .ServerMessage = env.SERVER_MESSAGE
             | .Password = env.SERVER_PASSWORD | .MaxPlayers = (env.MAX_PLAYERS | tonumber)' \
-          DedicatedServerConfig.json > /tmp/config.json
-        cat /tmp/config.json > DedicatedServerConfig.json
+          "$$config" > /tmp/config.json
+        # Replace the file, so that a copy you put there with another owner works too.
+        cp /tmp/config.json "$$config.new"
+        mv -f "$$config.new" "$$config"
         cp -u ./*.dll MotorTown/Binaries/Win64/ # Steam libraries, next to the program
         /opt/wine-stable/bin/wine MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe \
           'Jeju_World?listen?' -server -log -useperfthreads -unattended -nullrhi -nosound -stdout \
-          -Port=7777 -QueryPort=27015 &
+          -Port=7777 -QueryPort=27015 '-DediConfig=Z:\config\DedicatedServerConfig.json' &
         game=$$!
         # bash is PID 1: pass the stop signal on, then wait for the game to exit.
         trap 'kill -TERM "$$game" 2>/dev/null || :' TERM INT
@@ -119,6 +129,7 @@ services:
     volumes:
       - game:/game
       - wine:/wine
+      - config:/config
     stop_grace_period: 30s
     restart: unless-stopped
     depends_on:
@@ -127,6 +138,7 @@ services:
 
 volumes:
   game: # server files, mods, their data and your world saves
+  config: # DedicatedServerConfig.json
   steam:
   wine:
 
