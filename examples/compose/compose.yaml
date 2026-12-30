@@ -1,53 +1,82 @@
 # A Motor Town dedicated server with mods, in this one file. For x86-64 Linux.
+# No Steam login or password goes into this file.
 #
-#   1. Set STEAM_USER, STEAM_PASSWORD and the server settings below.
-#   2. docker compose run --rm download     (first time: asks for the Steam Guard code)
-#   3. docker compose up -d
+#   1. Put the server files in ./server, next to this file. Copy them from a PC that has
+#      "Motor Town - Dedicated Server" installed in Steam, or see "download" below.
+#   2. sudo chown -R 1000:1000 server
+#   3. Set the server settings below, then: docker compose up -d
 #
 # Mods are listed at the end of the file. After a change:
 #   docker compose down && docker compose up -d
 #
 # Not yet run with the real game files. What was and was not run:
 # https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/containers.md#whole-server-in-one-file
-#
-# This file holds your Steam password once you fill it in. Keep it private.
 
 name: motortown
 
+# The folder with the server files. Mods and world saves go into it too.
+x-server-files: &server-files ./server
+# Used by "download" only. From community projects, not verified.
+x-steam-branch: &steam-branch "test"
+x-steam-branch-password: &steam-branch-password "motortowndedi"
+# SHA-256 of DepotDownloader-linux-x64.zip 3.4.0, used by "download" only. To be filled:
+# the release publishes none. While it is empty, the file is not checked.
+x-depotdownloader-sha256: &depotdownloader-sha256 ""
+
 services:
-  # 1. Downloads or updates the dedicated server with SteamCMD, then exits.
+  # Optional, not started by "up": gets or updates the server files with DepotDownloader.
+  #   docker compose --profile download run --rm download
+  # Needs a Steam account that owns the game. First time: press Enter at the question and
+  # scan the QR code with the Steam mobile app. A Steam login token is stored in the
+  # "steam" volume. Not run by us.
   download:
-    image: steamcmd/steamcmd@sha256:bdba71d788136f98d5661b83aa970112e440fcf9473493358ef15fe1380d256e
+    profiles: [download]
+    image: motortown-depotdownloader:3.4.0
     platform: linux/amd64
+    build:
+      args:
+        DEPOTDOWNLOADER_SHA256: *depotdownloader-sha256
+      dockerfile_inline: |
+        FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+        ARG DEPOTDOWNLOADER_SHA256=""
+        RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+         && curl -fsSL -o /tmp/dd.zip https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-linux-x64.zip \
+         && if [ -n "$$DEPOTDOWNLOADER_SHA256" ]; then echo "$$DEPOTDOWNLOADER_SHA256  /tmp/dd.zip" | sha256sum -c -; fi \
+         && unzip /tmp/dd.zip -d /opt/depotdownloader \
+         && chmod +x /opt/depotdownloader/DepotDownloader
+    stdin_open: true
+    tty: true
     environment:
-      STEAM_USER: "your-steam-login" # your own account; see the docs on anonymous login
-      STEAM_PASSWORD: "your-steam-password" # write a $ as $$
-      STEAM_GUARD_CODE: ""
-      # The branch and its password come from community projects, not verified.
-      STEAM_BRANCH: "test"
-      STEAM_BRANCH_PASSWORD: "motortowndedi"
+      HOME: /root
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+      STEAM_BRANCH: *steam-branch
+      STEAM_BRANCH_PASSWORD: *steam-branch-password
     entrypoint:
       - /bin/bash
       - -ec
       - |
-        if [ "$$STEAM_USER" = your-steam-login ]; then
-          echo "Set STEAM_USER and STEAM_PASSWORD in compose.yaml" >&2
-          exit 1
+        read -r -p "Steam account name (first time: just press Enter for a QR code): " account
+        if [ -n "$$account" ]; then
+          login=(-username "$$account")
+        else
+          login=(-qr)
         fi
-        steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir /game \
-          +login "$$STEAM_USER" "$$STEAM_PASSWORD" $${STEAM_GUARD_CODE:+"$$STEAM_GUARD_CODE"} \
-          +app_update 2223650 -beta "$$STEAM_BRANCH" -betapassword "$$STEAM_BRANCH_PASSWORD" validate \
-          +quit
+        /opt/depotdownloader/DepotDownloader "$${login[@]}" -remember-password \
+          -app 2223650 -os windows -osarch 64 \
+          -branch "$$STEAM_BRANCH" -branchpassword "$$STEAM_BRANCH_PASSWORD" \
+          -dir /game -validate
         if [ ! -f /game/MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe ]; then
-          echo "SteamCMD did not deliver the server program" >&2
+          echo "DepotDownloader did not deliver the server program" >&2
           exit 1
         fi
         chown -R 1000:1000 /game
     volumes:
-      - game:/game
-      - steam:/root/.local/share/Steam # keeps the Steam login
+      - type: bind
+        source: *server-files
+        target: /game
+      - steam:/root # the Steam login token
 
-  # 2. Installs UE4SS and the listed mods into the server folder, then exits.
+  # 1. Installs UE4SS and the listed mods into the server folder, then exits.
   mtpm:
     image: ghcr.io/rafal-zelek/motortown-mod-federation/mtpm:v0.0.1-rc.8@sha256:707aac73b804514121786fe9f028371470e2254e4731d0c99bdacac5b606d98a
     user: "1000:1000"
@@ -59,12 +88,13 @@ services:
       - source: mods
         target: /profile/motortown.toml
     volumes:
-      - game:/game
-    depends_on:
-      download:
-        condition: service_completed_successfully
+      - type: bind
+        source: *server-files
+        target: /game
+        bind:
+          create_host_path: false # stop if the folder is missing
 
-  # 3. The game server, under Wine.
+  # 2. The game server, under Wine.
   server:
     image: motortown-wine:11.0
     platform: linux/amd64
@@ -97,7 +127,11 @@ services:
       - -ec
       - |
         cd /game
-        # The config lives in its own volume, outside the downloaded server.
+        if [ ! -f MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe ]; then
+          echo "The server folder has no MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe" >&2
+          exit 1
+        fi
+        # The config lives in its own volume, outside the server files.
         config=/config/DedicatedServerConfig.json
         if [ ! -s "$$config" ]; then
           # First start: the game's sample, without its example admins and with the Web API off.
@@ -112,7 +146,8 @@ services:
         # Replace the file, so that a copy you put there with another owner works too.
         cp /tmp/config.json "$$config.new"
         mv -f "$$config.new" "$$config"
-        cp -u ./*.dll MotorTown/Binaries/Win64/ # Steam libraries, next to the program
+        # Steam libraries, next to the program.
+        cp -u ./*.dll MotorTown/Binaries/Win64/ || echo "No DLL files to copy from the server folder" >&2
         /opt/wine-stable/bin/wine MotorTown/Binaries/Win64/MotorTownServer-Win64-Shipping.exe \
           'Jeju_World?listen?' -server -log -useperfthreads -unattended -nullrhi -nosound -stdout \
           -Port=7777 -QueryPort=27015 '-DediConfig=Z:\config\DedicatedServerConfig.json' &
@@ -127,7 +162,9 @@ services:
       - "7777:7777/udp"
       - "27015:27015/udp"
     volumes:
-      - game:/game
+      - type: bind
+        source: *server-files
+        target: /game
       - wine:/wine
       - config:/config
     stop_grace_period: 30s
@@ -137,7 +174,6 @@ services:
         condition: service_completed_successfully
 
 volumes:
-  game: # server files, mods, their data and your world saves
   config: # DedicatedServerConfig.json
   steam:
   wine:

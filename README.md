@@ -22,16 +22,17 @@ not that it is safe.
 
 ## Whole server in one file
 
-No server yet? [`compose.yaml`](examples/compose/compose.yaml) downloads the dedicated
-server, installs the listed mods and runs it with Docker Compose. Set your Steam login in
-it, then:
+[`compose.yaml`](examples/compose/compose.yaml) installs the listed mods and runs the
+dedicated server with Docker Compose. Put the server files from your Steam install in a
+`server` folder next to it, then:
 
 ```sh
-docker compose run --rm download   # first time: Steam Guard code
+sudo chown -R 1000:1000 server
 docker compose up -d
 ```
 
-The mod steps were run; the server download and start were not.
+No Steam password goes into the file. An optional download with a QR code login is in it
+too. The mod steps were run; that download and the server start were not.
 [Read this first](docs/containers.md#whole-server-in-one-file)
 
 ## Install a mod on a server

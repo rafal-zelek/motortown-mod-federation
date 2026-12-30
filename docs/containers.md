@@ -7,61 +7,102 @@
 ## Whole server in one file
 
 [`compose.yaml`](../examples/compose/compose.yaml) is a dedicated server with mods. Copy
-that one file into an empty folder. It runs three services in order:
+that one file into an empty folder, and put the server files in a `server` folder next to
+it. No Steam login or password goes into the file or into a variable.
 
-| Service | Does | Then |
+| Service | Does | Runs |
 | --- | --- | --- |
-| `download` | gets or updates the server with [SteamCMD](https://github.com/steamcmd/docker) | exits |
-| `mtpm` | installs UE4SS and the listed mods | exits |
-| `server` | runs the game under WineHQ 11.0, in an image built from the file | stays |
-
-A step starts only if the one before it succeeded.
+| `mtpm` | installs UE4SS and the listed mods into the server folder, then exits | on `up` |
+| `server` | runs the game under WineHQ 11.0, in an image built from the file | on `up`, after `mtpm` succeeded |
+| `download` | gets or updates the server files with [DepotDownloader](https://github.com/SteamRE/DepotDownloader) | only when [you run it](#or-download-with-a-qr-code-login) |
 
 **What was run, and what was not.** The server has not been started from this file.
 
 | Part | State |
 | --- | --- |
 | `docker compose config`, Dockerfile check | pass |
-| `mtpm`: install, change a version, remove, add, mod data kept | run with the real image and mod |
+| `mtpm`: install, change a version, remove, add, mod data kept | run with the real image and mod, in a named volume |
+| `mtpm` install into the bind-mounted `server` folder | run on macOS with an otherwise empty folder; not on Linux, where file owners count |
 | image's Wine install commands | run in a `debian` container; the image itself was not built |
 | `DedicatedServerConfig.json` step | its `jq` commands run on the game's own sample file, outside the container |
 | start command, `-DediConfig`, settings keys, save folder | from the `ReadMe.txt` and sample that ship with the server; not run |
-| Steam download | **not run**: needs a Steam account, and SteamCMD crashed under QEMU on an Apple Silicon Mac |
+| getting the files with the Steam client | **not run** |
+| `download`: image build, QR login, stored login, the download | **not run by us**; written from the DepotDownloader 3.4.0 README and source |
 | server under Wine | **not run**: no game files, and Wine aborted under the same emulation |
-| branch name, branch password, anonymous login | **not verified**: taken from community projects |
+| branch name and password | **not verified**: taken from community projects |
 | `-DediConfig` path under Wine (`Z:\config\…`) | **not verified** |
 
 Use an x86-64 Linux machine. The file does not work on an Apple Silicon Mac.
 
+### Get the server files
+
+The server's `ReadMe.txt` says to start it "using RunDedicatedServer.bat or through the
+Steam Library (Steam login required)". It does not say how to download or update it. The
+steps below were not tried for this page.
+
+1. In Steam on any PC, open the Library and show **Tools**.
+2. Install **Motor Town: Behind The Wheel - Dedicated Server** (app `2223650`).
+3. If there are no server files after that, choose a branch in its **Properties**,
+   **Betas**. Community projects give the password `motortowndedi` and name the branch
+   `test`, `test2` or `beta`. Neither is verified.
+4. Copy the installed folder to `server`, so that `server/MotorTown/` exists. A copy of an
+   existing dedicated server install works the same way.
+
 ### Start
 
-You need Docker with Compose 2.23.1 or newer, and several GB of disk.
+You need Docker with Compose 2.23.1 or newer.
 
-1. In the file, set `STEAM_USER`, `STEAM_PASSWORD`, `SERVER_NAME` and `SERVER_PASSWORD`.
-   Write a `$` in a value as `$$`. The file then holds your Steam password: keep it
-   private.
-2. Log in once, and enter the Steam Guard code when SteamCMD asks:
+1. In `compose.yaml`, set `SERVER_NAME` and `SERVER_PASSWORD`. Write a `$` as `$$`.
+2. Give the folder to the user that `mtpm` and the server run as, then start:
 
 ```sh
-docker compose run --rm download
-```
-
-3. Start:
-
-```sh
+sudo chown -R 1000:1000 server
 docker compose up -d
 docker compose logs -f
 ```
 
-Open UDP ports 7777 and 27015.
+Open UDP ports 7777 and 27015. To keep the files elsewhere, change `x-server-files` at the
+top of the file.
 
-**Steam account.** Community projects report that anonymous login cannot download this
-server (app `2223650`) and that the account must own the game. The server is on a
-password-protected branch. If SteamCMD refuses the branch, change `STEAM_BRANCH`: those
-projects use `test`, `test2` or `beta`, all with the password in the file.
+**Update the server.** `docker compose down`, copy the newer files over the folder without
+deleting it, and repeat the two commands `chown` and `up`. A game update can break a mod.
+
+### Or download with a QR code login
+
+Instead of copying, let the file's `download` service fill the folder. It is off unless you
+ask for it, and **we have not run it**. You need a Steam account that owns the game;
+anonymous login does not work for this server. Stop the server first.
+
+```sh
+mkdir -p server
+docker compose --profile download run --rm download
+```
+
+1. At the question, press Enter.
+2. A QR code appears in the terminal. Scan it with the Steam mobile app and approve. You
+   type no password.
+3. To update later, run the same command and type your account name. No QR code or
+   password should be needed.
+
+It changes the owner of the folder to `1000:1000`.
+
+**A Steam login token is stored** in the Docker volume `motortown_steam`. Whoever can use
+Docker on that machine can use it. To remove it:
+
+```sh
+docker volume rm motortown_steam
+```
+
+**Checksum.** The image downloads the DepotDownloader 3.4.0 release for Linux x64. The
+release publishes no checksum, so `x-depotdownloader-sha256` at the top of the file is
+empty and the download is not checked. To pin it, put the SHA-256 of a copy that you trust
+there.
+
+If Steam refuses the branch, change `x-steam-branch` at the top of the file. Community
+projects use `test`, `test2` or `beta`.
 
 **Server settings.** The server reads `DedicatedServerConfig.json` from the `config`
-volume, outside the downloaded server, through `-DediConfig`. The first start makes it
+volume, outside the server files, through `-DediConfig`. The first start makes it
 from the game's sample, without the example admins and with the Host Web API off. Each
 start writes the `SERVER_*` and `MAX_PLAYERS` values into it. To change other settings,
 copy it out, edit it and copy it back:
@@ -72,7 +113,7 @@ docker compose cp DedicatedServerConfig.json server:/config/
 docker compose restart server
 ```
 
-The server's `ReadMe.txt`, in the `game` volume, explains each setting. The server starts
+The server's `ReadMe.txt`, in the server folder, explains each setting. The server starts
 even if it cannot read the file, so check what it read:
 
 ```sh
@@ -103,12 +144,10 @@ docker compose down && docker compose up -d
 | another `version` | that version replaces the old one; nothing updates by itself |
 | a deleted line | the mod is removed; its data in `mtmod/data/` stays |
 
-Stop the server first, as above: `docker compose up` on a running server runs `download`
-and `mtpm` again while the game runs. `down` keeps the volumes. **`down -v` deletes them,
-with your world saves.** The saves are in the `game` volume, in
-`MotorTown/Saved/SaveGames/Characters` and `Worlds`: back them up.
-
-`down` and `up` also update the server itself. A game update can break a mod.
+Stop the server first, as above: `docker compose up` on a running server runs `mtpm`
+again while the game runs. `down` keeps the server folder and the volumes. **`down -v`
+deletes the volumes, with your server settings.** The world saves are in the server folder,
+in `MotorTown/Saved/SaveGames/Characters` and `Worlds`: back them up.
 
 To change a mod's switches or settings, write that mod as a table instead of one line,
 as in the [settings file](mtpm.md#settings-file). If the [virus scan](mtpm.md#virus-scan-results)
@@ -117,8 +156,8 @@ stops a mod, add the `security` table from that page: `--allow` cannot write int
 
 ### Reproducibility
 
-The file uses no lock file that you keep. `mtpm` writes `motortown.lock` into the `game`
-volume, but it runs without `--locked`, so every start asks GitHub and needs the network
+The file uses no lock file that you keep. `mtpm` writes `motortown.lock` into the server
+folder, but it runs without `--locked`, so every start asks GitHub and needs the network
 and `api.github.com`. Without it the server does not start. Versions are exact, so the
 same list installs the same releases.
 
