@@ -156,8 +156,9 @@ mtmod catalog --check
 
 ## reload
 
-Loads changed Lua files into a running test server, without a restart. It needs
-[`hot_reload = true`](lua-api.md#start-and-reload). Run it in the server folder:
+Loads changed Lua files into a running game or server, without a restart. It needs
+[`hot_reload = true`](lua-api.md#start-and-reload). Run it in the game or server folder.
+[The whole loop](hot-reload.md)
 
 ```sh
 mtmod reload rafal.production-export
@@ -174,7 +175,7 @@ new code fails, the old code keeps running:
 runtime refused reload: …/mtmod/mods/rafal.production-export/Scripts/main.lua:1: boom
 ```
 
-`--root DIR` names the server folder, `--timeout 30s` waits longer than 10 seconds.
+`--root DIR` names that folder, `--timeout 30s` waits longer than 10 seconds.
 
 ## Inspect and compare
 
