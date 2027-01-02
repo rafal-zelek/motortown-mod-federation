@@ -28,8 +28,9 @@ end
 
 -- Every native call as "<copy> <symbol>", and the functions of every copy.
 local calls, copies, numbers = {}, {}, {}
+local realLoadlib = package.loadlib
 local function loadlib(path, symbol)
-    local fn, err, where = package.loadlib(path, symbol)
+    local fn, err, where = realLoadlib(path, symbol)
     if not fn then
         return nil, err, where
     end
@@ -43,6 +44,15 @@ local function loadlib(path, symbol)
         calls[#calls + 1] = number .. " " .. symbol
         return fn(...)
     end
+end
+package.loadlib = loadlib
+local endPlay
+RegisterEndPlayPreHook = function(callback)
+    assert(not endPlay, "registered twice")
+    endPlay = callback
+end
+local function ends(reason)
+    endPlay({}, { get = function() return reason end })
 end
 local function called()
     local text = table.concat(calls, ", ")
@@ -133,7 +143,7 @@ same(threads(), quiet + 1)
 
 -- A shutdown that fails or throws refuses the reload; the next one asks again.
 local second = #copies
-local attempts = assert(package.loadlib(host.owners[id].nativeCopy, "shutdown_attempts"))
+local attempts = assert(realLoadlib(host.owners[id].nativeCopy, "shutdown_attempts"))
 keepsRunning(second, reload(), "the running DLL refused to shut down: a job is still running")
 keepsRunning(second, reload(), "the running DLL refused to shut down: the socket is stuck")
 same(attempts(), 2)
@@ -156,6 +166,31 @@ assert(response.status == "ok", response.message)
 same(called(), third .. " worker_start, " .. third .. " worker_count, " .. third .. " mtmod_shutdown")
 same(threads(), quiet)
 assert(output[1]:match("^%[hello%-worker%] the worker counted to %d+\n$"), output[1])
+
+-- An orderly exit: one shutdown, and nothing of the mod runs after it. A map change is none.
+tick()
+called()
+local last = #copies
+ends(1)
+same(called(), "")
+same(threads(), quiet + 1)
+ends(4)
+same(called(), last .. " mtmod_shutdown")
+same(threads(), quiet)
+same(output[#output], "[MTModHost] mod you.hello-worker at exit: DLL shut down\n")
+ends(4)
+tick()
+same(called(), "")
+
+-- The same without hot reload, with a DLL that cannot stop: the exit goes on.
+write(mod .. "/native/worker.dll", contents(stubborn))
+endPlay = nil
+local static = Host.new(root, json)
+static:activate(static:prepare(id))
+tick()
+same(threads(), quiet + 1)
+ends(4)
+assert(output[#output]:find("refused to shut down: a job is still running", 1, true), output[#output])
 realPrint(
-    "Native shutdown: real threads; 3 reloads each joined the old worker before the new start, 2 failed shutdowns and 2 broken loads kept it"
+    "Native shutdown: real threads; 3 reloads each joined the old worker before the new start, 2 failed shutdowns and 2 broken loads kept it; an orderly exit joined it"
 )

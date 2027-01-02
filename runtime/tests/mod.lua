@@ -32,7 +32,10 @@ end
 FindFirstOf = function() end
 FindAllOf = function() end
 StaticFindObject = function() end
-package.loadlib = function()
+package.loadlib = function(_, symbol)
+    if symbol == "mtmod_shutdown" then
+        return nil, "no such export", "init"
+    end
     return function() end
 end
 local realPrint = print

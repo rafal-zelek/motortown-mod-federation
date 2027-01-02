@@ -21,6 +21,9 @@ UnregisterHook = function(_, pre)
 end
 local samples = 0
 package.loadlib = function(path, symbol)
+    if symbol == "mtmod_shutdown" then
+        return nil, "no such export", "init"
+    end
     assert(path:match("/native/sample.dll$") and symbol == "fixture_sample")
     return function()
         samples = samples + 1

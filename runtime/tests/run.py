@@ -111,7 +111,7 @@ def shutdown_fixture(root):
         "entrypoints": {"lua": "Scripts/main.lua", "native": "native/worker.dll"},
     }))
     for source, library in (
-        (example / "src/worker.cpp", mod / "native/worker.dll"),
+        (example / "src/worker.cpp", root / "worker.dll"),
         (TESTS / "native/stubborn.cpp", root / "stubborn.dll"),
     ):
         subprocess.run([
@@ -120,6 +120,8 @@ def shutdown_fixture(root):
             "-I", str(TESTS / "native"), "-I", str(TESTS.parents[1] / "native"),
             str(source), "-o", str(library), "-ldl",
         ], check=True)
+    # Copied: macOS takes a library built at a path for the one it loads from there.
+    shutil.copyfile(root / "worker.dll", mod / "native/worker.dll")
     execute("shutdown.lua", root, SCRIPTS, root / "stubborn.dll", threads, time.sleep)
 
 

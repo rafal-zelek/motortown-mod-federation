@@ -6,7 +6,10 @@ LoopInGameThreadWithDelay = function()
     return 1
 end
 CancelDelayedAction = function() end
-package.loadlib = function(path)
+package.loadlib = function(path, symbol)
+    if symbol == "mtmod_shutdown" then
+        return nil, "no such export", "init"
+    end
     loaded[#loaded + 1] = path
     return function() end
 end

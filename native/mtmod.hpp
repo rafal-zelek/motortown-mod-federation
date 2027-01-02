@@ -22,8 +22,9 @@
 // The host calls it on the game thread before a reload first calls the new copy of the DLL.
 // Returning means that nothing of this copy runs any more. If it cannot stop,
 // `lua.fail("why")` or a C++ exception refuses the reload, and this copy stays in use: fail
-// before you stop anything. It is not called when the game exits, so keep a std::thread
-// behind a pointer: the destructor of one that was not joined would end in a crash.
+// before you stop anything. It is also called once when the game quits in an orderly way,
+// but not after a crash or a kill, so keep a std::thread behind a pointer: the destructor of
+// one that was not joined would end in a crash.
 //
 // Copy this file next to your source. It needs C++17 for Windows x64 and no other files.
 // Made for UE4SS 4.0.0.
@@ -64,8 +65,9 @@
     }                                                                                        \
     static void name##_body([[maybe_unused]] mtmod::Call &lua)
 
-// Defines what the DLL does before a hot reload replaces it; at most once in a DLL. Once it
-// has worked, another call does nothing. Its body gets `lua` only for lua.fail().
+// Defines what the DLL does before a hot reload replaces it or the game quits; at most once
+// in a DLL. Once it has worked, another call does nothing. Its body gets `lua` only for
+// lua.fail().
 #define MTMOD_SHUTDOWN                                                                       \
     static void mtmod_shutdown_body(mtmod::Call &lua);                                       \
     extern "C" __declspec(dllexport) int mtmod_shutdown(void *state) {                       \

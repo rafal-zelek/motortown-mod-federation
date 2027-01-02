@@ -39,14 +39,10 @@ return function(loadlib)
         -- All functions of one load come from one copy, so they share its variables.
         local fn, err = loadlib(owner.nativeCopy, symbol)
         if not fn then
-            if owner.shutdown == nil then
+            if #owner.functions == 0 then
                 owner.nativeCopy = nil
             end
             return nil, err
-        end
-        -- MTMOD_SHUTDOWN of mtmod.hpp exports it. false: the DLL has none.
-        if owner.shutdown == nil then
-            owner.shutdown = loadlib(owner.nativeCopy, "mtmod_shutdown") or false
         end
         return fn
     end
