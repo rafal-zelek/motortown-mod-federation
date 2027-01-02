@@ -193,6 +193,8 @@ The next reload asks again. Once it worked, it is not run a second time.
   `native/hello.dll`, so it still finds files beside itself. Do not rely on its file name.
   Each start of the game and each reload makes one. The next start deletes the old ones,
   and `mtpm` ignores them. The game must be able to write to `mtmod/mods/<id>/`.
+  Host 1.2.0 and older left copies as `mtmod/control/native-*.dll`: delete them while the
+  game is stopped.
 
 ## Settings
 
