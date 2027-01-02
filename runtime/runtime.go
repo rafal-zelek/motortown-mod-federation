@@ -18,6 +18,11 @@ var files embed.FS
 //go:embed proxy/version.dll
 var ServerProxy []byte
 
+// nativeBridge connects the DLLs of mods with UE4SS's Lua.
+//
+//go:embed native/mtmod.dll
+var nativeBridge []byte
+
 // Version and Protocol are the runtime contract declared by the Lua host.
 var (
 	Version  = hostConstant(`VERSION = "([0-9.]+)"`)
@@ -61,7 +66,7 @@ func protocolNumber(value string) int {
 // Settings and mods.txt are deliberately excluded: installers must merge their
 // owned values.
 func Files(hotReload bool) (map[string][]byte, error) {
-	result := map[string][]byte{}
+	result := map[string][]byte{"Mods/MTModHost/Scripts/mtmod.dll": nativeBridge}
 	entries, err := files.ReadDir("lua")
 	if err != nil {
 		return nil, err

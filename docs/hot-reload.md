@@ -149,7 +149,8 @@ variables at their first values. What the old copy has to do depends on the DLL:
   [hello-native](../examples/hello-native/README.md).
 - **It keeps something between calls**: a thread, a socket, a file, a hook, a game pointer.
   Then it needs `MTMOD_SHUTDOWN` from [`mtmod.hpp`](../native/mtmod.hpp), which stops and
-  releases all of it, as in [hello-worker](../examples/hello-worker/README.md). Without it
+  releases all of it, as in [hello-worker](../examples/hello-worker/README.md); in Rust it
+  is [`mtmod::shutdown!`](../examples/hello-rust-sqlite/README.md). Without it
   the old thread runs on beside the new one. Federation cannot detect that.
 
 ```cpp
@@ -162,7 +163,7 @@ MTMOD_SHUTDOWN {
 
 The order of a reload:
 
-1. The new Lua file runs and the new DLL is opened. None of its functions is called, but
+1. The new Lua file runs and the new DLL is opened. None of your functions is called, but
    its static constructors run, so do not start anything there.
 2. The new timers and hooks are registered, still silent.
 3. `MTMOD_SHUTDOWN` of the old copy runs, on the game thread. The game waits, so be quick,
@@ -247,11 +248,11 @@ servers get hot reload only if they turn it on.
 
 ## What was checked
 
-The commands ran on macOS in stand-in game folders with the real UE4SS archive: `hello-mod`
-and `hello-native`, and the switch to a release and back with a test release of
+The commands ran on macOS in stand-in game folders with the real UE4SS archive: `hello-mod`,
+`hello-native` and `hello-rust-sqlite`, the last with libraries built for macOS, and the switch to a release and back with a test release of
 `motortown-companion`. The installed host ran in a test process with stand-ins for the
-UE4SS functions; it opens a DLL but does not run it. A separate
-test, on macOS and Linux, builds the source of `hello-worker` for that system and reloads it
-with real threads; the exit is a stand-in there. A test in CI replaces files next to a loaded
+UE4SS functions; it opens a DLL but does not run it. Another
+test [reloads DLLs with real threads](native-mods.md#what-was-checked); the exit is a
+stand-in there. A test in CI replaces files next to a loaded
 DLL on Windows. Not run: the real game or server and its exit, Wine, the commands on
 this page on Windows, PowerShell.

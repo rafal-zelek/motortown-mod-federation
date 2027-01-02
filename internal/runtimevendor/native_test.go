@@ -11,39 +11,42 @@ import (
 	"github.com/rafal-zelek/motortown-mod-federation/internal/manifest"
 )
 
-const nativeHeader = "../../native/mtmod.hpp"
+// bridgeSource is the only file that knows names inside UE4SS.dll.
+const bridgeSource = "../../runtime/native/mtmod.c"
 
-// Authors copy a whole example folder, so each one carries its own copy of the header.
-func TestExamplesHaveTheCurrentNativeHeader(t *testing.T) {
-	want, err := os.ReadFile(nativeHeader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, example := range []string{"hello-native", "hello-worker"} {
-		name := "examples/" + example + "/src/mtmod.hpp"
-		got, err := os.ReadFile("../../" + name)
+// Authors copy a whole example folder, so each one carries its own copy of the headers.
+func TestExamplesHaveTheCurrentHeaders(t *testing.T) {
+	for _, header := range []string{"mtmod.h", "mtmod.hpp"} {
+		want, err := os.ReadFile("../../native/" + header)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("%s differs from native/mtmod.hpp; copy it again", name)
+		for _, example := range []string{"hello-native", "hello-worker"} {
+			name := "examples/" + example + "/src/" + header
+			got, err := os.ReadFile("../../" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s differs from native/%s; copy it again", name, header)
+			}
 		}
 	}
 }
 
-func TestPinnedUE4SSExportsNativeHeaderSymbols(t *testing.T) {
+func TestPinnedUE4SSExportsTheBridgeSymbols(t *testing.T) {
 	localZIP := os.Getenv("MTMOD_UE4SS_TEST_ARCHIVE")
 	if localZIP == "" {
-		t.Skip("set MTMOD_UE4SS_TEST_ARCHIVE to the pinned official UE4SS archive to check the symbols of mtmod.hpp")
+		t.Skip("set MTMOD_UE4SS_TEST_ARCHIVE to the pinned official UE4SS archive to check the symbols of mtmod.c")
 	}
-	header, err := os.ReadFile(nativeHeader)
+	source, err := os.ReadFile(bridgeSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	symbols := regexp.MustCompile(`"(\?[^"]+)"`).FindAllSubmatch(header, -1)
-	entries := regexp.MustCompile(`(?m)^    X\(`).FindAll(header, -1)
+	symbols := regexp.MustCompile(`"(\?[^"]+)"`).FindAllSubmatch(source, -1)
+	entries := regexp.MustCompile(`(?m)^    X\(`).FindAll(source, -1)
 	if len(symbols) == 0 || len(symbols) != len(entries) {
-		t.Fatalf("found %d symbols in %d entries of mtmod.hpp", len(symbols), len(entries))
+		t.Fatalf("found %d symbols in %d entries of mtmod.c", len(symbols), len(entries))
 	}
 	files, err := Files(t.Context(), manifest.Client, t.TempDir(), localZIP)
 	if err != nil {

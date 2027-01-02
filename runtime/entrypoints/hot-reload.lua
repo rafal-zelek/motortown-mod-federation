@@ -8,6 +8,6 @@ end
 local json = assert(loadfile(scripts .. "/json.lua"))()
 local Host = assert(loadfile(scripts .. "/host.lua"))()
 local nativeLoader = assert(loadfile(scripts .. "/native-reload.lua"))()(package.loadlib)
-local host = Host.new(root, json, nil, nativeLoader)
+local host = Host.new(root, json, nil, nativeLoader, scripts .. "/mtmod.dll")
 host:start()
 assert(loadfile(scripts .. "/dev.lua"))()(host)

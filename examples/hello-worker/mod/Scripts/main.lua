@@ -1,16 +1,19 @@
--- Starts the worker thread of the DLL and logs how far it got.
+-- Calls the DLL once per interval and logs how many calls there were, over all starts.
 local function log(text)
     print("[hello-worker] " .. text .. "\n") -- goes to UE4SS.log
 end
 
-local start = assert(package.loadlib(mtmod_context.native_path, "worker_start"))
-local count = assert(package.loadlib(mtmod_context.native_path, "worker_count"))
+local start = assert(package.loadlib(mtmod_context.native_path, "counter_start"))
+local add = assert(package.loadlib(mtmod_context.native_path, "counter_add"))
 
 -- A DLL function may only be called from a timer or a hook, so not right here.
 ExecuteInGameThread(function()
-    start()
+    local _, problem = start(mtmod_context.data_root)
+    if problem then
+        log("cannot start: " .. problem)
+    end
 end)
 LoopInGameThreadWithDelay(mtmod_context.config.interval_seconds * 1000, function()
-    local number, reason = count()
-    log(number and "the worker counted to " .. number or "no count: " .. tostring(reason))
+    local total, problem = add()
+    log(total and "call " .. total or "no total: " .. tostring(problem))
 end)

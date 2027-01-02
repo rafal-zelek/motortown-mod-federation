@@ -37,6 +37,7 @@ the mod's `payload/mtmod-runtime.json`.
 | **client:** `dwmapi.dll` | UE4SS ZIP | `Win64/dwmapi.dll` |
 | **server:** `motortown-federation-version.dll` | release asset | `Win64/version.dll` (rename it) |
 | `runtime/lua/host.lua`, `runtime/lua/json.lua` | source ZIP | `Win64/ue4ss/Mods/MTModHost/Scripts/` |
+| `runtime/native/mtmod.dll`, in releases that have it | source ZIP | `Win64/ue4ss/Mods/MTModHost/Scripts/` |
 | `runtime/entrypoints/static.lua` | source ZIP | `Win64/ue4ss/Mods/MTModHost/Scripts/main.lua` (rename it) |
 | everything inside `payload/` | mod ZIP | `mtmod/mods/<id>/` |
 

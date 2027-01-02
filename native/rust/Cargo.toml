@@ -1,0 +1,12 @@
+[package]
+name = "mtmod"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Motor Town mods in Rust: the DLL side of Mod Federation"
+publish = false
+
+# The test library: every feature of this crate, for runtime/tests/native.
+[[example]]
+name = "probe"
+crate-type = ["cdylib"]

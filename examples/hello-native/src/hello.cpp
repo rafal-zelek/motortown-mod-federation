@@ -1,5 +1,6 @@
 // The DLL of the hello-native example. mtmod.hpp explains what a DLL and Lua can exchange.
 #include "mtmod.hpp"
+#include <stdio.h>
 
 // greet(name) returns the greeting.
 MTMOD_FUNCTION(hello_greet) {

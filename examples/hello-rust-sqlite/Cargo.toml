@@ -1,0 +1,18 @@
+[package]
+name = "hello_rust_sqlite"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# In your own repository:
+# mtmod = { git = "https://github.com/rafal-zelek/motortown-mod-federation" }
+mtmod = { path = "../../native/rust" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[profile.release]
+strip = true

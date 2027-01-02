@@ -7,4 +7,4 @@ for _ = 1, 7 do
 end
 local json = assert(loadfile(scripts .. "/json.lua"))()
 local Host = assert(loadfile(scripts .. "/host.lua"))()
-Host.new(root, json):start()
+Host.new(root, json, nil, nil, scripts .. "/mtmod.dll"):start()
