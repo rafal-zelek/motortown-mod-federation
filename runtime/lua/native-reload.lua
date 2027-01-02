@@ -1,40 +1,33 @@
--- Opt-in stateless sampler activation. Old DLLs remain loaded until process exit.
--- No FreeLibrary/dlclose, worker cancellation or retained-pointer inference.
+-- Gives every load of a mod its own copy of the DLL, so a new copy starts beside the old
+-- one. Nothing is unloaded: code that still points into an old copy, such as a hook or a
+-- thread the mod forgot, would crash the game. A leaked image only costs memory.
 return function(root, loadlib)
     local sequence = 0
-    return function(owner, previous, path, symbol, descriptor, requestToken)
-        local declaration = descriptor.native_reload
-        local cooperative = type(declaration) == "table"
-            and declaration.contract == "stateless-sampler-v1"
-            and type(declaration.symbol) == "string"
-            and declaration.symbol:match("^[A-Za-z_][A-Za-z0-9_]*$")
-            and symbol == declaration.symbol
-        owner.nativeContract = cooperative
-        if previous then
-            local unchanged = previous.native[path] == owner.native[path]
-            assert(
-                unchanged or (cooperative and previous.nativeContract),
-                "restart required: native binary has no cooperative stateless sampler contract"
-            )
+    return function(owner, path, symbol, requestToken)
+        if not owner.nativeCopy then
+            sequence = sequence + 1
+            local token = requestToken
+                or string.format("%08x%08x", math.random(0, 0x7fffffff), math.random(0, 0x7fffffff))
+            assert(token:match("^[a-f0-9]+$"), "invalid native generation token")
+            local copy = root .. "/mtmod/control/native-" .. owner.name .. "-" .. token .. "-" .. sequence .. ".dll"
+            local file = assert(io.open(copy, "wb"), "cannot stage native generation")
+            assert(file:write(owner.native[path]))
+            assert(file:close())
+            owner.nativeCopy = copy
         end
-        if not cooperative then
-            return loadlib(path, symbol)
-        end
-        sequence = sequence + 1
-        local token = requestToken or string.format("%08x%08x", math.random(0, 0x7fffffff), math.random(0, 0x7fffffff))
-        assert(token:match("^[a-f0-9]+$"), "invalid native generation token")
-        local versionPath = root .. "/mtmod/control/native-" .. owner.name .. "-" .. token .. "-" .. sequence .. ".dll"
-        local file = assert(io.open(versionPath, "wb"), "cannot stage native generation")
-        assert(file:write(owner.native[path]))
-        assert(file:close())
-        local fn, err = loadlib(versionPath, symbol)
+        -- All functions of one load come from one copy, so they share its variables.
+        local fn, err = loadlib(owner.nativeCopy, symbol)
         if not fn then
-            os.remove(versionPath)
+            if owner.shutdown == nil then
+                os.remove(owner.nativeCopy)
+                owner.nativeCopy = nil
+            end
             return nil, err
         end
-        -- The function is invoked only by owned game-thread callbacks after the
-        -- candidate becomes active. Validation never calls a native export.
-        owner.nativeGeneration = versionPath
+        -- MTMOD_SHUTDOWN of mtmod.hpp exports it. false: the DLL has none.
+        if owner.shutdown == nil then
+            owner.shutdown = loadlib(owner.nativeCopy, "mtmod_shutdown") or false
+        end
         return fn
     end
 end

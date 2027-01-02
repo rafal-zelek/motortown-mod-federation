@@ -8,7 +8,6 @@ what your mod is, needs and lets the operator set.
 - [`[compatibility]`](#compatibility)
 - [`[entrypoints]`](#entrypoints)
 - [`[features]` and `[config]`](#features-and-config)
-- [`[native_reload]`](#native_reload)
 - [Several mods](#several-mods)
 - [What goes into the mod](#what-goes-into-the-mod)
 
@@ -132,19 +131,6 @@ seconds = { type = "integer", default = 60, min = 1, max = 3600 }
 A feature is a `boolean` with a `default`. A setting is a `string`, `boolean`, `integer`
 or `number` with a `default`; numbers can have `min` and `max`. Tables can be nested,
 lists are not supported. `mtpm` refuses a wrong type or value.
-
-## `[native_reload]`
-
-Lets a changed DLL load without a server restart, when the operator has hot reload on.
-
-```toml
-[native_reload]
-contract = "stateless-sampler-v1"
-symbol = "exported_function"
-```
-
-Both are required. `symbol` is the exported C function. You promise that it keeps no
-state, threads or pointers after it returns. [Details](../runtime/README.md#native-reload)
 
 ## Several mods
 

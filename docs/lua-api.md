@@ -324,7 +324,7 @@ print("[hello-mod] host " .. mtmod_context.runtime_version .. "\n")
 ```
 
 ```text
-[hello-mod] host 1.1.0
+[hello-mod] host 1.2.0
 ```
 
 ### `protocol`
@@ -466,9 +466,11 @@ Rules:
   [can freeze or crash the game](https://github.com/UE4SS-RE/RE-UE4SS/issues/1476).
 - With a UE4SS other than 4.0.0 the header may not find what it needs. Lua then gets `nil`
   and a message, or no values at all.
+- A DLL that keeps a thread, a socket, a hook or a game pointer between calls needs
+  [`MTMOD_SHUTDOWN`](hot-reload.md#a-mod-with-a-dll), so that a hot reload can replace it.
 
-[Hello Native](../examples/hello-native/README.md) is a complete mod. A changed DLL needs a
-server restart, unless the recipe has [`[native_reload]`](recipe.md#native_reload).
+[Hello Native](../examples/hello-native/README.md) is a complete mod,
+[Hello Worker](../examples/hello-worker/README.md) one with a thread.
 
 No DLL was called in the game yet. The header was tested in an x64 emulator that runs the
 Lua code of the real `UE4SS.dll` 4.0.0 with stand-ins for Windows. That does not cover
@@ -527,7 +529,8 @@ server down.
 ## Start and reload
 
 The host runs your main file at server start, dependencies first. There is no unload
-function, and a reload starts your Lua variables again. Save what must survive.
+function for Lua, and a reload starts your Lua variables again. Save what must survive. A
+DLL can have a [shutdown](hot-reload.md#a-mod-with-a-dll).
 
 ```lua
 local path = mtmod_context.data_root .. "/count.txt"

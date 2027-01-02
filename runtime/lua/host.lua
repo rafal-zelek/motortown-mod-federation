@@ -3,7 +3,7 @@ local Host = {}
 Host.__index = Host
 -- The runtime contract mods and mtmod reload see. The Go side reads both values
 -- from these lines, so they are declared nowhere else.
-Host.VERSION = "1.1.0"
+Host.VERSION = "1.2.0"
 Host.PROTOCOL = 1
 local function read(path)
     local f = assert(io.open(path, "rb"), "cannot read " .. path)
@@ -52,7 +52,7 @@ function Host:prepare(name, previous, token)
     assert(type(descriptor.entrypoints) == "table" and relative(descriptor.entrypoints.lua), "invalid Lua entrypoint")
     local effective = self.json.decode(read(self.root .. "/mtmod/config/" .. name .. ".json"))
     assert(type(effective.features) == "table" and type(effective.config) == "table", "invalid effective config")
-    local owner = { active = false, registrations = {}, native = {}, name = name, root = root }
+    local owner = { active = false, registrations = {}, native = {}, functions = {}, name = name, root = root }
     local env = {}
     setmetatable(env, { __index = self.api })
     env._G = env
@@ -129,7 +129,7 @@ function Host:prepare(name, previous, token)
         owner.native[path] = read(path)
         local fn, err
         if self.nativeLoader then
-            fn, err = self.nativeLoader(owner, previous, path, symbol, descriptor, token)
+            fn, err = self.nativeLoader(owner, path, symbol, token)
         else
             if previous then
                 assert(previous.native[path] == owner.native[path], "restart required: native entrypoint changed")
@@ -139,9 +139,12 @@ function Host:prepare(name, previous, token)
         if not fn then
             return nil, err
         end
+        -- close() drops the function, also when something still holds this wrapper.
+        local slot = #owner.functions + 1
+        owner.functions[slot] = fn
         return function(...)
             assert(owner.active, "native invocation requires an active callback owner")
-            return fn(...)
+            return owner.functions[slot](...)
         end
     end
     -- These APIs cannot be owned safely by this host. Fail explicitly rather
@@ -251,12 +254,28 @@ function Host:prepare(name, previous, token)
     end
     return owner
 end
-function Host:activate(owner)
+-- Asks the DLL of a running mod to stop what it started. Raises if it did not.
+local function shutdown(owner)
+    if not owner.shutdown then
+        return
+    end
+    local ok, done, problem = pcall(owner.shutdown)
+    if not ok then
+        done, problem = nil, done
+    end
+    assert(done == true, "the running DLL refused to shut down: " .. tostring(problem or "no reason given"))
+end
+-- With `previous`, the running load of the same mod, the new one replaces it. The old
+-- DLL shuts down after everything that can fail and before the new DLL is first called.
+function Host:activate(owner, previous)
     local ok, err = pcall(function()
         for _, item in ipairs(owner.registrations) do
             if not item.disabled and not item.live then
                 item.live = item.start()
             end
+        end
+        if previous then
+            shutdown(previous)
         end
     end)
     if not ok then
@@ -265,6 +284,9 @@ function Host:activate(owner)
     end
     owner.active = true
     self.owners[owner.name] = owner
+    if previous then
+        self:close(previous)
+    end
 end
 function Host:close(owner)
     owner.active = false
@@ -275,6 +297,8 @@ function Host:close(owner)
             item.live = nil
         end
     end
+    owner.functions = {}
+    owner.shutdown = nil
 end
 -- A broken index stops the host. A broken mod stays inactive, together with the
 -- mods that depend on it, and every other mod still starts.

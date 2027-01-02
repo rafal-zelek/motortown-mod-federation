@@ -13,18 +13,21 @@ import (
 
 const nativeHeader = "../../native/mtmod.hpp"
 
-// Authors copy the whole example folder, so it carries its own copy of the header.
-func TestExampleHasTheCurrentNativeHeader(t *testing.T) {
+// Authors copy a whole example folder, so each one carries its own copy of the header.
+func TestExamplesHaveTheCurrentNativeHeader(t *testing.T) {
 	want, err := os.ReadFile(nativeHeader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile("../../examples/hello-native/src/mtmod.hpp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatal("examples/hello-native/src/mtmod.hpp differs from native/mtmod.hpp; copy it again")
+	for _, example := range []string{"hello-native", "hello-worker"} {
+		name := "examples/" + example + "/src/mtmod.hpp"
+		got, err := os.ReadFile("../../" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s differs from native/mtmod.hpp; copy it again", name)
+		}
 	}
 }
 

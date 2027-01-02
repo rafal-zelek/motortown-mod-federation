@@ -49,7 +49,7 @@ func TestControlLockRecoversExistingFile(t *testing.T) {
 
 // The lock pins both values, so a change to the Lua host has to be deliberate.
 func TestContractComesFromTheLuaHost(t *testing.T) {
-	if Version != "1.1.0" || Protocol != 1 {
+	if Version != "1.2.0" || Protocol != 1 {
 		t.Fatalf("runtime %q, protocol %d", Version, Protocol)
 	}
 }

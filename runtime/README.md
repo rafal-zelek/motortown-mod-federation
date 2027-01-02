@@ -14,7 +14,7 @@ Internals of the shared runtime, for work on Federation itself. To write a mod, 
 
 `mtpm` installs the pinned official UE4SS 4.0.0 and the host (`lua/`, with one of
 `entrypoints/`) as the UE4SS mod `MTModHost`. `lua/host.lua` declares the host version
-(1.1.0) and the protocol (1); the Go code reads both from there. On a dedicated server
+(1.2.0) and the protocol (1); the Go code reads both from there. On a dedicated server
 UE4SS starts through the [`version.dll` proxy](proxy/README.md).
 
 In the game folder:
@@ -56,12 +56,15 @@ code. A missing reply means unconfirmed, not rolled back.
 
 ## Native reload
 
-A changed DLL needs a restart, unless hot reload is on and the recipe declares
-`[native_reload]` with `contract = "stateless-sampler-v1"` and the exported `symbol`.
-The author promises synchronous, stateless calls: no threads, kept pointers, callbacks or
-state after return. The host loads the new bytes under a new file name in
-`mtmod/control/` and never unloads old DLLs. A missing export keeps the old code. Do not
-delete those files while the game runs.
+With hot reload on, `native-reload.lua` writes the DLL to `mtmod/control/` under a new name
+for every load of the mod and loads that copy. Once the new code is registered, the host
+calls `mtmod_shutdown` of the old copy, if it exports one, then drops its references to the
+old functions and lets the new code run. Anything but `true` as the answer, or a Lua error,
+refuses the reload and the old copy stays. Old copies are never unloaded. Do not delete
+those files while the game runs. For authors:
+[A mod with a DLL](../docs/hot-reload.md#a-mod-with-a-dll).
+
+Without hot reload the DLL is loaded from the mod folder and nothing calls its shutdown.
 
 ## UE4SS settings
 
@@ -83,6 +86,6 @@ uv run --with lupa python runtime/tests/run.py \
   --mod-dist examples/hello-mod/mod --mod-recipe examples/hello-mod/creator-release.toml
 ```
 
-They need a C++ compiler for the native fixture. The last command also loads, reloads and
+They need a C++ compiler for the native fixtures, which run on Linux and macOS. The last command also loads, reloads and
 unloads the given mod, with default and with all features, and requires at least one hook
 or timer. None of this shows behaviour in the game or under Wine.

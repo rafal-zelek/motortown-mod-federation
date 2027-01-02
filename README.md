@@ -95,7 +95,8 @@ end)
 
 Copy the [example mod](examples/hello-mod/README.md) and follow
 [Write a mod](docs/authors.md). For a mod that ships a DLL, copy
-[Hello Native](examples/hello-native/README.md).
+[Hello Native](examples/hello-native/README.md), and for one with a thread
+[Hello Worker](examples/hello-worker/README.md).
 
 ## Docs
 

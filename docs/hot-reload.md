@@ -19,6 +19,7 @@ folder, or on one that has it mounted. Both are on the
 - [Set up once](#set-up-once)
 - [What a reload does](#what-a-reload-does)
 - [When you must restart](#when-you-must-restart)
+- [A mod with a DLL](#a-mod-with-a-dll)
 - [Settings](#settings)
 - [Finish](#finish)
 
@@ -135,17 +136,61 @@ Restart the game or server after:
 - the mod failed at start: a reload cannot bring it up;
 - a new or removed mod, or a changed `mtmod/runtime-index.json`;
 - turning hot reload on or off, or an update of the host or UE4SS;
-- a mod that needs another mod than before;
-- a changed DLL. The reload says
-  `restart required: native binary has no cooperative stateless sampler contract`, and
-  the old code keeps running. On Windows, where a loaded DLL cannot be replaced, it says
-  `restart required: the game has … loaded` and changes nothing. Then stop the game, run
-  `mtpm install` and start it again.
+- a mod that needs another mod than before.
 
-The exception for a DLL is [`[native_reload]`](recipe.md#native_reload): your DLL keeps
-no state, threads or pointers between calls, so the host can load a new copy beside the
-old one. The game must already be running with that declaration; adding it needs one
-restart. [hello-native](../examples/hello-native/README.md) does not use it.
+A changed DLL needs no restart.
+
+## A mod with a DLL
+
+Every reload, also one that changes only Lua, starts a fresh copy of the DLL with its
+variables at their first values. What the old copy has to do depends on the DLL:
+
+- **It only answers calls.** Nothing to do, as in
+  [hello-native](../examples/hello-native/README.md).
+- **It keeps something between calls**: a thread, a socket, a file, a hook, a game pointer.
+  Then it needs `MTMOD_SHUTDOWN` from [`mtmod.hpp`](../native/mtmod.hpp), which stops and
+  releases all of it, as in [hello-worker](../examples/hello-worker/README.md). Without it
+  the old thread runs on beside the new one. Federation cannot detect that.
+
+```cpp
+MTMOD_SHUTDOWN {
+    if (!worker) return;   // never started
+    stopping = true;
+    worker->join();
+}
+```
+
+The order of a reload:
+
+1. The new Lua file runs and the new DLL is opened. None of its functions is called, but
+   its static constructors run, so do not start anything there.
+2. The new timers and hooks are registered, still silent.
+3. `MTMOD_SHUTDOWN` of the old copy runs, on the game thread. The game waits, so be quick,
+   and do not wait for a thread that itself waits for the game.
+4. The old timers and hooks go. The new ones may call the new copy.
+
+An error in steps 1 and 2 leaves the old copy untouched. If the old copy cannot stop, it
+says so with `lua.fail("a job is still running")` or a C++ exception. The reload is refused
+and the old copy stays in use, so fail before you stop anything:
+
+```text
+runtime refused reload: …: the running DLL refused to shut down: a job is still running
+```
+
+The next reload asks again. Once it worked, it is not run a second time.
+
+- **A reload is the only moment** the host calls it. Federation has no way to turn off a
+  mod in a running game. When the game exits or crashes nothing is called, so save what
+  matters earlier.
+- **State that must survive** has to live outside the old copy. Where is up to you: hand it
+  over through Lua, or keep it in a file, SQLite or another database, for example in the
+  mod's own folder, [`data_root`](lua-api.md#data_root). Flush and close it in
+  `MTMOD_SHUTDOWN`; the new copy opens it in its start function.
+- **Worker threads** never call Lua or the game.
+- **The old copy stays in memory** until the game stops. If something still pointed into
+  it, unloading it would crash the game; keeping it costs only memory. Each start of the
+  game and each reload also leaves a file `mtmod/control/native-<id>-….dll`. You may
+  delete those while the game is stopped.
 
 ## Settings
 
@@ -198,6 +243,6 @@ servers get hot reload only if they turn it on.
 The commands ran on macOS in stand-in game folders with the real UE4SS archive: `hello-mod`
 and `hello-native`, and the switch to a release and back with a test release of
 `motortown-companion`. The installed host ran in a test process with stand-ins for the
-UE4SS functions; it opens a DLL but does not run it. `[native_reload]` ran there with a
-stand-in DLL. A test in CI replaces files next to a loaded DLL on Windows. Not run: the
+UE4SS functions; it opens a DLL but does not run it. A separate test, on macOS and Linux,
+builds the source of `hello-worker` for that system and reloads it with real threads. A test in CI replaces files next to a loaded DLL on Windows. Not run: the
 real game or server, Wine, the commands on this page on Windows, PowerShell.

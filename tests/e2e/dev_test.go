@@ -169,25 +169,17 @@ func TestDevReloadOfChangedDLL(t *testing.T) {
 	const main = `local sample = assert(package.loadlib(mtmod_context.native_path, "demo_sample"))
 LoopInGameThreadWithDelay(10, sample)
 `
-	native := strings.Replace(devLuaRecipe, "lua = ", "native = \"native/demo.dll\"\nlua = ", 1)
-	for name, test := range map[string]struct{ contract, want string }{
-		"plain":       {"", "restart required: native binary has no cooperative stateless sampler contract"},
-		"cooperative": {"[native_reload]\ncontract = \"stateless-sampler-v1\"\nsymbol = \"demo_sample\"\n", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			game := newDevGame(t, native+test.contract, map[string]string{"Scripts/main.lua": main, "native/demo.dll": "one"})
-			game.start(t)
-			game.edit(t, "Scripts/main.lua", main+`print("new Lua, old DLL")`)
-			if out, err := game.reload(t); err != nil {
-				t.Fatalf("%v: %s", err, out)
-			}
-			game.prints(t, "new Lua, old DLL")
-			game.edit(t, "native/demo.dll", "two")
-			out, err := game.reload(t)
-			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(out, test.want)) {
-				t.Fatalf("%v: %s", err, out)
-			}
-			must(t, game.service.Doctor(game.profile))
-		})
+	recipe := strings.Replace(devLuaRecipe, "lua = ", "native = \"native/demo.dll\"\nlua = ", 1)
+	game := newDevGame(t, recipe, map[string]string{"Scripts/main.lua": main, "native/demo.dll": "one"})
+	game.start(t)
+	game.edit(t, "Scripts/main.lua", main+`print("new Lua, old DLL")`)
+	if out, err := game.reload(t); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
+	game.prints(t, "new Lua, old DLL")
+	game.edit(t, "native/demo.dll", "two")
+	if out, err := game.reload(t); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	must(t, game.service.Doctor(game.profile))
 }

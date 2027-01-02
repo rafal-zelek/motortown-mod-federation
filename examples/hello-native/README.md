@@ -28,11 +28,8 @@ on:
 
 ```sh
 mtpm add --dev ../hello-native   # once, then start the game or server
-mtmod reload you.hello-native    # after every edit of Lua or the recipe
+mtmod reload you.hello-native    # after every edit, for C++ after build.py
 ```
-
-After a new `build.py` run, stop the game, run `mtpm install` and start it again: the
-reload of a changed DLL ends with `restart required`.
 
 Pack it, in a Git repository with a commit:
 
@@ -69,9 +66,8 @@ call a Lua function that it got as an argument. The
 are in the Lua API page.
 
 The call runs on the game thread: keep it short. A crash in a DLL takes the server
-down. A changed DLL needs a server restart, or
-[`[native_reload]`](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/recipe.md#native_reload),
-which this example does not use.
+down. This DLL keeps nothing between calls. One that does needs a shutdown:
+[Hello Worker](../hello-worker/README.md).
 
 ## Server or client
 
