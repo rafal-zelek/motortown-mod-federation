@@ -64,9 +64,8 @@ type modTables struct {
 		Lua    *string `toml:"lua"`
 		Native *string `toml:"native"`
 	} `toml:"entrypoints"`
-	NativeReload *nativeReload                 `toml:"native_reload"`
-	Features     map[string]declarativeFeature `toml:"features"`
-	Config       map[string]any                `toml:"config"`
+	Features map[string]declarativeFeature `toml:"features"`
+	Config   map[string]any                `toml:"config"`
 }
 
 // modListRecipe holds several mods that are released together under one
@@ -84,13 +83,6 @@ type listedMod struct {
 	PackagePath string `toml:"package_path"`
 	modTables
 }
-
-type nativeReload struct {
-	Contract string `toml:"contract" json:"contract"`
-	Symbol   string `toml:"symbol" json:"symbol"`
-}
-
-var nativeSymbol = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type runtimeEntrypoints struct {
 	Lua    *string `json:"lua,omitempty"`
@@ -193,17 +185,6 @@ func (r *declarativeRecipe) check() (manifest.PackageManifest, error) {
 	}
 	if err := archive.ValidatePath(r.Mod.ID); err != nil || strings.Contains(r.Mod.ID, "/") {
 		return none, fmt.Errorf("mod.id: invalid directory name %q", r.Mod.ID)
-	}
-	if r.NativeReload != nil {
-		if r.Entrypoints.Native == nil || *r.Entrypoints.Native == "" {
-			return none, fmt.Errorf("native_reload requires entrypoints.native")
-		}
-		if r.NativeReload.Contract != "stateless-sampler-v1" {
-			return none, fmt.Errorf("native_reload.contract: expected stateless-sampler-v1")
-		}
-		if !nativeSymbol.MatchString(r.NativeReload.Symbol) {
-			return none, fmt.Errorf("native_reload.symbol: expected a native symbol identifier")
-		}
 	}
 	if err := manifest.ValidateExactVersion(r.Mod.Version); err != nil {
 		return none, fmt.Errorf("mod.version: %w", err)
@@ -415,13 +396,12 @@ func (r declarativeRecipe) stage(root, version string, inputs *recipeInputs) err
 		target = r.targets
 	}
 	descriptor, err := json.MarshalIndent(struct {
-		ID           string             `json:"id"`
-		Name         string             `json:"name"`
-		Target       any                `json:"target"`
-		Version      string             `json:"version"`
-		Entrypoints  runtimeEntrypoints `json:"entrypoints"`
-		NativeReload *nativeReload      `json:"native_reload,omitempty"`
-	}{r.Mod.ID, r.Mod.Name, target, version, entrypoints, r.NativeReload}, "", "  ")
+		ID          string             `json:"id"`
+		Name        string             `json:"name"`
+		Target      any                `json:"target"`
+		Version     string             `json:"version"`
+		Entrypoints runtimeEntrypoints `json:"entrypoints"`
+	}{r.Mod.ID, r.Mod.Name, target, version, entrypoints}, "", "  ")
 	if err != nil {
 		return err
 	}

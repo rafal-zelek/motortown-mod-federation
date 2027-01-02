@@ -41,17 +41,9 @@ return function(host)
                 local failure = host.failed[requested]
                 error("exact mod id is not active" .. (failure and ": " .. failure or ""))
             end
-            -- Preparation holds registrations. The old owner stays active until
-            -- candidate code, native export and its cleanup APIs are validated.
-            local candidate = host:prepare(requested, old, token)
-            old.active = false
-            local activated, err = pcall(host.activate, host, candidate)
-            if not activated then
-                old.active = true
-                host.owners[old.name] = old
-                error(err)
-            end
-            host:close(old)
+            -- Any failure up to and including the shutdown of the old DLL closes the
+            -- candidate and leaves the old owner active.
+            host:activate(host:prepare(requested, old, token), old)
             return "loaded"
         end)
         reply(token, requested, ok and "ok" or "error", tostring(result))

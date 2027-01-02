@@ -92,16 +92,17 @@ jobs:
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-      # lupa embeds Lua 5.4; native.lua builds its fixture libraries with the
+      # lupa embeds Lua 5.4; native.lua and shutdown.lua build their libraries with the
       # runner's c++. The example mods are the payloads of the smoke test, which
       # only prints a note when a timer callback fails. The harness stands in for
-      # loadlib, so hello-native's DLL is built but not executed.
+      # loadlib, so the examples' Windows DLLs are built but not executed.
       - run: |
           set -o pipefail
           python3 -m venv "$RUNNER_TEMP/lua-tests"
           "$RUNNER_TEMP/lua-tests/bin/pip" install --only-binary=:all: lupa==2.9 uv==0.11.6
           "$RUNNER_TEMP/lua-tests/bin/uv" run examples/hello-native/build.py
-          for example in hello-mod hello-native; do
+          "$RUNNER_TEMP/lua-tests/bin/uv" run examples/hello-worker/build.py
+          for example in hello-mod hello-native hello-worker; do
             "$RUNNER_TEMP/lua-tests/bin/python" runtime/tests/run.py \
               --mod-dist "examples/$example/mod" \
               --mod-recipe "examples/$example/creator-release.toml" | tee -a "$RUNNER_TEMP/lua-tests.log"

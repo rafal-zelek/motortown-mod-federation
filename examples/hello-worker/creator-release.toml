@@ -1,0 +1,19 @@
+# All fields: https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/recipe.md
+
+[mod]
+id = "you.hello-worker"
+name = "Hello Worker"
+version = "0.1.0"
+target = "dedicated"
+repository = "you/hello-worker"
+license = "MIT"
+
+[compatibility]
+mod_loader = ">=1.2.0 <2.0.0"      # older hosts do not call MTMOD_SHUTDOWN
+
+[entrypoints]
+lua = "Scripts/main.lua"
+native = "native/worker.dll"       # made by build.py
+
+[config]
+interval_seconds = { type = "integer", default = 60, min = 1, max = 3600 }

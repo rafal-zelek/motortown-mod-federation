@@ -7,7 +7,6 @@ local function log(text)
 end
 
 -- `greet` is the function exported by the DLL, see src/hello.cpp.
--- Not in pcall: the host raises here when a reload would need a server restart.
 local greet, problem = package.loadlib(mtmod_context.native_path, "hello_greet")
 if not greet then
     log("cannot load the DLL, so no greeting: " .. tostring(problem))

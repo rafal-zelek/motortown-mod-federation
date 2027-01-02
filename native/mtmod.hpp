@@ -11,6 +11,20 @@
 //     local add = assert(package.loadlib(mtmod_context.native_path, "add"))
 //     local sum, problem = add(40, 2)   -- in a timer or a hook
 //
+// A DLL that keeps a thread, a socket, a hook or a game pointer between calls also says how
+// to let go of it. Without that, a hot reload leaves the old copy of the DLL running:
+//
+//     MTMOD_SHUTDOWN {
+//         stopping = true;
+//         worker->join();
+//     }
+//
+// The host calls it on the game thread before a reload first calls the new copy of the DLL.
+// Returning means that nothing of this copy runs any more. If it cannot stop,
+// `lua.fail("why")` or a C++ exception refuses the reload, and this copy stays in use: fail
+// before you stop anything. It is not called when the game exits, so keep a std::thread
+// behind a pointer: the destructor of one that was not joined would end in a crash.
+//
 // Copy this file next to your source. It needs C++17 for Windows x64 and no other files.
 // Made for UE4SS 4.0.0.
 //
@@ -36,6 +50,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __cpp_exceptions
+#include <exception>
+#endif
 
 // Defines a function that Lua can load with package.loadlib. Its body gets `lua`.
 #define MTMOD_FUNCTION(name)                                                                 \
@@ -46,6 +63,22 @@
         return lua.finish();                                                                 \
     }                                                                                        \
     static void name##_body([[maybe_unused]] mtmod::Call &lua)
+
+// Defines what the DLL does before a hot reload replaces it; at most once in a DLL. Once it
+// has worked, another call does nothing. Its body gets `lua` only for lua.fail().
+#define MTMOD_SHUTDOWN                                                                       \
+    static void mtmod_shutdown_body(mtmod::Call &lua);                                       \
+    extern "C" __declspec(dllexport) int mtmod_shutdown(void *state) {                       \
+        static bool done = false;                                                            \
+        mtmod::Call lua(state);                                                              \
+        if (!done && !lua.failed()) mtmod::detail::guarded(mtmod_shutdown_body, lua);        \
+        if (!lua.failed()) {                                                                 \
+            done = true;                                                                     \
+            lua.push(true);                                                                  \
+        }                                                                                    \
+        return lua.finish();                                                                 \
+    }                                                                                        \
+    static void mtmod_shutdown_body([[maybe_unused]] mtmod::Call &lua)
 
 namespace mtmod {
 
@@ -264,5 +297,24 @@ class Call {
     size_t problemSize = 0;
     char problem[256];
 };
+
+namespace detail {
+
+// Runs the body. An exception becomes a failure; compilers can have them turned off.
+inline void guarded(void (*body)(Call &), Call &lua) {
+#ifdef __cpp_exceptions
+    try {
+        body(lua);
+    } catch (const std::exception &problem) {
+        lua.fail(problem.what());
+    } catch (...) {
+        lua.fail("an unknown C++ exception");
+    }
+#else
+    body(lua);
+#endif
+}
+
+} // namespace detail
 
 } // namespace mtmod

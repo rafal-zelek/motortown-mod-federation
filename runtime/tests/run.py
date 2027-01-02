@@ -1,13 +1,16 @@
 """Lua 5.4 host fixtures; optionally smoke-test an actual built mod payload."""
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
+from lupa import lua54
 from lupa.lua54 import LuaRuntime
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "lua"
@@ -16,7 +19,7 @@ TESTS = Path(__file__).resolve().parent
 
 def execute(name, *arguments):
     runtime = LuaRuntime()
-    runtime.globals().arg = runtime.table_from([str(value) for value in arguments])
+    runtime.globals().arg = runtime.table_from([value if callable(value) else str(value) for value in arguments])
     runtime.execute((TESTS / name).read_text())
 
 
@@ -38,7 +41,6 @@ def native_fixture(root):
     (mod / "mtmod-runtime.json").write_text(json.dumps({
         "id": name, "target": "dedicated", "version": "1.0.0",
         "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
-        "native_reload": {"contract": "stateless-sampler-v1", "symbol": "mt_production_sample"},
     }))
     (mod / "Scripts/main.lua").write_text('''local sample=assert(package.loadlib(
     mtmod_context.mod_root.."/native/sample.dll","mt_production_sample"))
@@ -52,6 +54,40 @@ LoopInGameThreadWithDelay(10,sample)
         subprocess.run(["c++", "-shared", "-fPIC", str(source), "-o", str(root / f"{label}.dll")], check=True)
     shutil.copyfile(root / "first.dll", mod / "native/sample.dll")
     execute("native.lua", root, SCRIPTS, root / "second.dll", root / "bad.dll")
+
+
+def threads():
+    """How many threads this process has."""
+    if sys.platform == "linux":
+        return len(os.listdir("/proc/self/task"))
+    listing = subprocess.run(["ps", "-M", "-p", str(os.getpid())], check=True, capture_output=True, text=True)
+    return len(listing.stdout.splitlines()) - 1
+
+
+def shutdown_fixture(root):
+    """examples/hello-worker with its real DLL source, built for this machine."""
+    example = TESTS.parents[1] / "examples/hello-worker"
+    name = "you.hello-worker"
+    mod = root / "mtmod/mods" / name
+    shutil.copytree(example / "mod", mod, ignore=shutil.ignore_patterns("native"))
+    (mod / "native").mkdir()
+    settings(root, name)
+    (root / f"mtmod/config/{name}.json").write_text('{"features":{},"config":{"interval_seconds":1}}')
+    (mod / "mtmod-runtime.json").write_text(json.dumps({
+        "id": name, "target": "dedicated", "version": "1.0.0",
+        "entrypoints": {"lua": "Scripts/main.lua", "native": "native/worker.dll"},
+    }))
+    for source, library in (
+        (example / "src/worker.cpp", mod / "native/worker.dll"),
+        (TESTS / "native/stubborn.cpp", root / "stubborn.dll"),
+    ):
+        subprocess.run([
+            "c++", "-std=c++17", "-shared", "-fPIC", "-pthread", "-Wall", "-Wextra",
+            f"-DLUA_LIBRARY={json.dumps(lua54.__file__)}",
+            "-I", str(TESTS / "native"), "-I", str(TESTS.parents[1] / "native"),
+            str(source), "-o", str(library), "-ldl",
+        ], check=True)
+    execute("shutdown.lua", root, SCRIPTS, root / "stubborn.dll", threads, time.sleep)
 
 
 def reload_fixture(root):
@@ -104,8 +140,6 @@ def mod_fixture(root, payload, recipe, every_feature):
         "id": name, "target": recipe["mod"].get("target", "dedicated"), "version": recipe["mod"]["version"],
         "entrypoints": recipe["entrypoints"],
     }
-    if "native_reload" in recipe:
-        descriptor["native_reload"] = recipe["native_reload"]
     (mod / "mtmod-runtime.json").write_text(json.dumps(descriptor))
     (root / "mtmod/control").mkdir(parents=True)
     (root / "mtmod/config").mkdir()
@@ -133,7 +167,6 @@ def startup_fixture(root, hot_reload):
     (mod / "mtmod-runtime.json").write_text(json.dumps({
         "id": name, "target": "dedicated", "version": "1.0.0",
         "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
-        "native_reload": {"contract": "stateless-sampler-v1", "symbol": "fixture_sample"},
     }))
     (mod / "native/sample.dll").write_text("harmless fixture bytes")
     (mod / "Scripts/main.lua").write_text('''local sample=assert(package.loadlib(
@@ -263,10 +296,12 @@ if __name__ == "__main__":
     # native_fixture builds its libraries with GCC/Clang flags. A missing
     # compiler elsewhere stays a failure.
     if sys.platform == "win32":
-        print("SKIPPED native.lua: the fixture libraries need a Unix C++ compiler")
+        print("SKIPPED native.lua and shutdown.lua: the fixture libraries need a Unix C++ compiler")
     else:
         with tempfile.TemporaryDirectory() as work:
             native_fixture(Path(work))
+        with tempfile.TemporaryDirectory() as work:
+            shutdown_fixture(Path(work))
     with tempfile.TemporaryDirectory() as work:
         reload_fixture(Path(work))
     if args.mod_dist:

@@ -8,6 +8,10 @@ LoopInGameThreadWithDelay = function(_, fn)
 end
 CancelDelayedAction = function() end
 package.loadlib = function(path, symbol)
+    if symbol == "mtmod_shutdown" then
+        assert(hotReload, "shutdown looked up without hot reload")
+        return nil, "no such export", "init"
+    end
     assert(symbol == "fixture_sample", "declared generic C symbol not preserved")
     if hotReload then
         assert(path:find("/mtmod/control/native-", 1, true), "first boot did not stage native generation")
