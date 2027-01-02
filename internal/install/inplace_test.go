@@ -179,3 +179,57 @@ func TestDevMarkFollowsThePackage(t *testing.T) {
 		t.Fatalf("a release is still marked: %v, %v", index.Dev, err)
 	}
 }
+
+func TestHotReloadCopiesAreNobodysBusiness(t *testing.T) {
+	root := temp(t)
+	files := map[string]string{"Scripts/main.lua": "one", "native/a.dll": "dll"}
+	index, _, err := syncDemo(t, root, ownership.Index{}, false, demo(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(root, demoRoot, "native/a.mtmod-1.dll")
+	put(t, copied, "older dll")
+	consistent(t, root, index)
+
+	// The folder of a mod that did not change stays where it is: the game may run.
+	index, changed, err := syncDemo(t, root, index, false, demo(t, files))
+	if err != nil || slices.Contains(changed, demoRoot) {
+		t.Fatalf("changed %v, %v", changed, err)
+	}
+	if _, err := os.Stat(copied); err != nil {
+		t.Fatal(err)
+	}
+	// An update replaces the folder, with the copies.
+	files["native/a.dll"] = "new dll"
+	if index, _, err = syncDemo(t, root, index, false, demo(t, files)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(copied); !os.IsNotExist(err) {
+		t.Fatalf("the update left the copy: %v", err)
+	}
+	consistent(t, root, index)
+
+	// A removal does not keep it as a file of the user.
+	put(t, copied, "older dll")
+	tx, err := Begin(t.Context(), Target{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, warnings, err := tx.Prepare(nil, []string{"test.demo"}, index); err != nil || len(warnings) != 0 {
+		t.Fatalf("%v, %v", warnings, err)
+	}
+	if err := tx.Commit(nil); err != nil {
+		t.Fatal(err)
+	}
+	tx.Close()
+	if _, err := os.Stat(filepath.Join(root, demoRoot)); !os.IsNotExist(err) {
+		t.Fatalf("the folder stayed: %v", err)
+	}
+
+	// No package brings such a name.
+	files["native/b.MTMOD-2.dll"] = "dll"
+	var territory *ownership.TerritoryError
+	if _, _, err := syncDemo(t, root, ownership.Index{}, false, demo(t, files)); !errors.As(err, &territory) {
+		t.Fatalf("a package brought a copy: %v", err)
+	}
+}

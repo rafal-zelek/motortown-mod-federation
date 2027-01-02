@@ -7,7 +7,7 @@ for _ = 1, 7 do
 end
 local json = assert(loadfile(scripts .. "/json.lua"))()
 local Host = assert(loadfile(scripts .. "/host.lua"))()
-local nativeLoader = assert(loadfile(scripts .. "/native-reload.lua"))()(root, package.loadlib)
+local nativeLoader = assert(loadfile(scripts .. "/native-reload.lua"))()(package.loadlib)
 local host = Host.new(root, json, nil, nativeLoader)
 host:start()
 assert(loadfile(scripts .. "/dev.lua"))()(host)

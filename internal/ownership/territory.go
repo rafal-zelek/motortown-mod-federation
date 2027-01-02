@@ -2,6 +2,7 @@ package ownership
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -29,6 +30,14 @@ var reserved = []struct{ path, owner string }{
 	{loaderRoot + "dwmapi.dll", "UE4SS"},
 }
 
+var nativeCopy = regexp.MustCompile(`(?i)\.mtmod-[0-9]+\.dll$`)
+
+// NativeCopy reports whether a file has the name of a copy that the Lua host makes of a
+// mod's DLL for hot reload, in the folder of the DLL: runtime/lua/native-reload.lua. The
+// host writes a copy before it loads one, so a file that lies there is never run. No
+// package may bring such a name, and the checks for unowned files ignore it.
+func NativeCopy(path string) bool { return nativeCopy.MatchString(path) }
+
 // Territory refuses a path that the package id may not claim: the installer's
 // files, those of the shared runtime, and the folder and settings of another
 // mod. The index finds conflicts only between installed packages, so it cannot
@@ -36,6 +45,9 @@ var reserved = []struct{ path, owner string }{
 func Territory(id, path, kind string) error {
 	if err := ValidatePath(path); err != nil {
 		return err
+	}
+	if NativeCopy(path) {
+		return &TerritoryError{id, path, "the Lua host"}
 	}
 	folded := Fold(path)
 	// A shared file is edited in place, everything else replaces what is there.

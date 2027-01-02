@@ -43,7 +43,7 @@ return function(host)
             end
             -- Any failure up to and including the shutdown of the old DLL closes the
             -- candidate and leaves the old owner active.
-            host:activate(host:prepare(requested, old, token), old)
+            host:activate(host:prepare(requested, old), old)
             return "loaded"
         end)
         reply(token, requested, ok and "ok" or "error", tostring(result))

@@ -324,7 +324,7 @@ print("[hello-mod] host " .. mtmod_context.runtime_version .. "\n")
 ```
 
 ```text
-[hello-mod] host 1.2.0
+[hello-mod] host 1.2.1
 ```
 
 ### `protocol`

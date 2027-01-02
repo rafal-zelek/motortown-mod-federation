@@ -12,7 +12,7 @@ CancelDelayedAction = function(handle)
 end
 local json = assert(loadfile(scripts .. "/json.lua"))()
 local Host = assert(loadfile(scripts .. "/host.lua"))()
-local native = assert(loadfile(scripts .. "/native-reload.lua"))()(root, package.loadlib)
+local native = assert(loadfile(scripts .. "/native-reload.lua"))()(package.loadlib)
 local host = Host.new(root, json, nil, native)
 local id = "fixture.sampler"
 local owner = host:prepare(id)

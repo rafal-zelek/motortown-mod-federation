@@ -14,7 +14,7 @@ Internals of the shared runtime, for work on Federation itself. To write a mod, 
 
 `mtpm` installs the pinned official UE4SS 4.0.0 and the host (`lua/`, with one of
 `entrypoints/`) as the UE4SS mod `MTModHost`. `lua/host.lua` declares the host version
-(1.2.0) and the protocol (1); the Go code reads both from there. On a dedicated server
+(1.2.1) and the protocol (1); the Go code reads both from there. On a dedicated server
 UE4SS starts through the [`version.dll` proxy](proxy/README.md).
 
 In the game folder:
@@ -56,8 +56,10 @@ code. A missing reply means unconfirmed, not rolled back.
 
 ## Native reload
 
-With hot reload on, `native-reload.lua` writes the DLL to `mtmod/control/` under a new name
-for every load of the mod and loads that copy. Once the new code is registered, the host
+With hot reload on, `native-reload.lua` copies the DLL to `<name>.mtmod-<number>.dll` in the
+same folder for every load of the mod and loads that copy. The first load after a start of
+the game deletes the copies of earlier runs; one that is still in use keeps its number.
+`mtpm` refuses such a name in a package and ignores the files otherwise. Once the new code is registered, the host
 calls `mtmod_shutdown` of the old copy, if it exports one, then drops its references to the
 old functions and lets the new code run. Anything but `true` as the answer, or a Lua error,
 refuses the reload and the old copy stays. Old copies are never unloaded. Do not delete
