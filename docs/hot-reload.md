@@ -179,9 +179,14 @@ runtime refused reload: …: the running DLL refused to shut down: a job is stil
 
 The next reload asks again. Once it worked, it is not run a second time.
 
-- **A reload is the only moment** the host calls it. Federation has no way to turn off a
-  mod in a running game. When the game exits or crashes nothing is called, so save what
-  matters earlier.
+- **It is also called once when the game or server quits in an orderly way**, on the game
+  thread, when Unreal ends the play of its actors. Nothing of the mod runs after that, and
+  a refusal is only logged. Not on a map change, such as leaving to the menu: the DLL goes
+  on.
+- **That is not a guarantee.** A crash, a killed process or a closed console may never call
+  it, so save what matters as you go. Threads that still run then end with the process.
+- **Never join a thread in `DllMain` or in a static destructor**: Windows runs both while
+  the process ends, and the join can hang it. Keep a `std::thread` behind a pointer.
 - **State that must survive** has to live outside the old copy. Where is up to you: hand it
   over through Lua, or keep it in a file, SQLite or another database, for example in the
   mod's own folder, [`data_root`](lua-api.md#data_root). Flush and close it in
@@ -245,6 +250,8 @@ servers get hot reload only if they turn it on.
 The commands ran on macOS in stand-in game folders with the real UE4SS archive: `hello-mod`
 and `hello-native`, and the switch to a release and back with a test release of
 `motortown-companion`. The installed host ran in a test process with stand-ins for the
-UE4SS functions; it opens a DLL but does not run it. A separate test, on macOS and Linux,
-builds the source of `hello-worker` for that system and reloads it with real threads. A test in CI replaces files next to a loaded DLL on Windows. Not run: the
-real game or server, Wine, the commands on this page on Windows, PowerShell.
+UE4SS functions; it opens a DLL but does not run it. A separate
+test, on macOS and Linux, builds the source of `hello-worker` for that system and reloads it
+with real threads; the exit is a stand-in there. A test in CI replaces files next to a loaded
+DLL on Windows. Not run: the real game or server and its exit, Wine, the commands on
+this page on Windows, PowerShell.

@@ -6,7 +6,7 @@
 
 static std::atomic<bool> stopping{false};
 static std::atomic<int64_t> counted{0};
-// A pointer, because nobody joins the thread when the game exits. See mtmod.hpp.
+// A pointer, because nobody joins the thread if the game crashes or is killed. See mtmod.hpp.
 static std::thread *worker;
 
 // Runs on the worker thread: it must not touch Lua or the game.
@@ -25,7 +25,7 @@ MTMOD_FUNCTION(worker_count) {
     lua.push(counted.load());
 }
 
-// Before a hot reload starts the next copy of this DLL. The worker may not have been started.
+// Before a hot reload starts the next copy of this DLL, and when the game quits. The worker may not have been started.
 MTMOD_SHUTDOWN {
     if (!worker) return;
     stopping = true;

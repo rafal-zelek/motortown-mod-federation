@@ -66,7 +66,10 @@ refuses the reload and the old copy stays. Old copies are never unloaded. Do not
 those files while the game runs. For authors:
 [A mod with a DLL](../docs/hot-reload.md#a-mod-with-a-dll).
 
-Without hot reload the DLL is loaded from the mod folder and nothing calls its shutdown.
+With and without hot reload, the host also calls `mtmod_shutdown` once when the game quits:
+from `RegisterEndPlayPreHook`, for the reason `EEndPlayReason::Quit` (4). It registers that
+hook only for a mod with a shutdown. UE4SS 4.0.0 itself stops no Lua mod when the process
+ends.
 
 ## UE4SS settings
 

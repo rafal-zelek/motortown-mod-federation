@@ -38,7 +38,7 @@ local function supports(declared, target)
     return false
 end
 function Host.new(root, json, api, nativeLoader)
-    local host = { root = root, json = json, api = api or _G, owners = {}, failed = {}, nativeLoader = nativeLoader }
+    local host = { root = root, json = json, api = api or _G, owners = {}, order = {}, failed = {}, nativeLoader = nativeLoader }
     -- start() replaces it with the target of the installation.
     host.target = "dedicated"
     return setmetatable(host, Host)
@@ -138,6 +138,10 @@ function Host:prepare(name, previous)
         end
         if not fn then
             return nil, err
+        end
+        -- MTMOD_SHUTDOWN of mtmod.hpp exports it. false: the DLL has none.
+        if owner.shutdown == nil then
+            owner.shutdown = self.api.package.loadlib(owner.nativeCopy or path, "mtmod_shutdown") or false
         end
         -- close() drops the function, also when something still holds this wrapper.
         local slot = #owner.functions + 1
@@ -283,7 +287,13 @@ function Host:activate(owner, previous)
         error(err, 0)
     end
     owner.active = true
+    if not self.owners[owner.name] then
+        self.order[#self.order + 1] = owner.name
+    end
     self.owners[owner.name] = owner
+    if owner.shutdown then
+        self:watchExit()
+    end
     if previous then
         self:close(previous)
     end
@@ -299,6 +309,33 @@ function Host:close(owner)
     end
     owner.functions = {}
     owner.shutdown = nil
+end
+-- The engine ends the play of every actor when it quits in an orderly way, on the game
+-- thread and before the process ends. UE4SS reports that with the reason 4,
+-- EEndPlayReason::Quit; a map change has another reason. UE4SS has no moment of its own: at
+-- process exit it stops no mod, and that would be under the loader lock anyway.
+function Host:watchExit()
+    if self.watching or type(self.api.RegisterEndPlayPreHook) ~= "function" then
+        return
+    end
+    self.watching = true
+    self.api.RegisterEndPlayPreHook(function(_, reason)
+        if not self.stopped and reason:get() == 4 then
+            self:stop()
+        end
+    end)
+end
+-- Shuts every DLL down, dependents first. Nothing of a mod runs after that.
+function Host:stop()
+    self.stopped = true
+    for i = #self.order, 1, -1 do
+        local owner = self.owners[self.order[i]]
+        owner.active = false
+        if owner.shutdown then
+            local ok, err = pcall(shutdown, owner)
+            self.api.print("[MTModHost] mod " .. owner.name .. " at exit: " .. (ok and "DLL shut down" or tostring(err)) .. "\n")
+        end
+    end
 end
 -- A broken index stops the host. A broken mod stays inactive, together with the
 -- mods that depend on it, and every other mod still starts.
