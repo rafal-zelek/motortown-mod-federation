@@ -191,6 +191,11 @@ tick()
 same(threads(), quiet + 1)
 ends(4)
 assert(output[#output]:find("refused to shut down: a job is still running", 1, true), output[#output])
+-- Closing this Lua unloads the library, so its worker has to end first.
+for _ = 1, 2 do
+    static.owners[id].shutdown()
+end
+same(threads(), quiet)
 realPrint(
     "Native shutdown: real threads; 3 reloads each joined the old worker before the new start, 2 failed shutdowns and 2 broken loads kept it; an orderly exit joined it"
 )
