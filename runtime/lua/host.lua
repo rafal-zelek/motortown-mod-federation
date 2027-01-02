@@ -3,7 +3,7 @@ local Host = {}
 Host.__index = Host
 -- The runtime contract mods and mtmod reload see. The Go side reads both values
 -- from these lines, so they are declared nowhere else.
-Host.VERSION = "1.2.0"
+Host.VERSION = "1.2.1"
 Host.PROTOCOL = 1
 local function read(path)
     local f = assert(io.open(path, "rb"), "cannot read " .. path)
@@ -43,7 +43,7 @@ function Host.new(root, json, api, nativeLoader)
     host.target = "dedicated"
     return setmetatable(host, Host)
 end
-function Host:prepare(name, previous, token)
+function Host:prepare(name, previous)
     assert(id(name), "invalid mod id")
     local root = self.root .. "/mtmod/mods/" .. name
     local descriptor = self.json.decode(read(root .. "/mtmod-runtime.json"))
@@ -129,7 +129,7 @@ function Host:prepare(name, previous, token)
         owner.native[path] = read(path)
         local fn, err
         if self.nativeLoader then
-            fn, err = self.nativeLoader(owner, path, symbol, token)
+            fn, err = self.nativeLoader(owner, path, symbol)
         else
             if previous then
                 assert(previous.native[path] == owner.native[path], "restart required: native entrypoint changed")

@@ -108,7 +108,8 @@ func (doc *SharedFile) writtenINIKey(key string) (string, error) {
 }
 
 // Unowned lists what a claimed directory holds beyond the claimed files and
-// folders without files. An install refuses to replace such a directory.
+// folders without files. An install refuses to replace such a directory. The Lua host's
+// copies of a DLL do not count.
 func Unowned(root string, claims []Claim) ([]string, error) {
 	var unowned []string
 	for _, directory := range claims {
@@ -156,7 +157,7 @@ func Unowned(root string, claims []Claim) ([]string, error) {
 				return filepath.SkipDir
 			}
 			// A claimed file of the wrong type is Drift's to report.
-			if !known || parent {
+			if parent || !known && !(entry.Type().IsRegular() && NativeCopy(path)) {
 				unowned = append(unowned, path)
 			}
 			return nil

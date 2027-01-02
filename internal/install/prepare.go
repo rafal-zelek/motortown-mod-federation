@@ -503,7 +503,8 @@ func (p *plan) extract(entry *zip.File, target string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// A snapshot also covers unowned additions, file modes, and empty directories.
+// A snapshot also covers unowned additions, file modes, and empty directories, but not
+// the copies that the Lua host makes of a DLL.
 func snapshotPath(path string) (string, error) {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return "", nil
@@ -514,6 +515,9 @@ func snapshotPath(path string) (string, error) {
 	err := filepath.WalkDir(path, func(current string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if entry.Type().IsRegular() && ownership.NativeCopy(current) {
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -654,6 +658,9 @@ func (p *plan) reconcileDirectory(target string, previous, current binaryPlan, r
 			return fmt.Errorf("special file inside owned root %q", claimPath)
 		}
 		claim, owned := previous.files[claimPath]
+		if !owned && ownership.NativeCopy(claimPath) {
+			return nil
+		}
 		if owned {
 			digest, err := ownership.HashFile(file)
 			if err != nil {
@@ -673,6 +680,14 @@ func (p *plan) reconcileDirectory(target string, previous, current binaryPlan, r
 		return err
 	}
 	if replacing {
+		// Windows cannot move a directory while the game has a DLL in it loaded.
+		if current.source != "" {
+			if wanted, err := snapshotPath(current.source); err != nil {
+				return err
+			} else if wanted == snapshot {
+				return nil
+			}
+		}
 		p.changes = append(p.changes, change{Path: target, Source: current.source, ExpectedSnapshot: &snapshot})
 		return nil
 	}

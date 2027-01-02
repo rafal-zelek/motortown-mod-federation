@@ -188,9 +188,11 @@ The next reload asks again. Once it worked, it is not run a second time.
   `MTMOD_SHUTDOWN`; the new copy opens it in its start function.
 - **Worker threads** never call Lua or the game.
 - **The old copy stays in memory** until the game stops. If something still pointed into
-  it, unloading it would crash the game; keeping it costs only memory. Each start of the
-  game and each reload also leaves a file `mtmod/control/native-<id>-….dll`. You may
-  delete those while the game is stopped.
+  it, unloading it would crash the game; keeping it costs only memory.
+- **The DLL runs from a copy** in its own folder, such as `native/hello.mtmod-1.dll` for
+  `native/hello.dll`, so it still finds files beside itself. Do not rely on its file name.
+  Each start of the game and each reload makes one. The next start deletes the old ones,
+  and `mtpm` ignores them. The game must be able to write to `mtmod/mods/<id>/`.
 
 ## Settings
 

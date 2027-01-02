@@ -56,6 +56,39 @@ LoopInGameThreadWithDelay(10,sample)
     execute("native.lua", root, SCRIPTS, root / "second.dll", root / "bad.dll")
 
 
+def beside_fixture(root):
+    name = "fixture.beside"
+    mod = root / "mtmod/mods" / name
+    (mod / "Scripts").mkdir(parents=True)
+    (mod / "native/sample.mtmod-2.dll/in-use").mkdir(parents=True)
+    settings(root, name)
+    (mod / "mtmod-runtime.json").write_text(json.dumps({
+        "id": name, "target": "dedicated", "version": "1.0.0",
+        "entrypoints": {"lua": "Scripts/main.lua", "native": "native/sample.dll"},
+    }))
+    (mod / "Scripts/main.lua").write_text("""local look = assert(package.loadlib(mtmod_context.native_path, "look"))
+LoopInGameThreadWithDelay(10, look)
+""")
+    source = root / "beside.cpp"
+    source.write_text("""#include <dlfcn.h>
+#include <fstream>
+#include <string>
+extern "C" int look(void*) {
+    Dl_info self;
+    dladdr(reinterpret_cast<void*>(&look), &self);
+    std::string folder(self.dli_fname);
+    folder.resize(folder.rfind('/') + 1);
+    std::ofstream(SEEN) << std::ifstream(folder + "patterns.txt").rdbuf();
+    return 0;
+}
+""")
+    # Built elsewhere: macOS takes the built path as the name of the library.
+    subprocess.run(["c++", "-std=c++17", "-shared", "-fPIC", f"-DSEEN={json.dumps(str(root / 'seen'))}",
+                    str(source), "-o", str(root / "beside.dll"), "-ldl"], check=True)
+    shutil.copyfile(root / "beside.dll", mod / "native/sample.dll")
+    execute("beside.lua", root.as_posix(), SCRIPTS)
+
+
 def threads():
     """How many threads this process has."""
     if sys.platform == "linux":
@@ -302,6 +335,8 @@ if __name__ == "__main__":
             native_fixture(Path(work))
         with tempfile.TemporaryDirectory() as work:
             shutdown_fixture(Path(work))
+        with tempfile.TemporaryDirectory() as work:
+            beside_fixture(Path(work).resolve())
     with tempfile.TemporaryDirectory() as work:
         reload_fixture(Path(work))
     if args.mod_dist:

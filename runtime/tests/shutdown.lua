@@ -55,7 +55,7 @@ end
 
 local json = assert(loadfile(scripts .. "/json.lua"))()
 local Host = assert(loadfile(scripts .. "/host.lua"))()
-local host = Host.new(root, json, nil, assert(loadfile(scripts .. "/native-reload.lua"))()(root, loadlib))
+local host = Host.new(root, json, nil, assert(loadfile(scripts .. "/native-reload.lua"))()(loadlib))
 local quiet = threads()
 host:activate(host:prepare(id))
 assert(loadfile(scripts .. "/dev.lua"))()(host)

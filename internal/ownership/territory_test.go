@@ -22,6 +22,7 @@ func TestTerritory(t *testing.T) {
 		{"mtmod/mods/rafal.companion/Scripts/main.lua", File, false},
 		{"MTMod/Mods/Rafal.Companion/Scripts/main.lua", File, false},
 		{"mtmod/mods/rafal.companion", Directory, false},
+		{"mtmod/mods/evil.skin/native/a.mtmod-1.dll", File, false},
 		{"mtmod/config/rafal.companion.json", JSONKeys, false},
 		{"mtmod/config/rafal.companion/x", File, false},
 		{"mtmod/config/evil.skin.json.bak", File, false},

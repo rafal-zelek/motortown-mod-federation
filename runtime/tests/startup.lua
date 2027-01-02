@@ -14,7 +14,7 @@ package.loadlib = function(path, symbol)
     end
     assert(symbol == "fixture_sample", "declared generic C symbol not preserved")
     if hotReload then
-        assert(path:find("/mtmod/control/native-", 1, true), "first boot did not stage native generation")
+        assert(path:match("/mtmod/mods/fixture%.startup/native/sample%.mtmod%-%d%.dll$"), "the DLL was not copied beside itself")
         local file = assert(io.open(path, "rb"))
         assert(file:read("a") == "harmless fixture bytes")
         file:close()
