@@ -1,14 +1,14 @@
 # Hello Native
 
 The smallest mod with a DLL: Lua loads it, and every minute `UE4SS.log` gets
-`[hello-native] Hello, Motor Town, from C++`. Not run in the game, on Windows or under
-Wine; only in an emulator, with the Lua code of the real `UE4SS.dll`. Start with [Hello Mod](../hello-mod/README.md) if Lua is enough for you.
+`[hello-native] Hello, Motor Town, from C++`. Not run in the game or
+under Wine. Start with [Hello Mod](../hello-mod/README.md) if Lua is enough for you.
 
 ```text
 hello-native/
 ├── creator-release.toml            name, version, settings and the DLL's path
 ├── src/hello.cpp                   the DLL's source
-├── src/mtmod.hpp                   exchanges values with Lua, a copy of native/mtmod.hpp
+├── src/mtmod.h, src/mtmod.hpp      exchange values with Lua, copies from native/
 ├── build.py                        builds mod/native/hello.dll
 ├── mod/                            installed on the server
 │   ├── Scripts/main.lua            loads and calls the DLL
@@ -58,9 +58,9 @@ MTMOD_FUNCTION(hello_greet) {
 }
 ```
 
-`src/mtmod.hpp` does the exchange. The original is
-[`native/mtmod.hpp`](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/native/mtmod.hpp);
-replace your copy when it changes. A DLL can take arguments, return up to 8 values and
+`src/mtmod.hpp` does the exchange. The originals are in
+[`native/`](https://github.com/rafal-zelek/motortown-mod-federation/tree/main/native). A DLL
+can take arguments, return up to 8 values and
 call a Lua function that it got as an argument. The
 [rules](https://github.com/rafal-zelek/motortown-mod-federation/blob/main/docs/lua-api.md#packageloadlibpath-symbol)
 are in the Lua API page.

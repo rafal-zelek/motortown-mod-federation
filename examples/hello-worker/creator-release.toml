@@ -9,7 +9,7 @@ repository = "you/hello-worker"
 license = "MIT"
 
 [compatibility]
-mod_loader = ">=1.2.0 <2.0.0"      # older hosts do not call MTMOD_SHUTDOWN
+mod_loader = ">=1.3.0 <2.0.0"
 
 [entrypoints]
 lua = "Scripts/main.lua"

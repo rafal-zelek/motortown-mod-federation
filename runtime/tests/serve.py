@@ -33,7 +33,7 @@ FindAllOf = function() end
 StaticFindObject = function() end
 package.loadlib = function(path, symbol)
     assert(io.open(path, "rb")):close()
-    if symbol == "mtmod_shutdown" then return nil, "no such export", "init" end
+    if symbol:find("^mtmod_") then return nil, "no such export", "init" end
     return function() return 0 end
 end
 print = function(...)

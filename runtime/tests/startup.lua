@@ -8,7 +8,7 @@ LoopInGameThreadWithDelay = function(_, fn)
 end
 CancelDelayedAction = function() end
 package.loadlib = function(path, symbol)
-    if symbol == "mtmod_shutdown" then
+    if symbol:find("^mtmod_") then
         return nil, "no such export", "init"
     end
     assert(symbol == "fixture_sample", "declared generic C symbol not preserved")

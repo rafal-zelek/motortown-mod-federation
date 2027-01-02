@@ -92,7 +92,7 @@ jobs:
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-      # lupa embeds Lua 5.4; native.lua and shutdown.lua build their libraries with the
+      # lupa embeds Lua 5.4; native.lua and native/run.py build their libraries with the
       # runner's c++. The example mods are the payloads of the smoke test, which
       # only prints a note when a timer callback fails. The harness stands in for
       # loadlib, so the examples' Windows DLLs are built but not executed.
@@ -108,8 +108,45 @@ jobs:
               --mod-recipe "examples/$example/creator-release.toml" | tee -a "$RUNNER_TEMP/lua-tests.log"
           done
           ! grep 'callback error' "$RUNNER_TEMP/lua-tests.log"
+      # The DLL contract in C++ and Rust, with a stand-in for UE4SS.dll.
+      - run: '"$RUNNER_TEMP/lua-tests/bin/python" runtime/tests/native/run.py'
+      # The commands for Linux in the README of hello-rust-sqlite.
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends gcc-mingw-w64-x86-64
+      - working-directory: examples/hello-rust-sqlite
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          cargo build --release --target x86_64-pc-windows-gnu
+          mkdir -p mod/native
+          cp target/x86_64-pc-windows-gnu/release/hello_rust_sqlite.dll mod/native/
       # A working copy, installed and reloaded into the running host.
       - run: MTMOD_TEST_PYTHON="$RUNNER_TEMP/lua-tests/bin/python" go test ./tests/e2e -run TestDev -v
+
+  native:
+    name: DLLs in the Lua of the real UE4SS.dll
+    # The committed mtmod.dll calls every UE4SS function it knows and the results are
+    # checked, so a UE4SS with other names or layouts fails here.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      # The commands for Windows in the README of hello-rust-sqlite.
+      - shell: bash
+        working-directory: examples/hello-rust-sqlite
+        run: |
+          cargo build --release
+          mkdir -p mod/native
+          cp target/release/hello_rust_sqlite.dll mod/native/
+      - shell: bash
+        run: |
+          set -euo pipefail
+          url=$(sed -n 's/.*SourceURL *= "\(.*\)"/\1/p' internal/runtimevendor/vendor.go)
+          sum=$(sed -n 's/.*ArchiveSHA256 *= "\(.*\)"/\1/p' internal/runtimevendor/vendor.go)
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/ue4ss.zip" "$url"
+          echo "$sum *$RUNNER_TEMP/ue4ss.zip" | sha256sum -c
+          python -m zipfile -e "$RUNNER_TEMP/ue4ss.zip" "$RUNNER_TEMP/ue4ss"
+          python -m pip install --quiet --only-binary=:all: ziglang==0.17.1
+          python runtime/tests/native/run.py --ue4ss "$RUNNER_TEMP/ue4ss/ue4ss/UE4SS.dll"
 
   proxy:
     name: UE4SS proxy on Windows
@@ -122,8 +159,8 @@ jobs:
         shell: bash
 
   proxy-bytes:
-    name: UE4SS proxy matches its source
-    # The committed DLL was built with this same macOS toolchain.
+    name: Own DLLs match their source
+    # The committed DLLs were built with this same macOS toolchain.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -138,3 +175,5 @@ jobs:
           tar -xf "$RUNNER_TEMP/mingw.tar.xz" -C "$RUNNER_TEMP/mingw" --strip-components=1
           CC="$RUNNER_TEMP/mingw/bin/x86_64-w64-mingw32-gcc" runtime/proxy/build.sh "$RUNNER_TEMP/version.dll"
           cmp "$RUNNER_TEMP/version.dll" runtime/proxy/version.dll
+          CC="$RUNNER_TEMP/mingw/bin/x86_64-w64-mingw32-gcc" runtime/native/build.sh "$RUNNER_TEMP/mtmod.dll"
+          cmp "$RUNNER_TEMP/mtmod.dll" runtime/native/mtmod.dll

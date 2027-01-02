@@ -3,7 +3,7 @@ local Host = {}
 Host.__index = Host
 -- The runtime contract mods and mtmod reload see. The Go side reads both values
 -- from these lines, so they are declared nowhere else.
-Host.VERSION = "1.2.1"
+Host.VERSION = "1.3.0"
 Host.PROTOCOL = 1
 local function read(path)
     local f = assert(io.open(path, "rb"), "cannot read " .. path)
@@ -37,11 +37,26 @@ local function supports(declared, target)
     end
     return false
 end
-function Host.new(root, json, api, nativeLoader)
-    local host = { root = root, json = json, api = api or _G, owners = {}, order = {}, failed = {}, nativeLoader = nativeLoader }
+-- `bridge` is the path of mtmod.dll, which gives DLLs the functions of native/mtmod.h.
+function Host.new(root, json, api, nativeLoader, bridge)
+    local host = { root = root, json = json, api = api or _G, owners = {}, order = {}, failed = {}, nativeLoader = nativeLoader, bridge = bridge }
     -- start() replaces it with the target of the installation.
     host.target = "dedicated"
     return setmetatable(host, Host)
+end
+-- Connects a loaded DLL that asks for it with the export mtmod_init. mtmod.dll is loaded
+-- with the first one. Returns nil, or why the DLL cannot be used.
+function Host:connect(path, context)
+    local loadlib = self.api.package.loadlib
+    if not loadlib(path, "mtmod_init") then
+        return nil
+    end
+    local attach, err = loadlib(self.bridge, "mtmod_attach")
+    if not attach then
+        return "cannot load Federation's mtmod.dll: " .. tostring(err)
+    end
+    local ok, problem = attach(path, context.mod_root, context.data_root)
+    return not ok and (problem or "Federation's mtmod.dll does not support this UE4SS") or nil
 end
 function Host:prepare(name, previous)
     assert(id(name), "invalid mod id")
@@ -139,7 +154,14 @@ function Host:prepare(name, previous)
         if not fn then
             return nil, err
         end
-        -- MTMOD_SHUTDOWN of mtmod.hpp exports it. false: the DLL has none.
+        if not owner.connected then
+            local problem = self:connect(owner.nativeCopy or path, env.mtmod_context)
+            if problem then
+                return nil, problem
+            end
+            owner.connected = true
+        end
+        -- See native/mtmod.h. false: the DLL has no shutdown.
         if owner.shutdown == nil then
             owner.shutdown = self.api.package.loadlib(owner.nativeCopy or path, "mtmod_shutdown") or false
         end
@@ -258,16 +280,15 @@ function Host:prepare(name, previous)
     end
     return owner
 end
--- Asks the DLL of a running mod to stop what it started. Raises if it did not.
+-- Asks the DLL of a running mod to stop what it started. Raises if it did not: then the
+-- DLL returned nil and a message.
 local function shutdown(owner)
     if not owner.shutdown then
         return
     end
-    local ok, done, problem = pcall(owner.shutdown)
-    if not ok then
-        done, problem = nil, done
-    end
-    assert(done == true, "the running DLL refused to shut down: " .. tostring(problem or "no reason given"))
+    local ok, result, problem = pcall(owner.shutdown)
+    problem = ok and problem or not ok and result
+    assert(not problem, "the running DLL refused to shut down: " .. tostring(problem))
 end
 -- With `previous`, the running load of the same mod, the new one replaces it. The old
 -- DLL shuts down after everything that can fail and before the new DLL is first called.

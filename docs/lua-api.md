@@ -324,7 +324,7 @@ print("[hello-mod] host " .. mtmod_context.runtime_version .. "\n")
 ```
 
 ```text
-[hello-mod] host 1.2.1
+[hello-mod] host 1.3.0
 ```
 
 ### `protocol`
@@ -431,8 +431,8 @@ end)
 [hello-mod] 42
 ```
 
-The DLL's side needs one file, [`mtmod.hpp`](../native/mtmod.hpp). Copy it next to your
-source:
+The DLL's side in C++ needs two files, [`mtmod.h` and `mtmod.hpp`](../native). Copy them
+next to your source. Other languages: [Native mods](native-mods.md).
 
 ```cpp
 #include "mtmod.hpp"
@@ -464,17 +464,13 @@ Rules:
   a timer.
 - Do not link your own copy of Lua: it does not share UE4SS's lock and
   [can freeze or crash the game](https://github.com/UE4SS-RE/RE-UE4SS/issues/1476).
-- With a UE4SS other than 4.0.0 the header may not find what it needs. Lua then gets `nil`
-  and a message, or no values at all.
 - A DLL that keeps a thread, a socket, a hook or a game pointer between calls needs
   [`MTMOD_SHUTDOWN`](hot-reload.md#a-mod-with-a-dll), so that a hot reload can replace it.
 
 [Hello Native](../examples/hello-native/README.md) is a complete mod,
-[Hello Worker](../examples/hello-worker/README.md) one with a thread.
-
-No DLL was called in the game yet. The header was tested in an x64 emulator that runs the
-Lua code of the real `UE4SS.dll` 4.0.0 with stand-ins for Windows. That does not cover
-several threads.
+[Hello Worker](../examples/hello-worker/README.md) one with a thread and
+[Hello Rust SQLite](../examples/hello-rust-sqlite/README.md) one in Rust. They need host
+1.3.0. No DLL was called in the game yet. [What was checked](native-mods.md#what-was-checked)
 
 ## Game objects
 
